@@ -151,7 +151,7 @@ test("a provider request waits for the running startup reveal, so the redactor k
   }
 });
 
-test("the wait is bounded: with the startup reveal hung, a provider request goes on after STARTUP_WAIT_MS (S3)", async () => {
+test("the wait is bounded by ONE deadline from the reveal's start: a late provider request waits only for what is left of it (S3, nit)", async () => {
   assert.equal(STARTUP_WAIT_MS, 10_000);
   const r = secretsRig({ budgetMs: { get: 120_000 } }, 120_000);
   r.main.entries.set("other-conn", { secret: "test-provider-key-other-0007", meta: { ...META } });
@@ -159,17 +159,44 @@ test("the wait is bounded: with the startup reveal hung, a provider request goes
   r.main.workMs = (op, name) => (op === "get" && name === "other-conn" ? Infinity : 0);
   const api = await mockAnthropic();
   const binding = createProvidersBinding({ redactor: new Redactor(), audit: { append: (e) => e as never }, anthropic: { connectionId: CONN, backend: asVaultBackend(r.backend), vault: VAULT, fetch: api.fetch } });
+  const list = () => binding.providers[0]!.listModels({ signal: new AbortController().signal }).catch(() => undefined);
   try {
+    const began = Date.now();
     void binding.validateStored().catch(() => undefined);
+    await new Promise((res) => setTimeout(res, 6_000));
     const started = Date.now();
-    await binding.providers[0]!.listModels({ signal: new AbortController().signal }).catch(() => undefined);
+    await list();
     const took = Date.now() - started;
-    assert.ok(took >= STARTUP_WAIT_MS - 500 && took < STARTUP_WAIT_MS + 15_000, `went on after the bound (${took} ms)`);
+    const sinceStart = Date.now() - began;
+    // A deadline per request would make this one wait the full 10 s; the shared one leaves about 4 s.
+    assert.ok(sinceStart >= STARTUP_WAIT_MS - 500, `waited for the deadline (${sinceStart} ms after the start)`);
+    assert.ok(took < STARTUP_WAIT_MS - 3_000, `waited only for what was left (${took} ms)`);
     assert.ok(api.seen.length >= 1, "the request was sent after the bound");
+    const again = Date.now();
+    await list();
+    assert.ok(Date.now() - again < 2_000, "past the deadline a request waits no more, though the reveal still hangs");
   } finally {
     await api.close();
     r.client.dispose();
   }
+});
+
+test("the startup deadline's timer is unref'd: it never keeps the daemon alive on its own (nit)", async (t) => {
+  const handles: Array<{ hasRef(): boolean }> = [];
+  const real = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (fn: () => void, ms?: number) => {
+    const h = real(fn, ms);
+    if (ms === STARTUP_WAIT_MS) handles.push(h);
+    return h;
+  });
+  const r = secretsRig();
+  r.main.entries.set(CONN, { secret: "test-provider-key-main-0010", meta: { ...META } });
+  const binding = createProvidersBinding({ redactor: new Redactor(), audit: { append: (e) => e as never }, anthropic: { connectionId: CONN, backend: asVaultBackend(r.backend), vault: VAULT } });
+  const run = binding.validateStored();
+  assert.equal(handles.length, 1, "one deadline per reveal");
+  assert.equal(handles[0]!.hasRef(), false);
+  assert.deepEqual(await run, { listed: true, validated: 1, failed: 0 });
+  r.client.dispose();
 });
 
 test("shutdown stops the startup reveal: no entry is read after the signal, and stop() is bounded even for a hung read (nit)", async () => {
