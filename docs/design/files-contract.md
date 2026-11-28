@@ -1,6 +1,6 @@
 # `axis.files/1` reads: list, stat, read (DC-1a)
 
-Status: contract note for ticket DC-1a (`docs/design/own-shell-plan.md` DC-1), round 2, for review before any code. A NEW
+Status: contract note for ticket DC-1a (`docs/design/own-shell-plan.md` DC-1), round 4, for review before any code. A NEW
 contract. Writes (`write`, `create`, `rename`, `delete`) are DC-1b and get their own note; nothing here writes.
 
 ## 1. Why, and who
@@ -31,7 +31,8 @@ own registry for each call instead:
 
 - **Target.** A strict, exclusive union: `{ workspaceId }` or `{ projectId }`, with no other key.
   - `{ workspaceId }`: the root is the workspace locator's journal-managed linked worktree, the canonical path the journal
-    recorded at creation.
+    recorded at creation, admitted only as a linked worktree of its own project's bound repository (workspace admission,
+    below). The locator alone checks state, pathname and the managed root, never which repository the directory belongs to.
   - `{ projectId }`: the root is the project's registered path, admitted only by the recorded repository identity (next
     bullet). It is not rediscovered from `git worktree list`: a different repository initialised at the same path has the
     same path strings but is not the repository the user registered.
@@ -44,15 +45,44 @@ own registry for each call instead:
   check the run-trust gate makes (`gate/project-trust-gate.ts`), but files calls it WITHOUT the trust flag: a bound,
   unchanged, untrusted project stays readable. Files never changes the row (it does not clear trust on a mismatch; the
   trust gate does that on its own calls).
-  - It runs before the root is admitted and again after the call's last file-system step and before the reply is sent. A
-    mismatch either time is `E_NOT_FOUND` `not_found`, so a repository swapped in mid-call sends nothing.
+  - It runs on the ANCHORED root (next bullet but one), before the root is admitted and again after the call's last
+    file-system step and before the reply is sent. A mismatch either time is `E_NOT_FOUND` `not_found`, and the reply holds
+    nothing read (the handler buffers everything until that last check).
   - **Fail closed** with `E_NOT_FOUND` `not_found`: a legacy row without a binding (`commonDir` or `gitDirId` null, from
     before schema v11); a binding that reads `not_a_repository` (the path's `.git` is gone, is a symlink, is not owned by
     this user, or is a FILE: a project registered at a linked worktree has no binding); a bare repository.
   - `E_UNAVAILABLE`: the binding could not be read in time (2 s), or the platform has none (Windows in v1). Workspace
-    targets are unaffected.
+    admission needs the project's binding too, so on Windows v1 serves no files target at all.
   - A project registered at a linked worktree is therefore not readable as `{ projectId }` in v1. Its files are readable
     through a workspace target, or by registering the main checkout itself.
+- **Workspace admission: the project's repository, not the pathname.** For `{ workspaceId }` the host reads the workspace
+  row, then ITS project's row (`ws.projectId`), and requires, independently of the trust flag:
+  - the project binding check above (`bindingMatches`, stored `commonDir` and `gitDirId`);
+  - the workspace root's `.git` is a FILE whose `gitdir` resolves to `<commonDir>/worktrees/<name>`, and that directory's
+    `commondir` resolves back to the bound `commonDir`. This is the trust gate's own `worktreeBelongs` helper, passed to
+    files by the composition, as the terminals binding receives it; `linked: true` alone is not membership;
+  - the common directory as opened has the bound `gitDirId`, and the worktree's admin directory as opened is the one the
+    `gitdir` names (by `dev:ino`), so a repository B placed at the same paths is refused.
+
+  Refusals are as for a checkout: a legacy unbound project, a project without a binding, or a mismatch is `E_NOT_FOUND`
+  `not_found`; a binding timeout, or Windows, is `E_UNAVAILABLE`. Execution callers keep their own checks unchanged.
+- **The anchored root: identity pinned to the read (Linux).** Checking a path before and after a call does not bind the
+  repository to the read: the root can be renamed aside, another repository put at the same path for the whole read, and
+  the original put back before the last check. So on Linux the admitted root is pinned as an object:
+  - admission opens the root directory once (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW`), and the common directory for a
+    workspace too, and runs the identity checks above THROUGH those descriptors (`/proc/self/fd/N/.git` and so on);
+  - every broker resolution, open and enumeration of the call then goes through the root descriptor (a new shared broker
+    option, `anchor`: paths are `/proc/self/fd/N/<segments>`, and the containment comparisons use the descriptor's current
+    real path). A directory placed at the root's path is never consulted;
+  - the final check runs through the same descriptors.
+
+  Containment stays in the broker; repository identity stays in host admission; the two meet only at the anchor.
+- **macOS: path-based, and said so (RR-105).** Node has no descriptor-relative lookup on macOS, so there the checks are
+  the two binding and membership checks around the call, on paths. A persistent replacement is refused. A swap-and-restore
+  of the whole root around one call is not: a local process with the user's rights that moves the repository away and back
+  within one call can make one reply carry another repository's content under this target. That process could read that
+  content itself; the harm is a wrong label in the user's own UI. Accepted for v1 and registered; no test claims it is
+  refused.
 - **No silent re-authorisation.** `resolveRoot` still requires the root to equal its own `realpath` at use, and
   `readRepositoryBinding` requires the registered path to be its own `realpath`. A workspace root that was replaced by a
   symlink, or whose parent was, is refused (`root-moved`, sent as `E_NOT_FOUND`). Path containment stays in the shared
@@ -83,6 +113,7 @@ any caller that needs them:
 |---|---|
 | `resolveTarget(..., "inspect")` (new mode) | Accepts any kind at the final name (file, dir, symlink, other) after the same parent and symlink rules. It opens nothing and returns `before` from `lstat`. Used only for `stat` of a special file: the answer is metadata, never bytes. |
 | `openContainedDir(deps, target)` | Opens the directory with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`. Then it requires the open handle to be a directory with the identity seen at resolve time (`fstat` `dev:ino`), the parent still at the same real place, and, on Linux, the descriptor's path (`/proc/self/fd/N`) equal to the authorised real path. It returns a handle that enumerates and inspects through that descriptor (section 3.3). |
+| `anchor` (new option of `resolveRoot`, `resolveTarget`, `openContained`, `openContainedDir`; Linux) | The root as an open directory descriptor instead of a path: every lookup is `/proc/self/fd/N/<segments>`, and "under the root" compares against the descriptor's current real path. So a directory put at the root's path after admission is never consulted (section 2). Without the option the functions behave as today, so the composer and the CLI are unchanged. |
 
 `openContained(..., "read")` stays as it is for regular files.
 
@@ -106,7 +137,7 @@ opened descriptor itself:
     kinds from another directory the daemon can read.
   - The listing grants nothing: names and kinds are advisory metadata. `stat` and `read` resolve and contain each path
     again, independently.
-  - The race is registered as a residual (RR-100 or the next free number, checked at the time), and no test claims it is
+  - The race is registered as a residual (RR-106), and no test claims it is
     refused.
 - **Every platform:** a per-entry `lstat` never follows. An entry whose metadata changed while it was read is shown as
   `kind: "other"`.
@@ -178,8 +209,13 @@ opened descriptor itself:
     until the work has stopped.
 - **Raw names.** On POSIX, entries are read as bytes (`encoding: "buffer"`); a name that is not valid UTF-8 cannot be sent
   back as a path, so it is `name: null`, with a display name decoded with U+FFFD and then escaped. On Windows a name is
-  UTF-16 code units. The **sort key** is the raw name: its bytes in byte order on POSIX (at most 255 bytes, `NAME_MAX`), its
-  code units in order on Windows (at most 255 units, encoded UTF-16LE: at most 510 bytes).
+  UTF-16 code units. The **sort key** is the raw name, with no folding or normalisation: on POSIX its bytes, in byte order;
+  on Windows its UTF-16 code units, compared as units (not as their little-endian bytes, which order differently).
+  - **Bound: 1,024 bytes.** The supported file systems give at most: Linux 255 bytes (`NAME_MAX`); APFS 255 code points of
+    up to 4 UTF-8 bytes, so 1,020; HFS+ 255 UTF-16 units, so at most 765 UTF-8 bytes through the POSIX API (Apple TN1150);
+    Windows 255 units, carried as UTF-16LE, so 510 bytes.
+  - A name whose raw key is longer (an unsupported file system) refuses the listing of that directory with
+    `E_INVALID_ARGUMENT` `name_too_long`. It is never truncated or skipped.
 - **Pages.** Each page enumerates again (at most 20,000 names), sorts by the key, and returns at most 500 entries whose key
   is greater than the cursor's. So one call costs at most one bounded directory read.
 - **The cursor** is a compact ASCII string, with no JSON inside, so no name can expand it:
@@ -188,13 +224,18 @@ opened descriptor itself:
   f1.<binding: 32 hex>.<incarnation: 16 hex>.<key: base64url, no padding>
   ```
 
-  - `binding` is a digest over the target (kind and id) and the request path. It names WHICH listing this is.
-  - `incarnation` is a digest of the directory's `dev:ino` as opened. It names which directory object was listed.
-  - `key` is the last returned sort key, exact and never truncated. At most 510 bytes encode to at most 680 characters.
+  - `binding` is the first 32 hex of SHA-256 over an unambiguous tuple (the JSON array `["axis.files.cursor/1", target kind,
+    target id, path]`). It names WHICH listing this is. It is not keyed and not a secret: a client that computes it can
+    choose a page position, and every call is admitted in full anyway.
+  - `incarnation` is the first 16 hex of SHA-256 over the directory's `dev:ino` as opened. It names which directory object
+    was listed. It is an opaque freshness hint; a low-entropy inode number can be guessed, and no privacy is claimed.
+  - `key` is the last returned sort key, exact and never truncated: at most 1,024 bytes, so at most 1,366 characters.
+    Windows keys are UTF-16LE.
 
-  The whole cursor is at most 3 + 32 + 1 + 16 + 1 + 680 = 733 characters, and the schema bound is 768. The schema
-  matches the strict shape `^f1\.[0-9a-f]{32}\.[0-9a-f]{16}\.[A-Za-z0-9_-]{0,680}$`. The handler then decodes the key,
-  and a key of more than 510 bytes, or one that does not decode, is refused.
+  The whole cursor is at most 3 + 32 + 1 + 16 + 1 + 1,366 = 1,419 characters, and the schema bound is 1,419. The schema
+  matches the strict shape `^f1\.[0-9a-f]{32}\.[0-9a-f]{16}\.[A-Za-z0-9_-]{0,1366}$`. The handler then decodes the key
+  strictly and refuses: non-canonical base64url (a length of 1 mod 4, or nonzero trailing bits); a key over 1,024 bytes; on
+  Windows, an odd length or a lone surrogate.
   - A cursor that fails the shape or decoding, or whose `binding` names another target or path (a replay across
     listings), is `E_INVALID_ARGUMENT` `bad_cursor`.
   - A cursor whose `binding` matches but whose `incarnation` does not (this path is now another directory) is `E_CONFLICT`
@@ -240,7 +281,7 @@ the files handlers use handler codes only, with one closed reason enum exported 
 |---|---|
 | `E_NOT_FOUND` | `not_found` (no such path, or the target is not available to this caller) |
 | `E_CONFLICT` | `git_dir`, `symlink_escape`, `sensitive`, `changed` |
-| `E_INVALID_ARGUMENT` | `invalid_path` (the handler's lexical layer), `not_regular`, `not_a_directory`, `too_large`, `bad_cursor` |
+| `E_INVALID_ARGUMENT` | `invalid_path` (the handler's lexical layer), `not_regular`, `not_a_directory`, `too_large`, `bad_cursor`, `name_too_long` |
 | `E_UNAVAILABLE`, `E_CANCELLED`, `E_INTERNAL` | no reason |
 
 - **The mapper is an exhaustive `switch` over the broker's `Reason` type**, so a new broker reason fails the typecheck
@@ -273,15 +314,21 @@ the files handlers use handler codes only, with one closed reason enum exported 
 
 ## 7. Residuals
 
-New residuals are registered from RR-100 (the highest at main is RR-99; rechecked against other open branches before
-assigning).
+New residuals are registered from RR-105. RR-101 is the highest at main (OS-3.2a), and RR-102 to RR-104 are reserved by
+the DC-4 note; rechecked against the open branches before the code assigns them.
+
+- **RR-105, macOS root swap-and-restore** (section 2): a swap of the whole root around one call is not refused there.
+- **RR-106, macOS and Windows listing** (section 3.3).
 
 - **Hard links.** A file replaced by a hard link to a file elsewhere on the same file system, between the user's last
   listing and a read, is read: a hard link is a real name inside the root. Neither `.git` nor the sensitive rules see an
   innocently named hard link (to `.git/config`, say). Writes (DC-1b) refuse a file with more than one link; reads do not,
   as `@axis/broker` does today.
-- **macOS and Windows listing:** the swap-and-restore race of 3.3. Also, there is no descriptor path, so `read`'s
-  after-open check relies on the identity and path checks only.
+- **macOS and Windows reads:** there is no descriptor path, so `read`'s after-open check relies on the identity and path
+  checks only (part of RR-106).
+- **Binding strength.** `gitDirId` is `dev:ino` of the `.git` directory. A deleted and recreated `.git` that gets the
+  same inode number, a replacement that keeps or moves the original `.git` along, or a mount presenting the same identity is
+  not told apart. Repositories are told apart by this identity, not cryptographically.
 - **Mounts.** This is path confinement, not mount isolation: a mount point or bind mount inside the root is inside.
 - **Contents are not frozen.** A descriptor that passed its checks keeps reading the same inode, but an in-place writer can
   change the bytes while they are read. 3.6 detects a change it can see in the metadata; it is not a snapshot.
@@ -301,7 +348,11 @@ Real files throughout, with the swap seams `@axis/broker` already has for interl
   - cursors: maximum-length names heavy in quotes, backslashes and control bytes (and invalid UTF-8 on POSIX) at non-final
     page boundaries; complete pages of unaddressable names; a cursor replayed on another target or path (`bad_cursor`);
     the directory replaced at the same path (`changed`); and every server cursor validated by the request schema, with
-    the pages together listing every entry exactly once.
+    the pages together listing every entry exactly once;
+  - maximum-length multi-byte names beyond 510 UTF-8 bytes (255 UTF-16 units of a three-byte character, decomposed forms
+    included) at non-final boundaries, as macOS returns them; Windows UTF-16 keys compared as units (`U+00FF` before
+    `U+0100`); a 1,025-byte key refusing `name_too_long`; non-canonical base64url and odd-length or lone-surrogate Windows
+    keys refused `bad_cursor`.
 - Round trip, daemon to client through the real envelope and reader:
   - a text reply of 262,144 bytes is complete, and 262,145 is cut with `complete: false`;
   - each refusal of section 5, with the code and reason the client sees;
@@ -310,7 +361,13 @@ Real files throughout, with the swap seams `@axis/broker` already has for interl
   - the root listing (`""`);
   - a checkout registered through a linked tree is refused `not_found`;
   - the registered repository moved aside and a DIFFERENT plain repository initialised at the same path (same path strings,
-    another inode) is refused, before the root is admitted and when swapped in mid-call;
+    another inode) is refused, before the root is admitted and when it stays for the rest of the call;
+  - **swap-and-restore (Linux):** after admission, repository B is put at the root's path for the WHOLE broker
+    resolve/open/read, and A is put back before the final check. No content or metadata of B appears in any successful
+    reply (the anchored root reads A throughout). On macOS the same fixture documents RR-105 and asserts nothing more;
+  - **workspace of another repository:** the workspace row is unchanged and its root is replaced by a valid linked worktree
+    of repository B; separately, its `.git` is retargeted to B. Both are refused before any successful reply. An unchanged
+    workspace of an untrusted but bound project stays readable;
   - `.git` retargeted (replaced by a gitdir file or a symlink, or another `commondir`) is refused;
   - an untrusted, unchanged, bound project is readable, and its trust row is not touched;
   - a legacy unbound row is refused;
@@ -375,4 +432,7 @@ Real files throughout, with the swap seams `@axis/broker` already has for interl
   - a metadata-only token used as the save base (the content-CAS test fails).
   - checkout admission by path or common-directory string only, without `gitDirId`;
   - admission tied to the trust flag (the untrusted-unchanged test fails);
-  - a cursor key truncated to fit, or one refusal for both cursor mismatches.
+  - a cursor key truncated to fit, or one refusal for both cursor mismatches;
+  - the 510-byte key and 768-character cursor caps restored (the macOS case fails);
+  - workspace admission without the membership comparison (the cross-project fixture fails);
+  - a broker call that resolves by path instead of through the anchor (the swap-and-restore fixture fails on Linux).
