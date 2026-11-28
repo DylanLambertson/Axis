@@ -78,6 +78,8 @@ Every ciphertext written must start `v11`, and a stored record that does not is 
 
 The Code OSS shell keeps its synchronous cipher: the store takes either (`AnchorCipher` answers a value or a promise).
 
+**Accepted residual until OS-22:** the Code OSS shell's cipher (`axisMainPorts.ts`) keeps a deny-list of Linux backends and has no `v11` rule. It is safe only because its synchronous API answers "not available" when the keyring is locked or absent. It retires with the overlay at OS-22.
+
 **OS-21 must prove:**
 - on macOS and Windows, on the real Keychain and DPAPI: the format equivalence; the async availability answer when the Keychain is locked or its prompt is denied; and the prompt's duration against the 120 s bound;
 - on Linux, real desktop sessions under the `v11` rule: unlocked, locked, no login keyring, and KWallet.
@@ -86,6 +88,7 @@ The Code OSS shell keeps its synchronous cipher: the store takes either (`Anchor
 - Each operation is bounded: the first (the startup read, so a keyring unlock prompt still fits) by 120 s, later ones by 30 s.
 - One that does not settle in time fails closed with the reason of the step it hung in (the status `insecure_backend`, the file read `read_failed`, the decrypt `decrypt_failed`; a write throws), and the queue moves on.
 - A cipher call that answers after its operation timed out can never lead to a file write.
+- A write's file write is never abandoned: once it starts, the bound stops and the queue holds until it settles. A stalled disk can delay the anchor, but an older record can never land after a newer one.
 - Every failure maps to a closed reason; nothing of the record, the ciphertext or the cipher's error is kept or logged.
 
 **Read (once, before the first spawn).** The seam awaits `answers.prepare()` before `supervisor.start()`, so a keychain prompt cannot use up the host's 5 s budget (daemon-host §3 step 6). The result is one of:

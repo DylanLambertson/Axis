@@ -78,3 +78,16 @@ test("L1/L2: only the known keyring backends; a throwing lookup is insecure", as
   const throwing = fake({ getSelectedStorageBackend: () => { throw new Error("x"); } });
   assert.equal(await safeStorageCipher(throwing, "linux").status(), "insecure", "K12");
 });
+
+// Review 2 LOW 1: off Linux the v11 rules never apply. Mutant K13: the Linux rules on win32 (the anchor would be permanently
+// insecure there).
+test("K10/K13: on win32 and darwin a v10 ciphertext is secure, written and read", async () => {
+  for (const platform of ["win32", "darwin"] as const) {
+    const c = safeStorageCipher(fake({ prefix: "v10" }), platform);
+    assert.equal(await c.status(), "secure", `${platform}: status`);
+    let stored: Uint8Array | null = null;
+    const store = createAnchorStore(c, { read: async () => stored, write: async (d: Uint8Array) => void (stored = d) });
+    await store.write({ seq: 3, hash: H });
+    assert.deepEqual(await store.read(), { kind: "anchor", head: { seq: 3, hash: H } }, `${platform}: round trip`);
+  }
+});

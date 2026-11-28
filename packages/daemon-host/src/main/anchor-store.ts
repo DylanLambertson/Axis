@@ -91,13 +91,15 @@ const realTimers = { set: (fn: () => void, ms: number): unknown => setTimeout(fn
  * Each operation is BOUNDED (the first by `ANCHOR_FIRST_BOUND_MS`, so an unlock prompt fits; later ones by
  * `ANCHOR_LATER_BOUND_MS`): one that does not settle in time fails closed with the reason of the step it hung in (the status:
  * `insecure_backend`; the file read: `read_failed`; the decrypt: `decrypt_failed`; a write throws), and the queue moves on. An
- * operation that timed out is dead: a cipher call that answers later can never lead to a file write or a result.
+ * operation that timed out is dead: a cipher call that answers later can never lead to a file write or a result. A write's file
+ * write itself is never abandoned: once it starts, the bound stops and the queue holds until it settles, so a stalled disk can
+ * delay the anchor but never let an older record land after a newer one.
  */
 export function createAnchorStore(cipher: AnchorCipher, file: AnchorFile, options: AnchorStoreOptions = {}): AnchorStore {
   const timers = options.timers ?? realTimers;
   let first = true;
   let tail: Promise<unknown> = Promise.resolve();
-  const serial = <T>(op: (alive: () => boolean, stage: (s: AnchorUnavailable) => void) => Promise<T>, onTimeout: (stage: AnchorUnavailable) => T | Promise<T>): Promise<T> => {
+  const serial = <T>(op: (commit: () => boolean, stage: (s: AnchorUnavailable) => void) => Promise<T>, onTimeout: (stage: AnchorUnavailable) => T | Promise<T>): Promise<T> => {
     const bound = first ? (options.firstBoundMs ?? ANCHOR_FIRST_BOUND_MS) : (options.laterBoundMs ?? ANCHOR_LATER_BOUND_MS);
     first = false;
     const run = tail.then(() => {
@@ -110,7 +112,15 @@ export function createAnchorStore(cipher: AnchorCipher, file: AnchorFile, option
             .then(() => onTimeout(stage))
             .then(resolve, reject);
         }, bound);
-        op(() => live, (s) => void (stage = s)).then(
+        // `commit`: the op is about to change the file. From here it is never abandoned: its bound stops and the queue holds until
+        // it settles, so no later operation can run before (and then be overwritten by) its file write. False when the op already
+        // timed out: it must then change nothing.
+        const commit = (): boolean => {
+          if (!live) return false;
+          timers.clear(timer);
+          return true;
+        };
+        op(commit, (s) => void (stage = s)).then(
           (v) => {
             if (!live) return;
             live = false;
@@ -168,7 +178,7 @@ export function createAnchorStore(cipher: AnchorCipher, file: AnchorFile, option
       ),
     write: (head: AnchorHead) =>
       serial(
-        async (alive): Promise<void> => {
+        async (commit): Promise<void> => {
           if (!(await secure())) throw new Error("anchor backend not secure");
           let data: unknown;
           try {
@@ -177,7 +187,9 @@ export function createAnchorStore(cipher: AnchorCipher, file: AnchorFile, option
             throw new Error("anchor encrypt failed"); // closed: the cipher's own error (and the record) are not carried
           }
           if (!(data instanceof Uint8Array)) throw new Error("anchor encrypt failed");
-          if (!alive()) return; // timed out while encrypting: a newer operation may already have run, so nothing is written
+          // Timed out while encrypting: a newer operation may already have run, so nothing is written. Otherwise the write is
+          // committed: its bound stops and the queue waits for the file write (a stalled disk holds the anchor, never reorders it).
+          if (!commit()) return;
           await file.write(data);
         },
         () => {

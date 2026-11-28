@@ -292,3 +292,43 @@ test("L3: a decrypt that answers a non-string is decrypt_failed, not corrupt", a
   const store = createAnchorStore({ ...good, decrypt: async () => 7 as never }, memFile(new Uint8Array([1])));
   assert.deepEqual(await store.read(), { kind: "unavailable", reason: "decrypt_failed" });
 });
+
+// Review 2: a file write outliving the bound. Mutants: H6 the bound left running during the file write (a newer write can then
+// land before it, and the older one after: a rollback); H7 the bound not cleared on success.
+test("H6: a committed file write is never abandoned: the queue holds it, and the stored seq never goes back", async () => {
+  const t = fakeTimers();
+  const good = testCipher();
+  const stored: number[] = [];
+  let releaseFirst: () => void = () => {};
+  let writes = 0;
+  const file: AnchorFile = {
+    read: async () => null,
+    write: (d) => {
+      const seq = parseAnchorRecord(good.decrypt(d))!.seq;
+      if (writes++ === 0) return new Promise<void>((res) => (releaseFirst = () => (stored.push(seq), res())));
+      stored.push(seq);
+      return Promise.resolve();
+    },
+  };
+  const store = createAnchorStore(good, file, { timers: t.timers });
+  const w5 = store.write({ seq: 5, hash: H });
+  await tick();
+  assert.equal(t.pending.size, 0, "H6: the bound stopped when the file write began");
+  t.fire();
+  const w6 = store.write({ seq: 6, hash: H });
+  await tick();
+  assert.deepEqual(stored, [], "the newer write waits for the stalled one");
+  releaseFirst();
+  await w5;
+  await w6;
+  assert.deepEqual(stored, [5, 6], "H6: never 6 then 5");
+});
+
+test("H7: a successful operation leaves no timer behind", async () => {
+  const t = fakeTimers();
+  const good = testCipher();
+  const store = createAnchorStore(good, memFile(good.encrypt(anchorRecordText({ seq: 1, hash: H }))), { timers: t.timers });
+  await store.read();
+  await store.write({ seq: 2, hash: H });
+  assert.equal(t.pending.size, 0, "H7");
+});
