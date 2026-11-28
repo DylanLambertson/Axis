@@ -1,7 +1,7 @@
 # Main's secret store in the own shell (ticket PV-N0c-2, own-shell OS-3.3)
 
-- **Status:** proposed (docs only), revision 2 (review 1 folded). The contract the PV-N0c-2 adapter and its flip are built and
-  reviewed against.
+- **Status:** proposed (docs only), revision 3 (reviews 1 and 2 folded), with one residual proposed for decision (RR-102,
+  §2.1). The contract the PV-N0c-2 adapter and its flip are built and reviewed against.
 - **Builder:** OS-3.3 (OS-3's builder), after OS-3.2; contract: this note. The flip (§6) is PV-N0c-2's last pull request.
 - **Decides** two things: the provider connection id (§6.1) and that main's cipher calls use `safeStorage`'s asynchronous API
   (§2.1). Everything else restates `secret-broker.md` (§3, §5, §6.1) and its §3.4 handoff list as testable requirements for
@@ -39,19 +39,46 @@ thread runs no budget timer, answers no `info`, serves no other name and no wind
 `encrypt` under a 30 ms budget answering `ok` at 92.6 ms. A timer around a synchronous call cannot fix that; only a call that
 returns while the keyring works can.
 
-- **The `SecretCipher` port becomes asynchronous:** `status(): Promise<{ available, backend }>`, `encrypt(plain):
+- **The `SecretCipher` port becomes asynchronous:** `status(): Promise<{ available, backend, protection }>` (the readiness
+  below), `encrypt(plain):
   Promise<Uint8Array>`, `decrypt(data): Promise<string>`. The store, its fake cipher and its tests change with it, in the same
   pull request as the adapter.
-- **`status()`** resolves `available` from `isAsyncEncryptionAvailable()` and, on Linux, `backend` from
-  `getSelectedStorageBackend()`; on macOS `macos_keychain`, on Windows `windows_dpapi`. A backend string outside the closed
-  `CipherBackend` list becomes `unknown`, never a cast. **Fail closed:** `basic_text`, `unknown` or `available: false` refuse
-  every `put` with the visible reason (gate 4); nothing is written. Status is asked on every `info` and every `put`, never cached
-  from startup, so a keyring that becomes unavailable later refuses the next `put` and fails a decrypt closed. Concurrent asks
-  share one pending call, so a hung initialisation does not pile up calls.
-- **The cipher call is running work.** It runs inside the operation's running slot (2 at once, with the file calls) and its
-  name stays held until the cipher promise settles, as for a file call. The budget timer now really fires while a cipher call is
-  pending: the request answers `failed` at its budget, and the operation then does no step it has not begun (a late `encrypt`
-  writes nothing, a late `decrypt` is dropped). `info` has its own 5 s budget and never queues behind file work.
+- **Readiness is one shared, bounded step.** Electron starts ONE asynchronous encryptor, lazily, and holds every availability,
+  encrypt and decrypt call until it is ready (`electron_api_safe_storage.cc`). The adapter makes that explicit: readiness is
+  `isAsyncEncryptionAvailable()` followed by ONE probe, `encryptStringAsync` of a fixed non-secret string, both asked once per
+  process after `ready`, with exactly one subscriber on the native promises. Readiness gives `{ available, backend, protection }`.
+  A request that needs the cipher (`info`, `put`, `get`) and finds readiness pending waits for it **outside the running slots**:
+  at most 4 such waiters at once (more answer `failed` at once), each leaves the waiting set at its own budget, and a waiter
+  that left keeps no callback alive. `meta`, `list` and `remove` never wait for readiness, so they stay usable while it hangs.
+- **Status never rests on availability and the backend name alone.** On Linux with a keyring daemon but no unlocked login
+  keyring, `isAsyncEncryptionAvailable()` answers true and the backend reads `gnome_libsecret`, yet the encryptor uses
+  Chromium's fixed key and writes `v10` (found in the anchor fix's review). So on Linux `protection` comes from the probe's prefix:
+  `v11` is `os_protected`; `v10`, anything else, or a failed probe is `none`. A backend string outside the closed `CipherBackend`
+  list becomes `unknown`, never a cast. On macOS and Windows the backend is `macos_keychain` or `windows_dpapi` and the prefix is
+  never judged. **Fail closed:** `available: false`, `basic_text`, `unknown` or protection `none` refuse every `put` with the
+  visible reason (gate 4), and nothing is written. **And every `put` still checks its own ciphertext:** a Linux result that does
+  not start with `v11` is `refused` and not written, whatever readiness said. Test and mutant: async available, backend
+  `gnome_libsecret`, the encryptor returning `v10`: `info` reports protection `none`, the daemon's store and a raw `put` are
+  `refused`, no file exists. Each of these mutants must fail it: the probe's prefix ignored, and the per-`put` check removed (the
+  latter with a fake whose probe gives `v11` and whose later `encrypt` gives `v10`).
+- **No live lock detection.** Once ready, the encryptor holds its key in memory for the life of the process; asking
+  `isAsyncEncryptionAvailable()` again is not a keyring health check, and a keyring locked later is not seen until main
+  restarts. The note claims no detection beyond that (§5 lists what each state actually gives).
+- **A cipher call after readiness is running work.** It runs inside the operation's running slot (2 at once, with the file
+  calls), and its name stays held until the cipher promise settles, as for a file call. The budget timer really fires while the
+  call is pending: the request answers `failed` at its budget, and the operation then starts no step it had not begun (a late
+  `encrypt` writes nothing; a late `decrypt` is dropped). **A hung call is bounded:** its request is answered `failed` at its
+  budget, its slot and name stay held until it settles, other names are served while a running slot is free, and `info` is
+  answered from readiness, never from a slot. Two such hung calls hold both slots: the jammed broker of `secret-broker.md` §3.4
+  (`secret_jammed`, once per episode), not a new state. A slot is never freed early to make a test pass. `info` has its own 5 s
+  budget.
+- **A readiness that never settles** makes every credential unavailable until main restarts: `info`, `put` and `get` answer
+  `failed` at their budgets, while `meta`, `list` and `remove` keep working. Electron offers no second encryptor, so there is no
+  recovery inside the process. If readiness settles late, the next requests proceed normally. This narrows gate 6 ("other
+  connections usable") for a shared keyring failure. **Proposed residual RR-102** (the next free id on main `16104e21`, RR-101
+  being the highest; rechecked when the row is added): "A hung native keyring initialisation makes every stored credential
+  unavailable until main restarts; file-only requests stay usable." Owner: main. Ticket: PV-N0c-2. Status: needs the project
+  lead's decision before this contract is settled.
 - **`decryptStringAsync`'s `shouldReEncrypt`** is not acted on: the record is not rewritten (a rewrite is a `put` the daemon did
   not ask for). The store reports one closed event, `secret_reencrypt_advised`, with no name.
 - **The ciphertext prefix rule is re-proved for the asynchronous encryptor.** The store requires `v11` at the start of every
@@ -114,7 +141,8 @@ value of the request's own kind, or one closed error:
 **Two admission layers, two numbers.** The daemon's control client admits at most 8 outstanding `secrets.*` requests in all
 (`client.ts`; the 8-limit residual of `secret-broker.md` §6 gate 6) and orders them per name. Main's store admits, for the five
 file operations, 2 running, 4 waiting and 6 outstanding (an overdue operation that has not settled still counts); `info` is
-outside those counts. Neither number is changed by this note.
+outside those counts. Requests waiting for the cipher's readiness (§2.1) are a third, separate set of at most 4, outside
+the running slots. Neither existing number is changed by this note.
 
 ## 4. The nine guarantees, as requirements with tests
 
@@ -133,7 +161,8 @@ list with its reason. No number changes silently.
 
 | # | Requirement (main) | Raw-main scenario | End-to-end scenario |
 |---|---|---|---|
-| 1 | One operation per name; a running one keeps its name until its work settles, even after it answered `failed` | A `put` whose cipher or write is held past its budget, then a `get` for the name: the `get` starts only after the `put` settled and sees its write | A timed-out `put` and the daemon's reconciling `get`: the `get` reaches main after the `put`'s work settled |
+| 1a | One operation per name; a running one keeps its name until its work settles, even after it answered `failed` | A `put` whose file write had started is held past its budget (answered `failed`), then a `get` for the name arrives: the `get` waits, starts its record work only after the write settled, and sees the landed record | A timed-out `put` and the daemon's reconciling `get`, which may ARRIVE before the write settles; it is EXECUTED after, and sees the landed record |
+| 1b | A timed-out cipher step starts no write | A `put` whose `encrypt` is held past its budget, then settles, with no prior record: nothing is written; a `get` arriving meanwhile starts after the `encrypt` settled and answers `not_found` | The reconciling `get` answers `not_found`; the daemon reports the put as not stored |
 | 2 | A request answered `failed` while waiting never runs | A second `put` sent to main behind a held one, its budget passed (answered `failed`); the first is then released: the second never starts, no record of its value | (masked by the daemon's ordering; raw only) |
 | 3 | Only `failed` may mean "maybe written" | `refused`, `corrupt`, `not_found` to a `put`: record bytes and metadata unchanged | A write that lands, then a folder-sync failure: `failed`, the backend's `get` reads the landed record |
 | 4 | A `put` whose `meta.backend` or `meta.protection` is not where main would write is refused, never written | Each field mismatched on its own: `refused`, zero writes | Through the backend: `refused`, no file |
@@ -154,7 +183,8 @@ list with its reason. No number changes silently.
   map. A runtime load esbuild never resolved is outside this check; the source pin of §2.2 covers main's files.
 - **Pairs of tests and mutants**, each required to fail its test: the adapter leaking the canary (startup weak read included), a
   `v10` write accepted, a metadata mismatch accepted, an overdue slot or name released early, an expired waiting `put` executed,
-  a synchronous `safeStorage` call, a leaked testing import, and the platform guard bypassed.
+  a synchronous `safeStorage` call, readiness run inside a running slot, the probe's `v10` prefix ignored, the per-`put` prefix
+check removed, a leaked testing import, and the platform guard bypassed.
 
 ## 5. Before the flip: what N0c-2 proves
 
@@ -169,26 +199,39 @@ From the N0c-1 slice reviews and review 1 of this note (`secret-broker.md` §6.1
   the daemon's logs, covering a cipher failure, late and failing answers and the startup reveal's read of a weak record. The
   authorised `get` answer carries the secret by design; the scan covers logs, errors, events and every other output. A mutant
   that leaks the canary at the adapter's boundary (an answer to another request, an event, a log line) must fail it.
-- **Gate 8 at the adapter's boundary**: with the adapter's own chosen path, a folder with another mode or owner, a symlinked
-  folder and a symlinked entry make every file request `failed` (`info` checks no folder, by design); a non-canonical file name
-  is ignored by `list`; a malformed, oversized or aliased answer is a `backend_failed` at the daemon through the real control
+- **Gate 8 at the adapter's boundary**: with the adapter's own chosen path, a folder with another mode or owner, or a symlinked
+  folder, makes every file request `failed` (`info` checks no folder, by design). A symlinked entry is per entry: a read or write
+  of that name is refused, `list` leaves it out, `remove` unlinks the link without following it, and healthy names stay usable.
+  A non-canonical file name is ignored by `list`; a malformed, oversized or aliased answer is a `backend_failed` at the daemon through the real control
   boundary, never a partial value; a bad name in the startup list is skipped and reported. The tests name which of them reuse
   N0a's and N0c-1's evidence and which exercise the new path selection, routing and answer construction.
-- **Gate 6 for a stalled keyring**: under OS-27's rig, a cipher call that waits (a locked keyring that prompts) while main's
-  heartbeat timer keeps time, `info` is answered and a request for another name completes; the waiting request answers `failed`
-  at its budget. If the asynchronous path still blocks main's thread, the flip does not happen; narrowing the guarantee would be
-  a residual decision taken then, with the next free id of the register at that time.
+- **Gate 6 for a stalled keyring**, two cases under OS-27's rig, each with main's heartbeat timer keeping time:
+  - **Readiness hung** (the first use waits on a locked keyring that prompts): two `put`s for two names and repeated `info`
+    answer `failed` at their budgets; a third, file-only request (`list`, `meta`) completes; no running slot is taken; once the
+    prompt is answered, the next requests succeed. A mutant that runs readiness inside a running slot must fail it.
+  - **A warmed encryptor's call hung** (if the rig can stall one after readiness): that request answers `failed` at its budget,
+    `info` is answered and another name completes while a slot is free.
+  If the asynchronous path still blocks main's thread, the flip does not happen.
 - **Gate 6 for stalled file work**: genuinely pending file system calls (OS-27's rig: a mount that stalls on open), not a FIFO,
   which `O_NONBLOCK` refuses at once. The request fails within its budget, other names stay usable until the running slots are
   held, and the jammed event is reported once.
-- **A keyring that changed between runs**, in two cases, both closed, the record kept, no fallback key, no silent delete:
-  - **Locked or gone** (status reports `available: false` or another backend): the vault sees a backend other than the record's
-    and answers `backend_changed`; the integrations binding shows `needs_reconnect`, as N0c-1 proved at daemon level.
-  - **The key replaced under the same backend id**: `decryptStringAsync` rejects (`failed`) or returns a wrong frame (`corrupt`).
-    The daemon turns both into `backend_failed`: the integrations binding answers `internal`, the providers binding fails the
-    credential read. That is NOT "needs reconnect" today, and `list` and `meta` do not decrypt, so they still report the record
-    `os_protected`. Telling "stored but unreadable" apart needs a read and a new closed state; that mapping and its UI are not
-    PV-N0c-2's and stay open (§7). The note claims no detection it does not have.
+- **What each keyring state actually gives** (traced through `vault.ts` and the bindings; every case closed, the record kept,
+  no fallback key, no silent delete):
+
+  | State | Main answers | Vault reveal | Integrations | Providers |
+  |---|---|---|---|---|
+  | Readiness pending past the budget | `info`, `get` `failed` | `backend_failed` | `internal` | read fails |
+  | Unavailable at readiness, same backend id | `info` `available: false`; `get` `failed` | `backend_failed` (the failed `get` is caught first) | `internal` | read fails |
+  | Another backend selected, `get` fails | `get` `failed` | `backend_failed` | `internal` | read fails |
+  | Another backend or protection, `get` succeeds | the value, with the record's meta | `weak_entry` (the comparison after the read) | `needs_reconnect` | read refused |
+  | The key replaced under the same backend id | `get` `failed` (decrypt rejects) or `corrupt` (wrong frame) | `backend_failed` | `internal` | read fails |
+  | Any of these, metadata only (`vault.info`, no decrypt) | `meta` and `list` from the stored record | `backendChanged: true` when the current backend or protection differs from the record's | status `needs_reconnect` | n/a |
+  | Keyring locked after readiness | not seen (the key is in memory) | reads keep working until restart | `connected` | reads work |
+
+  So "needs reconnect" comes only from the weak-entry reveal and from the metadata status, not from a failed read; `list` and
+  `meta` cannot tell a record whose key changed under the same id. Gate 6's "locked keyring after storing gives needs reconnect"
+  holds for the status display and the weak-entry path only; a closed "stored but unreadable" state for a failed read needs a
+  read and a new mapping, and stays open (§7).
 - **Crash injection at each write step**, on the real file system (owned by the OS-3.3 builder): the writer is killed at
   observed points, not after a guessed delay: after the temporary file is created, after its `fsync`, after the `rename` and
   before the folder `fsync`, and during a `remove`. After a restart: the old record or the new one, never a mix (after a
