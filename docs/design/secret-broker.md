@@ -105,7 +105,7 @@ Daemon → main requests, each with a `requestId`, strict schemas, closed types;
 3. A record copied to another entry's file name, or with a changed frame, reads `corrupt`.
 4. With Linux `basic_text`, or `setUsePlainTextEncryption(true)` called from a renderer before a store, the store is refused and nothing is written; the UI shows the reason.
 5. On Linux, a `v10` record placed by hand is reported with protection `none` and refused by `reveal` under the vault's rules; on macOS and Windows the prefix is never used to judge protection.
-6. A hung `secrets.get` fails that request within its timeout and leaves other connections usable; a locked keyring after storing gives "needs reconnect", and the record is still there (which keyring states give it, and which give `internal`: `secret-broker-main.md` §5).
+6. A hung `secrets.get` fails that request within its timeout and leaves other connections usable; after storing, a keyring whose current report shows weak or changed protection gives "needs reconnect" (status, and the weak-entry reveal), a failed read or a failed report gives `internal`, and the record is still there in every case (the per-state table: `secret-broker-main.md` §5).
 7. No log line or error in main or the daemon carries a canary secret.
 8. Every control answer that is malformed or oversized is a `backend_failed`, never a partial value; a symlinked folder, or a folder with another mode, makes every file request `failed`, and a symlinked entry file is refused for its own name only (left out of `list`, unlinked without following on `remove`); a file with a non-canonical hex name is ignored by `list`, and a bad name in the startup list is skipped and reported.
 

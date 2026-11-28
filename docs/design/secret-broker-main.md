@@ -1,7 +1,7 @@
 # Main's secret store in the own shell (ticket PV-N0c-2, own-shell OS-3.3)
 
-- **Status:** proposed (docs only), revision 3 (reviews 1 and 2 folded), with one residual proposed for decision (RR-102,
-  §2.1). The contract the PV-N0c-2 adapter and its flip are built and reviewed against.
+- **Status:** proposed (docs only), revision 4 (reviews 1 to 3 folded), adding residual RR-107 (§2.1) to the register. The
+  contract the PV-N0c-2 adapter and its flip are built and reviewed against.
 - **Builder:** OS-3.3 (OS-3's builder), after OS-3.2; contract: this note. The flip (§6) is PV-N0c-2's last pull request.
 - **Decides** two things: the provider connection id (§6.1) and that main's cipher calls use `safeStorage`'s asynchronous API
   (§2.1). Everything else restates `secret-broker.md` (§3, §5, §6.1) and its §3.4 handoff list as testable requirements for
@@ -43,13 +43,23 @@ returns while the keyring works can.
   below), `encrypt(plain):
   Promise<Uint8Array>`, `decrypt(data): Promise<string>`. The store, its fake cipher and its tests change with it, in the same
   pull request as the adapter.
-- **Readiness is one shared, bounded step.** Electron starts ONE asynchronous encryptor, lazily, and holds every availability,
+- **Readiness is one shared step whose waiters are bounded.** Electron starts ONE asynchronous encryptor, lazily, and holds every availability,
   encrypt and decrypt call until it is ready (`electron_api_safe_storage.cc`). The adapter makes that explicit: readiness is
   `isAsyncEncryptionAvailable()` followed by ONE probe, `encryptStringAsync` of a fixed non-secret string, both asked once per
-  process after `ready`, with exactly one subscriber on the native promises. Readiness gives `{ available, backend, protection }`.
-  A request that needs the cipher (`info`, `put`, `get`) and finds readiness pending waits for it **outside the running slots**:
-  at most 4 such waiters at once (more answer `failed` at once), each leaves the waiting set at its own budget, and a waiter
-  that left keeps no callback alive. `meta`, `list` and `remove` never wait for readiness, so they stay usable while it hangs.
+  process after `ready`. Readiness gives `{ available, backend, protection }`. A request that needs the cipher (`info`, `put`,
+  `get`) and finds readiness pending waits for it **outside the running slots**: at most 4 such waiters at once (more answer
+  `failed` at once), and each leaves the waiting set at its own budget. `meta`, `list` and `remove` never wait for readiness, so
+  they stay usable while it hangs.
+- **What is bounded, and what is not.** Bounded: the waiters (at most 4, each to its budget) and the native operations main
+  starts for readiness (at most one availability call and one probe in flight per process, never repeated). NOT bounded: the
+  readiness step itself, which the native API cannot cancel, so ONE process-level subscription on it may stay alive until it
+  settles or main restarts. That subscription holds no expired request, no secret, no answer closure and no growing list; when
+  readiness settles it wakes only the waiters still in the set. Resource test: repeated batches of 4 waiters that time out,
+  then readiness settles: zero request callbacks and timers retained between batches, at most one native operation and one
+  subscription throughout, no expired `put` starts after settlement. A mutant that races each waiter on the native promise
+  (one retained callback per caller) must fail it.
+- **The probe's ciphertext is discarded** as soon as its first three bytes give the protection: it is never stored, written to
+  a file, put in an answer or an event, or logged. Only the derived `{ available, backend, protection }` is kept.
 - **Status never rests on availability and the backend name alone.** On Linux with a keyring daemon but no unlocked login
   keyring, `isAsyncEncryptionAvailable()` answers true and the backend reads `gnome_libsecret`, yet the encryptor uses
   Chromium's fixed key and writes `v10` (found in the anchor fix's review). So on Linux `protection` comes from the probe's prefix:
@@ -73,12 +83,19 @@ returns while the keyring works can.
   (`secret_jammed`, once per episode), not a new state. A slot is never freed early to make a test pass. `info` has its own 5 s
   budget.
 - **A readiness that never settles** makes every credential unavailable until main restarts: `info`, `put` and `get` answer
-  `failed` at their budgets, while `meta`, `list` and `remove` keep working. Electron offers no second encryptor, so there is no
-  recovery inside the process. If readiness settles late, the next requests proceed normally. This narrows gate 6 ("other
-  connections usable") for a shared keyring failure. **Proposed residual RR-102** (the next free id on main `16104e21`, RR-101
-  being the highest; rechecked when the row is added): "A hung native keyring initialisation makes every stored credential
-  unavailable until main restarts; file-only requests stay usable." Owner: main. Ticket: PV-N0c-2. Status: needs the project
-  lead's decision before this contract is settled.
+  `failed` at their budgets, while `meta`, `list` and `remove` keep working. If readiness settles late, the next requests proceed
+  normally. This narrows gate 6 ("other connections usable") for a shared keyring failure: **residual RR-107** (register row
+  added with this note; the id follows main's RR-101 and the open DC-4 and DC-1a notes' RR-102 to RR-106), accepted until a
+  re-probe policy lands.
+- **A re-probe policy is out of scope, and why.** A bounded re-probe (no sooner than N seconds after the last, at most one in
+  flight, never inside a running slot) would help only if a second probe could give a different answer in the same process. In
+  the pinned Electron it cannot: the process requests ONE asynchronous encryptor (`electron_api_safe_storage.cc`), so a hung
+  initialisation cannot be replaced by a new one, and a settled one keeps the key provider it chose (a `v10` fallback stays
+  `v10` after the user unlocks the keyring). A re-probe would repeat the same answer, cost a native call, and suggest a recovery
+  the process does not have. So the visible reason for an unavailable or `none` keyring says to unlock the keyring and restart
+  Axis. **The OS-27 rig checks the premise:** unlock the keyring after a hung and after a `v10` readiness, and probe again in
+  the same process. If a later probe ever gives a different answer, the policy comes in, in exactly the bounded shape above, and
+  RR-107 closes with it.
 - **`decryptStringAsync`'s `shouldReEncrypt`** is not acted on: the record is not rewritten (a rewrite is a `put` the daemon did
   not ask for). The store reports one closed event, `secret_reencrypt_advised`, with no name.
 - **The ciphertext prefix rule is re-proved for the asynchronous encryptor.** The store requires `v11` at the start of every
@@ -225,13 +242,16 @@ From the N0c-1 slice reviews and review 1 of this note (`secret-broker.md` §6.1
   | Another backend selected, `get` fails | `get` `failed` | `backend_failed` | `internal` | read fails |
   | Another backend or protection, `get` succeeds | the value, with the record's meta | `weak_entry` (the comparison after the read) | `needs_reconnect` | read refused |
   | The key replaced under the same backend id | `get` `failed` (decrypt rejects) or `corrupt` (wrong frame) | `backend_failed` | `internal` | read fails |
-  | Any of these, metadata only (`vault.info`, no decrypt) | `meta` and `list` from the stored record | `backendChanged: true` when the current backend or protection differs from the record's | status `needs_reconnect` | n/a |
+  | Metadata status (`vault.info`, no decrypt), current `info` fails (readiness pending past its budget, or any main failure) | `info` `failed` | `vault.info` throws `backend_failed` | status `internal`, no connection state | n/a |
+  | Metadata status, current `info` succeeds and the current protection is `none` or differs from the record's (`backendChanged: true`) | `info` and `meta` answered | `vault.info` reports it | status `needs_reconnect` | n/a |
+  | Metadata status, current `info` succeeds and matches the protected record (including a key replaced under the same id, and a cached key whose keyring was locked later) | `info` and `meta` answered | `backendChanged: false` | status `connected` (a later reveal may still fail `internal`, rows above) | n/a |
   | Keyring locked after readiness | not seen (the key is in memory) | reads keep working until restart | `connected` | reads work |
 
-  So "needs reconnect" comes only from the weak-entry reveal and from the metadata status, not from a failed read; `list` and
-  `meta` cannot tell a record whose key changed under the same id. Gate 6's "locked keyring after storing gives needs reconnect"
-  holds for the status display and the weak-entry path only; a closed "stored but unreadable" state for a failed read needs a
-  read and a new mapping, and stays open (§7).
+  So "needs reconnect" comes only from the weak-entry reveal and from a metadata status whose current `info` succeeded and
+  shows weak or changed protection, never from a failed read or a failed `info`. Metadata alone cannot diagnose a key replaced
+  under the same id or a later lock. Gate 6's locked-keyring clause therefore holds only in those two conditions; a closed
+  "stored but unreadable" state for a failed read needs a read and a new mapping, and stays open (§7). **Tests:** each row is
+  asserted through both binding paths, the reveal (integrations and providers) and the metadata status, beside each other.
 - **Crash injection at each write step**, on the real file system (owned by the OS-3.3 builder): the writer is killed at
   observed points, not after a guessed delay: after the temporary file is created, after its `fsync`, after the `rename` and
   before the folder `fsync`, and during a `remove`. After a restart: the old record or the new one, never a mix (after a
