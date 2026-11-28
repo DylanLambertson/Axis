@@ -243,15 +243,16 @@ From the N0c-1 slice reviews and review 1 of this note (`secret-broker.md` §6.1
   | Another backend or protection, `get` succeeds | the value, with the record's meta | `weak_entry` (the comparison after the read) | `needs_reconnect` | read refused |
   | The key replaced under the same backend id | `get` `failed` (decrypt rejects) or `corrupt` (wrong frame) | `backend_failed` | `internal` | read fails |
   | Metadata status (`vault.info`, no decrypt), current `info` fails (readiness pending past its budget, or any main failure) | `info` `failed` | `vault.info` throws `backend_failed` | status `internal`, no connection state | n/a |
-  | Metadata status, current `info` succeeds and the current protection is `none` or differs from the record's (`backendChanged: true`) | `info` and `meta` answered | `vault.info` reports it | status `needs_reconnect` | n/a |
-  | Metadata status, current `info` succeeds and matches the protected record (including a key replaced under the same id, and a cached key whose keyring was locked later) | `info` and `meta` answered | `backendChanged: false` | status `connected` (a later reveal may still fail `internal`, rows above) | n/a |
+  | Metadata status, current `info` succeeds and its protection is `none`, or its backend id OR its protection differs from the record's (`backendChanged: true`; e.g. a record of `gnome_libsecret`/`os_protected` with the current `kwallet`/`os_protected`) | `info` and `meta` answered | `vault.info` reports it | status `needs_reconnect` | n/a |
+  | Metadata status, current `info` succeeds and matches the protected record on BOTH backend id and protection (including a key replaced under the same id, and a cached key whose keyring was locked later) | `info` and `meta` answered | `backendChanged: false` | status `connected` (a later reveal may still fail `internal`, rows above) | n/a |
   | Keyring locked after readiness | not seen (the key is in memory) | reads keep working until restart | `connected` | reads work |
 
   So "needs reconnect" comes only from the weak-entry reveal and from a metadata status whose current `info` succeeded and
-  shows weak or changed protection, never from a failed read or a failed `info`. Metadata alone cannot diagnose a key replaced
-  under the same id or a later lock. Gate 6's locked-keyring clause therefore holds only in those two conditions; a closed
+  shows a changed backend id or weak or changed protection, never from a failed read or a failed `info`. Metadata alone cannot
+  diagnose a key replaced under the same id or a later lock. Gate 6's locked-keyring clause therefore holds only in those two conditions; a closed
   "stored but unreadable" state for a failed read needs a read and a new mapping, and stays open (§7). **Tests:** each row is
-  asserted through both binding paths, the reveal (integrations and providers) and the metadata status, beside each other.
+  asserted through both binding paths, the reveal (integrations and providers) and the metadata status, beside each other,
+  including a fixture whose backend id alone changed (`gnome_libsecret` to `kwallet`, both `os_protected`).
 - **Crash injection at each write step**, on the real file system (owned by the OS-3.3 builder): the writer is killed at
   observed points, not after a guessed delay: after the temporary file is created, after its `fsync`, after the `rename` and
   before the folder `fsync`, and during a `remove`. After a restart: the old record or the new one, never a mix (after a
