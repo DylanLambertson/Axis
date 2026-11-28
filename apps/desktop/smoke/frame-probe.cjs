@@ -139,7 +139,8 @@ async function reflow(win, theme) {
     d.js(`(() => {
       const main = document.querySelector(".axis-main");
       const rail = document.querySelector(".axis-rail");
-      const right = (s) => { const e = document.querySelector(s); return e ? Math.round(e.getBoundingClientRect().right) : -1; };
+      const two = (n) => Math.round(n * 100) / 100;
+      const right = (s) => { const e = document.querySelector(s); return e ? two(e.getBoundingClientRect().right) : -1; };
       let far = 0, farWhat = "";
       for (const e of document.querySelectorAll(".axis-frame *")) {
         if (e.closest(".axis-diff, .axis-sr")) continue;
@@ -147,8 +148,8 @@ async function reflow(win, theme) {
         if (r.width > 0 && r.right > far) { far = r.right; farWhat = e.className || e.tagName; }
       }
       const kbd = document.querySelector(".axis-kbd");
-      return { width: innerWidth, page: document.documentElement.scrollWidth, main: main.scrollWidth - main.clientWidth, rail: rail.scrollWidth - rail.clientWidth, railWidth: Math.round(rail.getBoundingClientRect().width),
-        far: Math.round(far * 100) / 100, farWhat, commands: right(".axis-top__cmd"), activity: right(".axis-top__activity"), tag: right(".axis-top .axis-tag"),
+      return { width: innerWidth, viewport: two(visualViewport.width), page: document.documentElement.scrollWidth, main: main.scrollWidth - main.clientWidth, rail: rail.scrollWidth - rail.clientWidth, railWidth: two(rail.getBoundingClientRect().width),
+        far: two(far), farWhat, commands: right(".axis-top__cmd"), activity: right(".axis-top__activity"), tag: right(".axis-top .axis-tag"),
         letterSpacing: kbd ? getComputedStyle(kbd).letterSpacing : "", fontSize: parseFloat(getComputedStyle(document.querySelector(".axis-rail__item")).fontSize) };
     })()`);
   const at = async (hash, zoom, ...steps) => {

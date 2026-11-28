@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appDir } from "../scripts/bundle.mjs";
+import { reflowProblems } from "./reflow-check.mjs";
 
 const MARKER = "AXIS_FRAME_PROBE ";
 const TIMEOUT_MS = 120_000;
@@ -69,34 +70,8 @@ test("SF4: the rail keeps exactly one tab stop through roving and route changes 
   one(r.backToRoved.stops, 0, "a stop roved before leaving a page is not brought back on return");
 });
 
-/** Rounding and the window frame can make the zoomed viewport a pixel or two off its nominal width (CI: 319 for 320). */
-const WIDTH_SLACK = 2;
-/** The rail's own width may round a pixel either way. */
-const RAIL_SLACK = 1;
-
 test("SF2, review 2 F2: nothing but a diff scrolls sideways at 320 CSS px (400% zoom), with long names, the read-only tag, WCAG spacing and 200% text, in both themes", async () => {
   const all = await result();
-  for (const theme of ["reflowDark", "reflowLight"]) {
-    const r = all[theme];
-    for (const [where, m] of Object.entries(r)) {
-      const nominal = where.startsWith("wide") ? 1280 : 320;
-      const W = m.width; // the measured viewport: every overflow bound below is this, not the nominal width
-      const what = `${theme} ${where} (viewport ${W} CSS px, nominal ${nominal}, zoom ${m.zoom})`;
-      assert.ok(Math.abs(W - nominal) <= WIDTH_SLACK, `${what}: the zoomed viewport is not within ${nominal - WIDTH_SLACK}..${nominal + WIDTH_SLACK} CSS px`);
-      assert.ok(m.page <= W, `${what}: page ${m.page} wider than ${W}`);
-      assert.equal(m.main, 0, `${what}: the main region scrolls sideways by ${m.main}px`);
-      assert.equal(m.rail, 0, `${what}: the rail scrolls sideways by ${m.rail}px`);
-      assert.ok(m.far <= W + 0.5, `${what}: ${m.farWhat} ends at ${m.far}, past ${W}`);
-      for (const k of ["commands", "activity"]) assert.ok(m[k] > 0 && m[k] <= W, `${what}: ${k} ends at ${m[k]}`);
-    }
-    const tagged = r.longNameReadOnly;
-    assert.ok(tagged.tag > 0 && tagged.tag <= tagged.width, `${theme}: the read-only tag ends at ${tagged.tag}, viewport ${tagged.width}, zoom ${tagged.zoom}`);
-    for (const where of ["gallerySpaced", "homeSpaced", "wideSpacedLarge"]) assert.equal(r[where].letterSpacing, `${(11 * (where.includes("Large") ? 2 : 1) * 0.12).toFixed(2).replace(/\.?0+$/, "")}px`, `${theme} ${where}: the spacing applied`);
-    for (const where of ["galleryLarge", "homeLarge", "wideLarge"]) assert.equal(r[where].fontSize, 22, `${theme} ${where}: the rail's 11px text doubled`);
-    assert.equal(r.gallery.fontSize, 11);
-    const normal = r.gallery.railWidth;
-    assert.ok(Math.abs(normal - 72) <= RAIL_SLACK, `${theme}: the rail keeps its 72px (±${RAIL_SLACK}) at normal text, measured ${normal}px, viewport ${r.gallery.width}, zoom ${r.gallery.zoom}`);
-    const large = r.wideLarge.railWidth;
-    assert.ok(large > 72 + RAIL_SLACK && large <= 160 + RAIL_SLACK, `${theme}: with room, the rail widens for enlarged labels rather than breaking them: ${large}px, expected more than ${72 + RAIL_SLACK} and at most ${160 + RAIL_SLACK}, viewport ${r.wideLarge.width}, zoom ${r.wideLarge.zoom}`);
-  }
+  // Every problem of both themes at once (reflow-check.mjs), each naming its measured numbers.
+  assert.deepEqual([...reflowProblems("reflowDark", all.reflowDark), ...reflowProblems("reflowLight", all.reflowLight)], []);
 });
