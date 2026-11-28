@@ -62,13 +62,17 @@ Rules for all of them: the supervisor parses every child message with `outboundM
 
 **Record.** `safeStorage.encryptString('axis.anchor/1 {"hash":"<64 hex>","seq":<n>}')`. Read back, the text must be exactly that form (strict: the tag, then canonical JSON with only `hash` and `seq`); anything else is `corrupt`.
 
+**The own shell uses safeStorage's ASYNC API** (`isAsyncEncryptionAvailable`, `encryptStringAsync`, `decryptStringAsync`; `apps/desktop/main/safe-storage.ts`). Measured on Electron 45.3.2 on Linux with an unlocked GNOME keyring (`gnome_libsecret` selected): the synchronous `isEncryptionAvailable()` answers false and `encryptString` throws, so with the synchronous API the anchor was never available there, and the daemon always ran degraded. The synchronous calls are deprecated in Electron 45. Electron's documentation says data written by `encryptString` is read by `decryptStringAsync`, so a record a macOS or Windows build wrote earlier is still read; Linux never wrote one, so nothing migrates. macOS and Windows were not measured (OS-21). The Code OSS shell keeps its synchronous cipher: the store takes either (`AnchorCipher` answers a value or a promise).
+
+**One operation at a time.** The store runs every read and write in call order, each after the one before it settles, so an asynchronous encrypt and file write can never interleave with a read of the same file. Every failure maps to the closed reasons below; nothing of the record, the ciphertext or the cipher's error is kept or logged.
+
 **Read (once, before the first spawn).** The seam awaits `answers.prepare()` before `supervisor.start()`, so a keychain prompt cannot use up the host's 5 s budget (daemon-host §3 step 6). The result is one of:
 
 | Store says | Main answers `anchor.get` | Host sees |
 |---|---|---|
 | a valid record | `anchor.result { anchor: { seq, hash } }` | its own check: ok, `database_behind_anchor`, `anchor_mismatch` or `audit_chain_invalid` |
 | **the file does not exist** (`ENOENT` on the file only; the directory may be missing too) and the secure backend is available | `anchor.result { anchor: null }` | a first start on an empty chain; `anchor_missing` (degraded) if the database has events |
-| the backend is not secure: `safeStorage.isEncryptionAvailable()` false, or Linux `getSelectedStorageBackend()` is `basic_text` or `unknown` | **no answer** | `anchor_unreachable` (degraded) |
+| the backend is not secure: the encryptor is not available (the own shell: `isAsyncEncryptionAvailable()` false or rejected; the Code OSS shell: `isEncryptionAvailable()` false), or Linux `getSelectedStorageBackend()` is `basic_text` or `unknown` | **no answer** | `anchor_unreachable` (degraded) |
 | any other read error (permission, `EISDIR`, a symlink, I/O), a decrypt failure, a corrupt or unknown record | **no answer** | `anchor_unreachable` (degraded) |
 
 So "no anchor" is said only when the record is definitively absent and could have been written securely. An unreadable record is never read as absent: that is the case that would let a deleted database plus a broken store look like a first start, and the host would replace the real anchor with a lower one. The host checks the chain itself, so even a `null` on a database with events is degraded (`anchor_missing`), never accepted.

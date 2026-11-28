@@ -149,3 +149,76 @@ test("the real file: a failed write removes its temporary file and keeps the old
     b.cleanup();
   }
 });
+
+// The async cipher (the own shell: Electron 45's safeStorage on Linux works only through its async API). Mutants: N1 an async
+// status not awaited (a pending promise read as secure, or as insecure); N2 a rejecting status, decrypt or encrypt escaping as a
+// throw or carrying its message; N3 two operations interleaved on the file; N4 a failed operation blocking the ones after it; N5
+// a non-byte ciphertext written.
+const asyncCipher = (over: Partial<Record<"status" | "encrypt" | "decrypt", () => Promise<never>>> = {}, delayMs = 0): AnchorCipher & { log: string[] } => {
+  const sync = testCipher();
+  const log: string[] = [];
+  const later = <T>(v: T): Promise<T> => new Promise((res) => setTimeout(() => res(v), delayMs));
+  return {
+    log,
+    status: over.status ?? (() => later("secure" as const)),
+    encrypt: over.encrypt ?? ((plain: string) => (log.push("encrypt"), later(sync.encrypt(plain)))),
+    decrypt: over.decrypt ?? ((data: Uint8Array) => (log.push("decrypt"), later(sync.decrypt(data)))),
+  };
+};
+const SECRET = "s3cr3t-cipher-error";
+
+test("async: a record round-trips; an insecure or unavailable async status is refused", async () => {
+  const f = memFile(null);
+  const c = asyncCipher();
+  await createAnchorStore(c, f).write({ seq: 4, hash: H });
+  assert.deepEqual(await createAnchorStore(c, memFile(f.writes[0]!)).read(), { kind: "anchor", head: { seq: 4, hash: H } });
+  for (const status of ["insecure", "unavailable"] as const) {
+    const s = createAnchorStore({ ...c, status: async () => status }, memFile(null));
+    assert.deepEqual(await s.read(), { kind: "unavailable", reason: "insecure_backend" }, `N1: ${status}`);
+    await assert.rejects(s.write({ seq: 1, hash: H }), /anchor backend not secure/);
+  }
+});
+
+test("async: every rejection maps to its closed reason and carries nothing of the cipher's error", async () => {
+  const reject = () => Promise.reject(new Error(SECRET));
+  const good = testCipher();
+  const record = good.encrypt(anchorRecordText({ seq: 2, hash: H }));
+  assert.deepEqual(await createAnchorStore(asyncCipher({ status: reject }), memFile(record)).read(), { kind: "unavailable", reason: "insecure_backend" }, "N2: status");
+  assert.deepEqual(await createAnchorStore(asyncCipher({ decrypt: reject }), memFile(record)).read(), { kind: "unavailable", reason: "decrypt_failed" }, "N2: decrypt");
+  const f = memFile(null);
+  const err = await createAnchorStore(asyncCipher({ encrypt: reject }), f).write({ seq: 2, hash: H }).then(() => undefined, (e: unknown) => e);
+  assert.ok(err instanceof Error && err.message === "anchor encrypt failed", "N2: encrypt is a closed error");
+  assert.equal(JSON.stringify(err).includes(SECRET) || String((err as Error).message).includes(SECRET) || (err as Error).stack?.includes(SECRET), false, "N2: nothing of the cipher's error");
+  assert.deepEqual(f.writes, [], "nothing written");
+  const notBytes = createAnchorStore({ ...asyncCipher(), encrypt: async () => "plain" as never }, f);
+  await assert.rejects(notBytes.write({ seq: 2, hash: H }), /anchor encrypt failed/, "N5");
+  assert.deepEqual(f.writes, []);
+  const throwingSync: AnchorCipher = { ...good, decrypt: () => { throw new Error(SECRET); } };
+  assert.deepEqual(await createAnchorStore(throwingSync, memFile(record)).read(), { kind: "unavailable", reason: "decrypt_failed" }, "the sync shape, unchanged");
+});
+
+test("async: reads and writes run one at a time in call order, and a failure does not block the next", async () => {
+  const order: string[] = [];
+  let stored: Uint8Array | null = null;
+  const file: AnchorFile = {
+    read: async () => (order.push("file.read"), stored),
+    write: async (d) => {
+      order.push("file.write:start");
+      await new Promise((r) => setTimeout(r, 20));
+      stored = d;
+      order.push("file.write:end");
+    },
+  };
+  const c = asyncCipher({}, 15);
+  const store = createAnchorStore(c, file);
+  const w = store.write({ seq: 5, hash: H });
+  const r = store.read();
+  const [, got] = await Promise.all([w, r]);
+  assert.deepEqual(order, ["file.write:start", "file.write:end", "file.read"], "N3: the read waits for the whole write");
+  assert.deepEqual(got, { kind: "anchor", head: { seq: 5, hash: H } }, "N3: and so reads what was written");
+  const failing = createAnchorStore({ ...c, encrypt: () => Promise.reject(new Error(SECRET)) }, file);
+  const bad = failing.write({ seq: 6, hash: H }).catch(() => "failed");
+  const after = failing.read();
+  assert.equal(await bad, "failed");
+  assert.deepEqual(await after, { kind: "anchor", head: { seq: 5, hash: H } }, "N4: the read after a failed write still runs");
+});

@@ -17,10 +17,14 @@ export interface AnchorHead {
 }
 
 /** The OS-protected cipher. `status` is `secure` only for a real OS backend (never Linux `basic_text`). */
+/**
+ * The OS-backed cipher. Each call may answer synchronously (the Code OSS shell's) or asynchronously (the own shell's: Electron 45's
+ * safeStorage on Linux works only through its async API). A throw and a rejection are the same failure.
+ */
 export interface AnchorCipher {
-  status(): "secure" | "insecure" | "unavailable";
-  encrypt(plain: string): Uint8Array;
-  decrypt(data: Uint8Array): string;
+  status(): "secure" | "insecure" | "unavailable" | Promise<"secure" | "insecure" | "unavailable">;
+  encrypt(plain: string): Uint8Array | Promise<Uint8Array>;
+  decrypt(data: Uint8Array): string | Promise<string>;
 }
 
 /** The record file. `read` returns `null` only when the file does not exist; `write` returns only once the bytes are durable. */
@@ -67,17 +71,31 @@ export function parseAnchorRecord(text: string): AnchorHead | undefined {
   return Number.isSafeInteger(seq) ? { seq, hash: m[1] as string } : undefined;
 }
 
+/**
+ * Every read and write runs one at a time, in call order (each waits for the one before it to settle, whatever its outcome), so
+ * an asynchronous cipher can never interleave a write's encrypt and file write with a read of the same file. Failures map to the
+ * closed reasons only: nothing of the record, the ciphertext or the cipher's error is kept or reported.
+ */
 export function createAnchorStore(cipher: AnchorCipher, file: AnchorFile): AnchorStore {
-  const secure = (): boolean => {
+  const secure = async (): Promise<boolean> => {
     try {
-      return cipher.status() === "secure";
+      return (await cipher.status()) === "secure";
     } catch {
       return false;
     }
   };
+  let tail: Promise<unknown> = Promise.resolve();
+  const serial = <T>(op: () => Promise<T>): Promise<T> => {
+    const run = tail.then(op, op);
+    tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
   return {
-    async read(): Promise<AnchorRead> {
-      if (!secure()) return { kind: "unavailable", reason: "insecure_backend" };
+    read: () => serial(async (): Promise<AnchorRead> => {
+      if (!(await secure())) return { kind: "unavailable", reason: "insecure_backend" };
       let data: Uint8Array | null;
       try {
         data = await file.read();
@@ -85,19 +103,25 @@ export function createAnchorStore(cipher: AnchorCipher, file: AnchorFile): Ancho
         return { kind: "unavailable", reason: "read_failed" };
       }
       if (data === null) return { kind: "absent" };
-      let text: string;
+      let text: unknown;
       try {
-        text = cipher.decrypt(data);
+        text = await cipher.decrypt(data);
       } catch {
         return { kind: "unavailable", reason: "decrypt_failed" };
       }
       const head = typeof text === "string" ? parseAnchorRecord(text) : undefined;
       return head === undefined ? { kind: "unavailable", reason: "corrupt" } : { kind: "anchor", head };
-    },
-    async write(head: AnchorHead): Promise<void> {
-      if (!secure()) throw new Error("anchor backend not secure");
-      const data = cipher.encrypt(anchorRecordText(head));
+    }),
+    write: (head: AnchorHead) => serial(async (): Promise<void> => {
+      if (!(await secure())) throw new Error("anchor backend not secure");
+      let data: unknown;
+      try {
+        data = await cipher.encrypt(anchorRecordText(head));
+      } catch {
+        throw new Error("anchor encrypt failed"); // closed: the cipher's own error (and the record) are not carried
+      }
+      if (!(data instanceof Uint8Array)) throw new Error("anchor encrypt failed");
       await file.write(data);
-    },
+    }),
   };
 }

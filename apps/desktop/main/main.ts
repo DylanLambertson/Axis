@@ -18,7 +18,7 @@ import { PAGE_PROBE, smokeLine, smokeReport } from "./smoke.js";
 
 const PLATFORM = process.platform as DesktopPlatform;
 const PACKAGED = app.isPackaged;
-/** The smoke hooks ("1": mount report; "boundary": the boundary probe; "connect": the connect probe) run in an unpackaged build only. */
+/** The smoke hooks ("1": mount report; "boundary": the boundary probe; "connect": the connect probe; "anchor": the anchor cipher probe) run in an unpackaged build only. */
 const SMOKE = PACKAGED ? "" : (process.env.AXIS_DESKTOP_SMOKE ?? "");
 
 /** Closed events only (no URL, path or value); written in development builds. */
@@ -113,6 +113,21 @@ function startSeam(dir: string, windows: SeamWindows): void {
 }
 
 async function ready(): Promise<void> {
+  if (SMOKE === "anchor") {
+    // The anchor cipher probe (smoke/anchor-cipher.test.mjs): the app's real cipher over the real safeStorage, nothing else
+    // started. It prints the backend, the status and, when secure, whether a record round-trips. Unpackaged builds only.
+    const cipher = safeStorageCipher(safeStorage, PLATFORM);
+    const report: Record<string, unknown> = { backend: PLATFORM === "linux" ? safeStorage.getSelectedStorageBackend() : "os" };
+    try {
+      report.status = await cipher.status();
+      if (report.status === "secure") report.roundTrip = (await cipher.decrypt(await cipher.encrypt("axis.anchor/1 probe"))) === "axis.anchor/1 probe";
+    } catch {
+      report.error = true;
+    }
+    process.stdout.write(`AXIS_DESKTOP_ANCHOR ${JSON.stringify(report)}\n`);
+    app.exit(0);
+    return;
+  }
   const dir = bundleDir();
   const registry = new WindowRegistry();
   const windows = new Map<number, BrowserWindow>();

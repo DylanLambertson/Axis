@@ -104,10 +104,10 @@ function rig(t: { after(fn: () => void): void }, packaged = false, bundleOverrid
   const lines: string[] = [];
   const cipher = safeStorageCipher(
     {
-      isEncryptionAvailable: () => (log.push("anchor read"), true),
+      isAsyncEncryptionAvailable: async () => (log.push("anchor read"), true),
       getSelectedStorageBackend: () => "gnome_libsecret",
-      encryptString: (s) => new TextEncoder().encode(s),
-      decryptString: (d) => new TextDecoder().decode(d),
+      encryptStringAsync: async (s) => new TextEncoder().encode(s),
+      decryptStringAsync: async (d) => ({ result: new TextDecoder().decode(d) }),
     },
     "linux",
   );
