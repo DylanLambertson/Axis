@@ -22,7 +22,7 @@ const inbound: Record<string, unknown> = {
   "projects.trust": { type: "projects.trust", requestId: "r6", projectId: "p-1", path: "/work/repo", commonDir: "/work/repo/.git", trusted: true },
   "projects.trust (revoke)": { type: "projects.trust", requestId: "r6", projectId: "p-1", path: "/work/repo", trusted: false },
   shutdown: { type: "shutdown" },
-  "window.gone": { type: "window.gone", windowId: "w12" },
+  "window.gone": { type: "window.gone", windowId: "w12", epoch: 1 },
 };
 
 test("every inbound message of the design table parses, and a stray key refuses it", () => {
@@ -51,12 +51,12 @@ test("inbound refusals: unknown type, bad ids, relative path, unknown setting, b
     { ...(inbound["connect"] as object), cid: "x" },
     // window.gone names a code window only (PV-K2 K2-g4a): not a plugin view, not a free id, nothing else.
     { type: "window.gone" },
-    { type: "window.gone", windowId: "p12" },
-    { type: "window.gone", windowId: "win-1" },
-    { type: "window.gone", windowId: "w" },
-    { type: "window.gone", windowId: "w12345678901" },
-    { type: "window.gone", windowId: " w1" },
-    { type: "window.gone", windowId: 12 },
+    { type: "window.gone", windowId: "p12", epoch: 1 },
+    { type: "window.gone", windowId: "win-1", epoch: 1 },
+    { type: "window.gone", windowId: "w", epoch: 1 },
+    { type: "window.gone", windowId: "w12345678901", epoch: 1 },
+    { type: "window.gone", windowId: " w1", epoch: 1 },
+    { type: "window.gone", windowId: 12, epoch: 1 },
     { ...(inbound["connect"] as object), attestation: { identity: {}, issuedAt: -1, mac: "m".repeat(43) } },
   ];
   for (const b of bad) assert.equal(inboundMessageSchema.safeParse(b).success, false, JSON.stringify(b)?.slice(0, 60));
@@ -71,6 +71,7 @@ test("outbound messages: the design table parses; free text and non-closed codes
     { type: "native.confirm", challengeId: chal, proof, windowId: "win-1", summary: "Push axis/x" },
     { type: "trust.check", requestId: "r1", windowId: "w", workspaceId: "ws", projectId: "p", projectPath: "/w/r" },
     { type: "trust.check", requestId: "r1", windowId: "w", projectId: "p", projectPath: "/w/r" },
+    { type: "trust.check", requestId: "r1", windowId: "w", projectId: "p", projectPath: "/w/r", windowEpoch: 3 },
     { type: "settings.get", requestId: "r1", key: "axis.cliAgents" },
     { type: "projects.result", requestId: "r1", ok: true, projectId: "p1" },
     { type: "projects.result", requestId: "r1", ok: false, code: "E_CONFLICT", reason: "nested_project" },
@@ -87,6 +88,7 @@ test("outbound messages: the design table parses; free text and non-closed codes
     { type: "projects.result", requestId: "r1", ok: false, code: "E_NOPE" },
     { type: "trust.check", requestId: "r1", windowId: "w", projectId: "p" },
     { type: "trust.check", requestId: "r1", windowId: "w", projectId: "p", projectPath: "rel/r" },
+    ...[0, -1, 1.5, "3"].map((windowEpoch) => ({ type: "trust.check", requestId: "r1", windowId: "w", projectId: "p", projectPath: "/w/r", windowEpoch })),
     { type: "projects.inspected", requestId: "r1", ok: true, commonDir: "/w/r/.git", remoteKnown: true, remote: { name: "origin", url: "https://h/\u202ex" }, remotes: 1 },
     { type: "projects.inspected", requestId: "r1", ok: true, commonDir: "/w/r/.git", remoteKnown: true, remote: null, remotes: 65 },
     { type: "projects.inspected", requestId: "r1", ok: true, commonDir: "/w/r/.git", remoteKnown: true, remote: null, remotes: 0, path: "/leak" },

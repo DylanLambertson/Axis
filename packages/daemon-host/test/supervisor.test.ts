@@ -375,13 +375,14 @@ test("sendProject: only while running, only the three project messages, and only
 test("windowGone: only while running, only a code window id, and only window.gone (PV-K2 K2-g4a)", () => {
   const t = rig();
   t.sup.start();
-  assert.equal(t.sup.windowGone("w4"), false, "not running before ready");
+  assert.equal(t.sup.windowGone("w4", 1), false, "not running before ready");
   t.last().ready();
   const before = t.last().sent.length;
-  assert.equal(t.sup.windowGone("w4"), true);
-  assert.deepEqual(t.last().sent.slice(before), [{ type: "window.gone", windowId: "w4" }]);
-  for (const bad of ["p4", "win-1", "w", "", "w4 ", "w12345678901"]) assert.equal(t.sup.windowGone(bad), false, bad);
-  assert.equal(t.sup.windowGone({ toString: () => "w4" } as never), false, "a string only");
+  assert.equal(t.sup.windowGone("w4", 1), true);
+  assert.deepEqual(t.last().sent.slice(before), [{ type: "window.gone", windowId: "w4", epoch: 1 }]);
+  for (const bad of ["p4", "win-1", "w", "", "w4 ", "w12345678901"]) assert.equal(t.sup.windowGone(bad, 1), false, bad);
+  assert.equal(t.sup.windowGone({ toString: () => "w4" } as never, 1), false, "a string only");
+  for (const epoch of [0, -1, 1.5, Number.NaN, 2 ** 53, "1"]) assert.equal(t.sup.windowGone("w4", epoch as never), false, `OS-3.2: epoch ${String(epoch)}`);
   assert.equal(t.last().sent.length, before + 1, "nothing else was posted");
 });
 

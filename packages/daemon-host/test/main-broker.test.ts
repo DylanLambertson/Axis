@@ -196,3 +196,25 @@ test("PV-E0 F2: a foreign frame, a bad nonce or a rate-limited window never lear
   for (let i = 0; i < 6; i++) reasons.push((limited.broker.connect(good, `n${i}`) as { reason: string }).reason);
   assert.deepEqual(reasons, ["stopped_crash_loop", "stopped_crash_loop", "stopped_crash_loop", "stopped_crash_loop", "stopped_crash_loop", "rate_limited"], "the limit applies before the reason (mutant: reason first)");
 });
+
+// OS-3.2: the own shell's connectApp. Mutants: B1 a bad nonce accepted; B2 the identity without the window's epoch, or trusted
+// taken from anywhere; B3 the rate limit skipped; B4 a bad window id or epoch accepted.
+test("connectApp: the nonce, the rate limit and an identity with the window's epoch and trusted false", () => {
+  const { broker, connects } = rig({ windowTrusted: () => true });
+  for (const nonce of [undefined, "", "a b", "x".repeat(65), 7]) assert.deepEqual(broker.connectApp(3, 1, nonce), { ok: false, reason: "bad_nonce" }, `B1: ${String(nonce)}`);
+  const out = broker.connectApp(3, 4, "n-1");
+  assert.equal(out.ok, true);
+  const identity = connects.at(-1)!.identity as MainIdentity & { windowEpoch?: number };
+  assert.equal(identity.windowEpoch, 4, "B2: the epoch");
+  assert.equal(identity.trusted, false, "B2: never the window's trust, even if windowTrusted says true");
+  assert.equal(identity.windowId, "w3");
+  assert.equal(identitySchema.safeParse(identity).success, true, "the daemon's schema accepts it");
+  for (const [id, epoch] of [[-1, 1], [1.5, 1], [3, 0], [3, 1.5], [3, Number.NaN]] as const) assert.equal(broker.connectApp(id, epoch, "n-2").ok, false, `B4: ${id}/${epoch}`);
+});
+
+test("connectApp: the per-window rate limit holds", () => {
+  const { broker } = rig({ burst: 2, refillPerMinute: 1 });
+  assert.equal(broker.connectApp(5, 1, "a1").ok, true);
+  assert.equal(broker.connectApp(5, 1, "a2").ok, true);
+  assert.deepEqual(broker.connectApp(5, 1, "a3"), { ok: false, reason: "rate_limited" }, "B3");
+});

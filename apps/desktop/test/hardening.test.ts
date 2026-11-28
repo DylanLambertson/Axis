@@ -137,10 +137,10 @@ test("a window: registered, loaded at the app URL, pruned on close; its policy c
   const registry = new WindowRegistry();
   const w = fakeWindow(41);
   const options: unknown[] = [];
-  const opened = await openAppWindow({ create: (o) => (options.push(o), w), options: { show: false }, registry });
+  const opened = await openAppWindow({ create: (o) => (options.push(o), w), options: { show: false }, registry, gone: () => {} });
   assert.deepEqual(options, [{ show: false }]);
   assert.equal(registry.byWebContents(41)?.id, opened.id, "H6");
-  assert.deepEqual(w.contentsEvents, [], "N2: hardened once, by installAppHardening");
+  assert.deepEqual(w.contentsEvents.sort(), ["destroyed", "did-navigate", "did-start-navigation", "did-stop-loading", "render-process-gone"], "N2: hardened once, by installAppHardening; only the lifetime listeners here (OS-3.2)");
   assert.deepEqual(w.loaded, [APP_URL], "H6");
   w.emit("closed");
   assert.equal(registry.has(opened.id), false, "H7");
@@ -148,23 +148,26 @@ test("a window: registered, loaded at the app URL, pruned on close; its policy c
 
 test("a window the registry refuses is not loaded", async () => {
   const registry = new WindowRegistry({ maxWindows: 1 });
-  await openAppWindow({ create: () => fakeWindow(1), options: {}, registry });
+  await openAppWindow({ create: () => fakeWindow(1), options: {}, registry, gone: () => {} });
   const w2 = fakeWindow(2);
-  await assert.rejects(openAppWindow({ create: () => w2, options: {}, registry }), /registry/);
+  await assert.rejects(openAppWindow({ create: () => w2, options: {}, registry, gone: () => {} }), /registry/);
   assert.deepEqual(w2.loaded, [], "H6");
 });
 
 test("senderOf reads the frame of the event, and a missing frame fails the checks", () => {
   const mainFrame = { url: APP_URL, parent: null };
-  assert.deepEqual(senderOf({ sender: { id: 3, isDestroyed: () => false }, senderFrame: mainFrame }), { webContentsId: 3, frameUrl: APP_URL, isMainFrame: true, destroyed: false });
+  assert.deepEqual(senderOf({ sender: { id: 3, isDestroyed: () => false }, senderFrame: mainFrame }), { webContentsId: 3, frameUrl: APP_URL, isMainFrame: true, destroyed: false, document: undefined });
+  assert.equal(senderOf({ sender: { id: 3, isDestroyed: () => false }, senderFrame: { ...mainFrame, processId: 4, frameToken: "T" } }).document, "4:T", "OS-3.2: the document");
+  assert.equal(senderOf({ sender: { id: 3, isDestroyed: () => false }, senderFrame: { ...mainFrame, processId: 4, frameToken: "T", detached: true } }).document, undefined, "a detached frame has none");
   const child = { url: APP_URL, parent: mainFrame };
   assert.equal(senderOf({ sender: { id: 3, isDestroyed: () => false }, senderFrame: child }).isMainFrame, false);
-  assert.deepEqual(senderOf({ sender: { id: 3, isDestroyed: () => true }, senderFrame: null }), { webContentsId: 3, frameUrl: undefined, isMainFrame: false, destroyed: true });
+  assert.deepEqual(senderOf({ sender: { id: 3, isDestroyed: () => true }, senderFrame: null }), { webContentsId: 3, frameUrl: undefined, isMainFrame: false, destroyed: true, document: undefined });
 });
 
 test("openExternal: only an app window's main frame is answered, and only through the confirmation", async () => {
   const registry = new WindowRegistry();
   const entry = registry.add(7)!;
+  registry.setDocument(entry.id, "4:doc");
   const shown: string[] = [];
   const opened: string[] = [];
   const opener = createExternalOpener({ confirm: async (_id, c) => (shown.push(c.detail), true), open: async (h) => void opened.push(h), isWindow: (id) => registry.has(id) });
@@ -172,7 +175,7 @@ test("openExternal: only an app window's main frame is answered, and only throug
   let handler: ((event: Parameters<typeof senderOf>[0], ...args: unknown[]) => Promise<unknown>) | undefined;
   registerOpenExternal({ ipcMain: { handle: (c, h) => ((channel = c), (handler = h)) }, registry, opener });
   assert.equal(channel, IPC_CHANNELS.openExternal);
-  const frame = { url: APP_URL, parent: null };
+  const frame = { url: APP_URL, parent: null, processId: 4, frameToken: "doc" };
   const ev = (id: number, f: { url: string; parent: unknown } | null = frame) => ({ sender: { id, isDestroyed: () => false }, senderFrame: f });
   assert.deepEqual(await handler!(ev(8), { url: "https://example.com/" }), { ok: false, reason: "no_window" }, "H8: unknown window");
   assert.deepEqual(await handler!(ev(7, { url: "https://evil.example/", parent: null }), { url: "https://example.com/" }), { ok: false, reason: "no_window" }, "H8: wrong frame");
@@ -187,18 +190,19 @@ test("openExternal: only an app window's main frame is answered, and only throug
 
 test("openExternal: a sender that fails the checks never reaches the opener", async () => {
   const registry = new WindowRegistry();
-  registry.add(7);
+  registry.setDocument(registry.add(7)!.id, "4:doc");
   const reached: unknown[] = [];
   const spy = { open: async (id: number, input: unknown) => (reached.push([id, input]), { ok: true as const }), windowClosed: () => {} };
   let handler: ((event: Parameters<typeof senderOf>[0], ...args: unknown[]) => Promise<unknown>) | undefined;
   registerOpenExternal({ ipcMain: { handle: (_c, h) => void (handler = h) }, registry, opener: spy });
-  const frame = { url: APP_URL, parent: null };
+  const frame = { url: APP_URL, parent: null, processId: 4, frameToken: "doc" };
   for (const ev of [
     { sender: { id: 8, isDestroyed: () => false }, senderFrame: frame },
     { sender: { id: 7, isDestroyed: () => false }, senderFrame: { url: "axis-app://shell/", parent: null } },
     { sender: { id: 7, isDestroyed: () => false }, senderFrame: { url: APP_URL, parent: frame } },
     { sender: { id: 7, isDestroyed: () => true }, senderFrame: frame },
     { sender: { id: 7, isDestroyed: () => false }, senderFrame: null },
+    { sender: { id: 7, isDestroyed: () => false }, senderFrame: { ...frame, frameToken: "old-doc" } },
   ]) {
     assert.deepEqual(await handler!(ev, { url: "https://example.com/" }), { ok: false, reason: "no_window" }, "H8");
   }
@@ -236,7 +240,7 @@ test("startup: a missing Electron API or a device chooser listener stops main", 
   }
   const w = fakeWindow(9);
   w.heard = "select-bluetooth-device";
-  await assert.rejects(openAppWindow({ create: () => w, options: {}, registry: new WindowRegistry() }), /device chooser/, "H10: bluetooth");
+  await assert.rejects(openAppWindow({ create: () => w, options: {}, registry: new WindowRegistry(), gone: () => {} }), /device chooser/, "H10: bluetooth");
   assert.deepEqual(w.loaded, []);
 });
 
