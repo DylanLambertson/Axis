@@ -1,230 +1,371 @@
 # Discarding hunks, and undoing a discard (DC-4)
 
-Status: contract note for ticket DC-4 (`docs/design/own-shell-plan.md`), for review before any code. Two NEW methods in
-`axis.worktrees/1`: `discardHunks` and `restoreBackup`. Decisions recorded with the master session (2026-11-28): tier 2 with
-project trust under the two conditions of section 6; `restoreBackup` is in scope; no cut-line acknowledgement for a discard.
+Status: contract note for ticket DC-4 (`docs/design/own-shell-plan.md`), round 2, for review before any code. Three NEW
+methods in `axis.worktrees/1`: `discardHunks`, `restoreBackup` and the recovery read `discardOperations`. There is one
+prerequisite: the broker durability change DC-4a (section 0), its own PR with its own review.
+
+Decisions recorded with the master session (2026-11-28):
+- tier 2 with project trust, under the conditions of section 7;
+- `restoreBackup` is in scope, and the methods are served only together;
+- a selected cut hunk needs the REV-1 acknowledgement (section 6).
+
+## 0. Prerequisite DC-4a: a durable swap in `@axis/broker`
+
+`swap.ts` today writes, sets the mode, closes and renames. It never syncs, and `BrokerFile` has no sync operation.
+DC-4 needs a durable replace, so DC-4a adds, with its own review:
+
+- `BrokerFile.sync()` (`fsync`), and the replace sequence:
+  - write the temporary file, then `sync()` it, then close it;
+  - rename it over the name;
+  - open the parent directory and `fsync` it, so the rename persists.
+
+  A sync failure before the rename refuses, and the target stays unchanged. A failure after the rename is reported as a
+  possibly-written file (section 5).
+- On macOS, `fsync` does not flush the drive's cache (`F_FULLFSYNC` is not reachable from Node). Durability against power
+  loss there is the platform's, and is accepted under RR-103.
+- An ordering test with a recording file system: it fails when either sync is left out or comes after the rename.
+- The existing callers (composer writes) get the same durability. That is a behaviour change, reviewed in DC-4a.
 
 ## 1. Why
 
-The Changes module v1 (OS-15) offers **-** per hunk: "throw this change away". DC-2 gave the hunk identities (`fileId`,
-`versionId`, `hunkId`) and the proven hunk applier. What is missing is a write of the working tree that removes exactly the
-selected hunks, backed up first, and a way back. Today a discard backup (`refs/axis/backup/...`) is recoverable only with
-the git CLI, which is not an undo path for the product. The whole-file `axis.worktrees/1.discard` exists in the contract but
-is not served (`handlers/worktrees.ts`, `notServed`); `restoreBackup` is the undo both will use.
+The Changes module v1 (OS-15) offers **-** per hunk. DC-2 gave the hunk identities (`fileId`, `versionId`, `hunkId`) and
+the proven hunk applier. What is missing:
+- a working-tree write that removes exactly the selected hunks, backed up and journalled first;
+- an undo;
+- a way to find an interrupted operation.
+
+A discard backup (`refs/axis/backup/...`) is today recoverable only with the git CLI, which is not an undo for the
+product. The whole-file `axis.worktrees/1.discard` exists in the contract but is not served (`handlers/worktrees.ts`,
+`notServed`).
 
 ## 2. The methods
 
 ```text
-discardHunks { id, head, selection: [ { fileId, versionId, hunkIds: [id, ...] } ] }      (write, tier 2, project trust)
-  -> { backupRef, discarded: [ { fileId, hunkIds } ] }
+discardHunks { id, head, selection: [ { fileId, versionId, hunkIds: [id, ...], acknowledgedHunkIds?: [id, ...] } ] }
+  -> { operationId, backupRef, discarded: [ { fileId, hunkIds } ], lostChange: [fileId, ...] }       (write, tier 2, project)
 
-restoreBackup { id, backupRef, fileIds: [fileId, ...] }                                    (write, tier 2, project trust)
-  -> { restored: [fileId, ...] }
+restoreBackup { id, operationId, fileIds: [fileId, ...] }
+  -> { restored: [fileId, ...], lostChange: [fileId, ...] }                                          (write, tier 2, project)
+
+discardOperations { id }
+  -> { operations: [ { operationId, kind, state, backupRef, files: [ { fileId, state } ] } ] }        (read, tier 0)
 ```
 
-- `id` is the workspace. The `fileId`, `versionId` and `hunkId` are exactly the ones `axis.review/1.hunks` returned, so the
-  user discards what they were shown.
-- `selection` holds 1 to 200 items, unique by `fileId`, with 1 to 200 unique `hunkIds` each and at most 2,000 ids in all
-  (the `build` bounds).
-- There is no whole-file form and no acknowledgement field (section 5). `fileIds` in `restoreBackup` has 1 to 200 unique
-  items.
-- Both schemas are guarded and strict.
-- Both methods are user only: a `userRule(2, "project")` row, and each handler refuses any other actor itself
-  (`E_NOT_FOUND`). Both join `PLUGIN_DENY_METHODS`, stay outside `WEB_ALLOWED`, and have no composer, CLI or messaging route.
-- Both require an idempotency key (section 9).
+- **Identities.** `id` is the workspace. The `fileId`, `versionId` and `hunkId` are those of `axis.review/1.hunks`, so
+  the user discards what they were shown. A restore names the OPERATION (journalled), never a ref string.
+- **Bounds.**
+  - `selection`: 1 to 200 items, unique by `fileId`, each with 1 to 200 unique `hunkIds`; `acknowledgedHunkIds` is a
+    subset; at most 2,000 ids in all (the `build` bounds).
+  - `fileIds`: 1 to 200, unique.
+  - Every reply list has at most 200 items. `discardOperations` returns the 20 most recent operations of the workspace.
+  - Each candidate reply and error detail is checked against its schema and the message bounds before any effect.
+- **Callers.** User only: a `userRule` row (2 with project trust for the writes, 0 for the read), and each handler also
+  refuses a non-user actor itself (`E_NOT_FOUND`). All three join `PLUGIN_DENY_METHODS` and stay outside `WEB_ALLOWED`.
+  None has a composer, CLI or messaging route.
+- **Idempotency.** Both writes require an idempotency key (section 10).
 
 ## 3. `discardHunks`: binding and freshness
 
-Every call opens a NEW review round of the workspace, as `build` does. Any failure refuses the whole call before anything
-is written.
+Every call opens a NEW review round of the workspace, as `build` does. Each check refuses the whole call before anything
+is written:
 
-1. **Head and branch:** `head_moved`, `not_head`, as `build`.
+1. **Head and branch:** `head_moved`, `not_head`.
 2. **Version:** each `fileId` is in this round (`file_not_found`), at the same `versionId` (`selection_stale`), and each
    id is a hunk of this round (`selection_stale`).
-3. **Kind:** only a modified regular text file whose hunks `hunks` offers, `over_view_budget` excluded (`no_hunks`). These
-   are refused `not_hunk_discardable`, because a partial revert of them is ambiguous or not a content edit:
-   - a rename, an add or a delete;
-   - a mode change or a type change;
-   - a symlink, a submodule;
-   - an unusable path (`unsafe_path`) or a content filter (`filtered_path`).
+3. **Kind:** only a modified regular text file whose hunks `hunks` offers (`over_view_budget` excluded: `no_hunks`).
+   `not_hunk_discardable` refuses:
+   - a rename, an add, a delete, a mode change or a type change;
+   - a symlink or a submodule;
+   - an unusable path or a content filter (`unsafe_path`, `filtered_path`).
+4. **Raw round trip:** the file's raw bytes (`hash-object --no-filters` of the worktree file, read in this round) must
+   equal the round's `newOid`. Otherwise built-in conversions make the reviewed blob differ from what is on disk:
+   `core.autocrlf`, `eol`, `ident`, `working-tree-encoding`. Such a file is refused `unsupported_conversion`, a truthful
+   reason. The CAS of section 4 stays on raw bytes; normalising it would let a write replace bytes the backup did not bind.
+5. **Acknowledgement:** each selected `truncated` hunk must be in `acknowledgedHunkIds` (`truncated_hunk`; section 6).
+6. **Not during a run:** `run_active`, as the other worktree writes.
+7. **Under the project mutex,** from the backup through the last journal mark. The project trust ticket is spent inside
+   the mutex, and a revocation recorded before that refuses.
 
-   Their whole-file revert is the whole-file `discard`'s job.
-4. **Not during a run:** refused while a CLI run is active in the workspace (`run_active`), as the other worktree writes.
-5. **Under the project mutex,** from the backup through the last write.
+## 4. What is written, and where
 
-## 4. What is written: the complement build
+- **The complement build, a new core operation.** `@axis/review` gains `ReviewSession.discardPlan(path, hunkIds,
+  { acknowledged })`, which returns `applyHunks(old, hunks, all hunks minus S)`.
+  - It is the core's proven applier, run on the base (HEAD) blob, with the same all-hunks round-trip proof.
+  - The result is HEAD's file with only the unselected hunks applied: the worktree file with exactly S reversed, proved
+    against `git apply -R` of exactly S (section 11).
+  - It is separate from `build()`: `build`'s REV-1 gate is unchanged, and retained (unselected) cut hunks need no
+    acknowledgement.
+- **The path adapter (DC-4 specific): no link in any component, the exact path.** The broker's `resolveTarget` follows a
+  final or parent symlink that stays inside the root (by design, for the composer). The discard and restore adapter does
+  not use that resolution. For each selected path it requires:
+  - every component, walked from the workspace root with `lstat`, is a real directory (or, for the leaf, a regular file):
+    no symlink anywhere, internal ones included (`symlink`);
+  - on Linux, the walk goes through the anchored root of DC-1a (descriptor-relative `/proc/self/fd/N/...`, one
+    `O_NOFOLLOW | O_DIRECTORY` open per component). The leaf is opened `O_NOFOLLOW` relative to its parent descriptor, and
+    the descriptor's path must equal the root's real path plus the selected path, byte for byte. On a case-folding or
+    normalising file system a differently spelled alias therefore refuses (`alias`);
+  - no two selected paths are the same file (equal `dev:ino` refuses `alias`);
+  - the leaf has one link (`hard_link`);
+  - the leaf's `dev:ino` at the content check equals its identity at the final swap check.
 
-No new patch code. Discarding the set S of a file's hunks writes `applyHunks(old, hunks, all hunks minus S)`: the core's
-own applier, run on the base (HEAD) blob, with the same proof `hunks` already made that all hunks together rebuild the
-snapshot blob exactly. The bytes are therefore HEAD's file with only the unselected hunks applied. That is the worktree
-file with exactly the selected hunks reversed, which the tests prove against `git apply -R` of exactly those hunks
-(section 10).
-
-- **Content compare-and-swap.** Under the mutex, each file is opened contained (`@axis/broker` `openContained`, no
-  symlink) and read through the descriptor. Its bytes must hash to the round's `newOid`: the snapshot blob, never stat
-  data. Otherwise nothing more is written: `changed` (`E_CONFLICT`). So a same-size edit with its mtime put back is refused.
-- **The write** is the broker's `swap.ts` sequence:
-  - a temporary file in the same directory;
-  - fsync, then rename over the name, the file's mode kept;
-  - the descriptor checks of `swap.ts` item 3.
-
-  The new file is then read back and must hash to the bytes intended, else `E_INTERNAL` (the backup holds the original).
-  `swap.ts`'s residual window (item 4: a writer outside the lock between the last check and the rename) applies unchanged.
-- **Only the selected files** are opened for writing. The tests assert that unselected hunks (their lines in the written
-  file) and every other file are byte for byte unchanged.
-- **The real index is never read or written.** `git status` may then show the file differently from before: a staged copy
-  stays staged.
+  The workspace root itself is admitted as in DC-1a's workspace admission: its own project's bound repository and a
+  linked worktree of it.
+- **Content compare-and-swap reaching the final swap.** Under the mutex the leaf is read through its descriptor, and its
+  bytes must have git object id `newOid` (`changed` otherwise), so a same-size edit with its mtime put back is refused.
+  The swap then runs with `base: contentDigest(those bytes)`, so `swap.ts` re-hashes through the descriptor at its last
+  check before the rename. The check is not only a preliminary read.
+- **The write** is DC-4a's durable swap, the mode kept. The new file is read back and must hash to the intended bytes.
+- **Only the selected files** are opened for writing. The tests assert that unselected hunks and every other file are byte
+  for byte unchanged.
+- **The real index is never staged into or written.** Classification reads are allowed: the backup scanner's
+  `ls-files --cached`, and the review's attribute reads. The index file is byte for byte the same afterwards (tested).
+  `git status` may show the file differently, since a staged copy stays staged.
 
 ### 4.1 Edge cases (decided)
 
 | Case | Decision |
 |---|---|
-| Hard link (`nlink > 1`) | Refused `hard_link`. Rename-over would break the link and leave the other name with the old bytes, which the user did not ask for. The broker's writes already refuse a file with more than one link (`openContained`, write modes). |
-| Symlink, or a path through one | Refused (`not_hunk_discardable` from the round; `openContained` refuses a final link and a parent outside the root). |
-| Extended attributes, ACLs | The mode is kept; xattrs and ACLs are NOT (temp file plus rename), and Node cannot read them portably to refuse. Residual **RR-101**, the same as every broker write. The OS-15 copy does not promise to keep them. |
-| Open in an editor | Not this method's concern: the editor sees the file change on disk, as after `git checkout -- <file>`. |
-| Case-folding or network file systems | Rename semantics (atomicity, case of the name) are the platform's. Residual **RR-102**: on a network file system the rename may not be atomic. |
-| Partial failure across files | Files are written one at a time, each with its own compare-and-swap. A failure after some files stops, answers `E_CONFLICT` (or the failing code) with `details.discarded` listing the fileIds already written, and leaves the rest untouched. The backup holds all of them, and the outcome audit row says so. |
+| Hard link | Refused `hard_link`: rename-over would split the link. |
+| A symlink anywhere on the path, internal or external, parent or leaf | Refused `symlink` (4, the path adapter). |
+| Case or normalisation alias, or two selected paths on one file | Refused `alias`. |
+| Workspace root replaced or retargeted | Refused at admission (DC-1a workspace admission). On Linux the anchored root keeps every lookup on the admitted directory. |
+| Extended attributes, ACLs | The mode is kept; xattrs and ACLs are not (temporary file plus rename), and a git backup cannot hold them: undo is of bytes, not metadata. RR-102. |
+| Open in an editor | The editor sees the file change on disk, as after `git checkout -- <file>`. See section 8 for an editor that saves in the last window. |
+| Network file systems | No all-or-nothing guarantee: rename and sync semantics are the server's. RR-103. |
 
-## 5. Cut lines: no acknowledgement
+## 5. Mutation boundary and partial outcomes
 
-`build` needs the REV-1 acknowledgement because the user would COMMIT text they were not shown. A discard removes the
-user's own working-tree text and puts HEAD's text back, and the backup holds every byte it removes, so nothing is lost
-unseen. So `discardHunks` takes no acknowledgement. Two obligations replace it:
+A file's state is not inferred from a successful return. For each selected file the operation journal (section 9)
+records:
 
-- **The backup is read back** and must equal, byte for byte, the bytes about to be replaced, before the first write
-  (section 7).
-- **OS-15 must show the discard target before the user confirms:** the hunk's lines, and the fact that a line was cut
-  (the `truncated` flags of `hunks`). A cut line is never hidden from the confirmation.
+| State | Meaning |
+|---|---|
+| `pending` | journalled, nothing done |
+| `replacing` | marked durably just before the rename |
+| `written` | renamed, read back equal |
+| `possibly_written` | the rename was attempted and a later step failed (the parent check after the rename, the read-back, the directory sync): the file may hold the new bytes |
+| `untouched` | the call stopped before this file |
+| `unknown` | after a crash, the current bytes are neither the before nor the after digest (a newer edit, never overwritten) |
 
-Whether a REV-1-style acknowledgement should still be required for a cut hunk is left open for the reviewer.
+Files are replaced one at a time. On a failure after the first replacement, the reply is `E_CONFLICT` (or the mapped code)
+with `details`:
+- `operationId`;
+- `written`, the `fileId`s in state `written`;
+- `possiblyWritten`, the `fileId`s in state `possibly_written`. The failing file is in it whenever its rename ran.
 
-## 6. Tier: 2 with project trust (decision), tier 4 rejected
+Each list holds at most 200 items. The backup holds every file of the operation. A multi-file restore reports `restored`
+and `possiblyRestored` the same way, and both write an outcome audit row (section 10). Broker errors map to the closed
+reasons of section 10, never `E_POLICY_DENIED`.
 
-**Decision: tier 2 with project trust,** the same as the whole-file `discard`, under two conditions that are part of the
-decision:
+## 6. Cut lines: the acknowledgement is required
 
-- **(a) a complete, verified backup or nothing.** Every selected file is a regular text file of at most `maxHunkFileBytes`
-  (1 MiB), so the backup can always hold it. A backup that cannot be written, does not hold a selected file, or does not
-  read back equal refuses the call (`unbacked_data`, or `E_UNAVAILABLE`) with nothing written.
-- **(b) a product undo path:** `restoreBackup` (section 8). It ships in DC-4, and `discardHunks` is not served without it
-  (section 11).
+A discard of a cut hunk removes bytes the user was not shown. The text being in the working tree does not make it the
+user's own (CLI-generated text is working-tree text too). So:
 
-Why not tier 4. Native confirmation (tier 4 and above) is for writes the product cannot undo: `finalise` and `remove` lose
-a worktree or a branch. A hunk discard is undone byte for byte by `restoreBackup` from a verified backup that holds every
-byte it changed. Raising it above the whole-file discard would also be inconsistent: discarding a whole file is the bigger
-loss. A tier 4 discard would also put a native dialog in front of every **-**, which trains the user to click through it,
-the opposite of what tier 4 is for.
+- Each selected hunk that is `truncated` in this round must be named in `acknowledgedHunkIds`, otherwise `truncated_hunk`.
+  The acknowledgement applies only where this round cuts, is bound to the `versionId` and the exact selection, and is
+  audited as `build`'s is (`review.acknowledge`, by `fileId`).
+- Unselected (retained) cut hunks need nothing.
+- **OS-15 must** name the truncated hunks in the confirmation and say that bytes not shown will be discarded. A truncation
+  flag alone is never taken as the acknowledgement.
+- The backup is read back and equals, byte for byte, the bytes about to be replaced, before the first write (section 9).
 
-**Residual, stated honestly (RR-103).** A compromised but authorised renderer can discard hunks without a user click, as
-it can call the whole-file discard today. The bound on the harm:
+## 7. Tier: 2 with project trust (decision), tier 4 rejected
 
-- every discard is backed up (verified) and audited;
-- `restoreBackup` undoes it;
-- the project trust gate applies.
+**Decision: tier 2 with project trust,** under conditions that are part of the decision:
 
-This is accepted under ADR 0011's renderer model and is not protection against that renderer.
+- **(a) a complete, verified, durable backup and a journalled operation, or nothing.** The backup is read back, journalled,
+  and durable before the first replacement (sections 0 and 9). A selected file is at most `maxHunkFileBytes` (1 MiB), but
+  the secret scanner (REF-1) may refuse a backup. That refusal is fail-closed: `backup_refused`, nothing written.
+- **(b) a product undo and recovery:** `restoreBackup` and `discardOperations` ship in DC-4, and `discardHunks` is not
+  served without them (section 12).
 
-## 7. The backup
+Why not tier 4. Native confirmation (tier 4 and above) is for writes the product cannot undo: `finalise` and `remove`
+lose a worktree or a branch. A hunk discard is undone byte for byte by `restoreBackup`, within the limits of section 8.
+Raising it above the whole-file discard (tier 2 in the contract, once it is served) would be inconsistent. And a native
+dialog on every **-** would train click-through.
 
-- **Before any write,** one backup commit of the workspace worktree, under `refs/axis/backup/<id>/<ts>-<random>`, by the
-  worktrees manager's existing `writeBackup` (`writeSnapshotRef`, the same writer `discard` uses).
-- **Then the read-back:** for every selected file, the backup tree's blob at that path must equal, byte for byte, the bytes
-  the compare-and-swap just read. Any difference refuses the call with nothing written.
-- **The journal records the backup** (a NEW `discard_backups` row: workspace id, backup ref, its commit id, and per
-  selected file the `fileId` and the content digest of the bytes the discard wrote). This is what `restoreBackup` trusts
-  (section 8). A ref under `refs/axis/backup/` alone is never trusted: anything that can write refs in the repository, a
-  CLI run in the workspace included, can make one.
-- **Backups are kept** until the workspace is removed (`remove` already handles `refs/axis/backup/<id>/`). No pruning in
-  DC-4.
+**Residual (RR-104).** A compromised but authorised renderer can discard hunks without a user click, as it could call the
+whole-file discard once served. This is bounded by the verified backup, the journalled operation, the audit, the undo and
+the project trust gate. It is accepted under ADR 0011's renderer model and is not protection against that renderer.
 
-## 8. `restoreBackup`: the undo
+## 8. What "recoverable" means, exactly
 
-`restoreBackup { id, backupRef, fileIds }` writes back, for each named file, the bytes the backup holds.
+Undo restores the bytes the backup holds. It cannot recover a write it never saw. The broker's outside-lock window
+(`swap.ts` items 4 and 5) applies between the last check and the rename:
 
-- **Trusted backups only.** `backupRef` must name a `discard_backups` row of THIS workspace, and the ref must still resolve
-  to the recorded commit id. Otherwise it is refused: `E_NOT_FOUND` `backup_not_found`, or `E_CONFLICT` `backup_moved`.
-  Each `fileId` must be one that row recorded (`file_not_found`).
-- **Content compare-and-swap.** Under the project mutex, the file's current bytes must hash to the digest recorded for
-  what the discard wrote. If the user (or anything) changed the file since, restoring would lose that change, so it is
-  refused `changed`. The bytes it replaces are therefore exactly the discard's output, reproducible from the backup and the
-  hunks, and a restore needs no second backup.
-- **The write** follows section 4, reading back included. The path comes from the backup tree (the entry whose path hashes
-  to the `fileId`), never from the request.
-- **Refusals:**
-  - during a CLI run (`run_active`);
-  - a hard link or a symlink at the path;
-  - a path that is no longer a regular file.
-- **Once only.** A restored file's row entry is marked restored, so a second `restoreBackup` of it answers
-  `already_restored` and writes nothing.
+- **An editor's atomic save** in that window is overwritten, and is NOT seen (`lostChange: false`). Its content was never
+  in the backup. This is an accepted residual (RR-103), and the window is one `lstat` long.
+- **An in-place edit** in that window is seen (`lostChange: true`) but not recoverable either. The file's id goes into the
+  reply's `lostChange`, the outcome audit counts it (`lostChangeCount`), and OS-15 must tell the user that an edit made
+  during the discard was lost.
+- **A late parent swap** (`swap.ts` item 5) is part of the same residual. On Linux the anchored walk narrows it to the
+  final rename.
 
-## 9. Idempotency, audit, errors
+## 9. The backup and the operation journal
 
-- **Idempotency key required** (both write). A retry of a completed call returns the same reply from the daemon's
-  idempotency record: the same `backupRef`, and no second discard or restore. Once that record is gone, a retry is a new
-  call, and the content compare-and-swap refuses it, because the file no longer holds the round's version (`changed` or
-  `selection_stale`), or, for a restore, because the entry is marked restored. It is never applied twice.
-- **Audit:** two NEW actions, added to the payload allow-list. No path, no hunk id, no content.
-  - `worktree.discard_hunks`: `workspaceId`, `fileCount`, `hunkCount`, `backupRef`, `phase` (`start` after the backup and
-    before the first write, then `done` or `partial` with `writtenCount`).
-  - `worktree.restore_backup`: `workspaceId`, `fileCount`, `backupRef`.
+The order before the first replacement, all under the mutex:
 
-  A `start` row that cannot be written refuses with nothing written.
-- **Errors:** handler codes only, with one closed reason enum exported from `@axis/protocol`. A handler cannot raise
-  `E_POLICY_DENIED`. Messages are fixed and never hold a path.
-  - `E_CONFLICT`: `head_moved`, `not_head`, `selection_stale`, `changed`, `not_hunk_discardable`, `unsafe_path`,
-    `filtered_path`, `hard_link`, `run_active`, `backup_moved`, `already_restored`, `unbacked_data`;
-  - `E_NOT_FOUND`: `file_not_found`, `backup_not_found`;
-  - `E_INVALID_ARGUMENT`: `no_hunks`;
-  - `E_UNAVAILABLE`, `E_CANCELLED`, `E_INTERNAL`: no reason.
+1. **Backup commit** of the workspace worktree by the worktrees manager's `writeBackup` (`writeSnapshotRef`). Its
+   objects are written durably: git `core.fsync=committed` where git is 2.36 or newer, `core.fsyncObjectFiles=true`
+   before that. The ref is `refs/axis/backup/<id>/<ts>-<random>`. On git older than 2.36 the ref file itself is not
+   fsynced: power-loss residual, RR-103.
+2. **Read-back:** for every selected file, the blob in the backup commit (read by its commit OID) equals byte for byte the
+   bytes the content check just read. Otherwise the call refuses, with nothing written.
+3. **The journal operation** (NEW tables, one transaction, durable at the journal's commit):
+   - `discard_operations`: `operationId`, workspace, kind (`discard` or `restore`), `backupRef`, the backup's commit OID,
+     state;
+   - `discard_operation_files`: per file, the `fileId`, the repository path (journal-private, never on the wire), the
+     before and after content digests, and the state (`pending`).
+4. **The `start` audit row.** If it cannot be written, the call refuses with nothing written.
+5. **Per file:** mark `replacing`, swap, read back, mark `written` (or `possibly_written`). Then the operation is marked
+   `done` or `partial`, and the outcome audit row is written.
 
-## 10. Tests (written first)
+**Restart reconciliation.** At daemon start, for every operation not `done`, the daemon reads each file whose state is not
+terminal and compares its current digest:
+- the after digest gives `written`;
+- the before digest gives `untouched`;
+- anything else gives `unknown`, and the file is never overwritten.
+
+The operation becomes `partial` or `done`, and a reconciliation audit row is written. Nothing is replayed or rolled back
+automatically.
+
+**Recovery lookup.** `discardOperations { id }` lists the workspace's recent operations with their `backupRef` and
+per-file states. So OS-15 can offer "undo" for an operation whose reply never arrived.
+
+Operations and backups are kept until the workspace is removed (`remove` already deletes `refs/axis/backup/<id>/`).
+
+## 10. `restoreBackup`, idempotency, audit, errors
+
+**`restoreBackup { id, operationId, fileIds }`** writes back, for each named file, the bytes its discard's backup holds.
+
+- **Trusted operations only.**
+  - The operation must belong to THIS workspace and be a discard (`operation_not_found`).
+  - Its ref must still resolve to the recorded commit OID (`backup_moved`). The ref is a symbolic ref or missing: refused.
+  - The blob is read by the RECORDED commit OID (`<commit>:<path>`), never through the ref name.
+  - A forged ref outside `refs/axis/backup/<id>/`, or another workspace's operation, is never consulted.
+- **Paths from the journal, validated again.** The path comes from the operation's journalled row, not the request, and is
+  checked against the request path rules and `lexicalSegments` on its own, not only by hashing it to the `fileId`. A
+  backup tree path that traverses or is unsafe refuses `unsafe_path`.
+- **Content compare-and-swap reaching the final swap.** The file's current bytes must equal the after digest the discard
+  wrote (`changed` otherwise), so a newer edit is never lost. The bytes replaced are the discard's reproducible output,
+  and no second backup is needed.
+- **The path adapter, durable write and read-back** of section 4. The restore is its own journalled operation (kind
+  `restore`, the same per-file states) with a `start` and an outcome audit row.
+- **Once per discard.** Each restored file is marked `restored` in the discard's row; a second restore of it answers
+  `already_restored`. Refused during a CLI run (`run_active`).
+
+**Idempotency.** Both writes require a key. The daemon's pipeline gives:
+- **completed, key retained:** a retry with the same payload returns the stored reply. The same `operationId` and
+  `backupRef`, nothing written again;
+- **in flight:** a retry while the first is running is refused by the pipeline as a duplicate in flight;
+- **after a crash:** the key's outcome is unknown to the pipeline. The operation journal is the answer: `discardOperations`
+  shows the state, and reconciliation has settled it;
+- **same key, different payload:** refused by the pipeline;
+- **expired key, or a fresh key:** a NEW intent. The once-only claim holds only within the key's retention. An exact
+  revert has the same `versionId` and hunk ids (DC-2), so after a discard, a restore and a fresh request, the same hunks
+  are discarded again. That is a new user action, not a replay, and it gets a new backup and operation.
+
+**Audit**, NEW actions on the payload allow-list. No path, no hunk id, no content, and no request string as a
+`backupRef` (only the journalled one):
+- `worktree.discard_hunks`: `workspaceId`, `operationId`, `fileCount`, `hunkCount`, `backupRef`, `phase` (`start`,
+  `done`, `partial` or `reconciled`), `writtenCount`, `possiblyWrittenCount`, `lostChangeCount`;
+- `worktree.restore_backup`: the same fields for a restore.
+
+**Errors.** Handler codes only, with one closed reason enum exported from `@axis/protocol`. A handler cannot raise
+`E_POLICY_DENIED`. Messages are fixed and never hold a path.
+
+| Code | Reasons |
+|---|---|
+| `E_CONFLICT` | `head_moved`, `not_head`, `selection_stale`, `changed`, `not_hunk_discardable`, `unsupported_conversion`, `unsafe_path`, `filtered_path`, `symlink`, `alias`, `hard_link`, `truncated_hunk`, `run_active`, `backup_moved`, `backup_refused`, `already_restored` |
+| `E_NOT_FOUND` | `file_not_found`, `operation_not_found` |
+| `E_INVALID_ARGUMENT` | `no_hunks` |
+| `E_UNAVAILABLE`, `E_CANCELLED`, `E_INTERNAL` | no reason |
+
+## 11. Tests (written first)
 
 Real repositories through the composed daemon, as the client sees them.
 
-- **Exactness against an oracle:**
-  - a seeded property test: random files and random hunk subsets; the written file equals the worktree file with exactly
-    those hunks reversed by `git apply -R`;
-  - at the cut bound (1023, 1024 and 1025 code points) with CRLF, a bare final CR, no final newline, and identical hunks at
-    two places (the second one's id discards only the second);
-  - unselected hunks and other files byte for byte unchanged; the index and `ls-files -s --debug` unchanged.
-- **Freshness:** a same-size edit with its mtime restored refuses `changed`, and so does an edit between `hunks` and the
-  call. A moved HEAD refuses `head_moved`; a forged id refuses `selection_stale`.
-- **Kinds:** rename, add, delete, mode change, type change, symlink, submodule, filtered, unsafe path, binary and
-  `over_view_budget` are each refused with their reason, with nothing written. A hard-linked file is refused `hard_link`.
-- **Backup:** the read-back compared with the bytes replaced. A backup that cannot hold a file (a seam) refuses with
-  nothing written. A ref made by hand under `refs/axis/backup/<id>/` is not restorable (`backup_not_found`), and a recorded
-  ref moved to another commit refuses `backup_moved`.
-- **Undo:** discard, then restore, and the file is byte for byte the original. A restore after the user edited the file
-  refuses `changed`; a second restore refuses `already_restored`.
-- **Partial failure:** the second file fails its swap. `details.discarded` names the first, the second is untouched, and
-  the audit outcome is `partial`.
-- **Idempotency:** a replayed key returns the same reply and writes nothing; a new key after completion is refused.
-- **Callers:** user only; an agent actor gets `E_NOT_FOUND`; plugin and web callers are denied by the REAL policy dispatch;
-  refused during a CLI run.
-- **Audit:** the rows and their fields; an audit failure at `start` writes nothing.
+- **Exactness:**
+  - a seeded property test: the written file equals the worktree file with exactly S reversed by `git apply -R`;
+  - the cut bound (1023, 1024 and 1025 code points) with CRLF, a bare final CR and no final newline;
+  - identical hunks at two places;
+  - unselected bytes and other files unchanged; the real index file byte for byte unchanged.
+- **Conversions:** `core.autocrlf=true`, a tracked `eol=crlf` attribute, `ident` and `working-tree-encoding` each refuse
+  `unsupported_conversion`; a plain CRLF file with no conversion is discarded exactly.
+- **The path adapter, interleaved** after the round, after the backup read-back, and just before the swap:
+  - a parent replaced by an internal or external link (the reproduction: a parent swapped for a link to `other/` whose
+    file has identical bytes must refuse, and `other/file.txt` stays byte for byte unchanged);
+  - a leaf link;
+  - the workspace root replaced;
+  - a case or NFC/NFD alias on a folding file system;
+  - two selected paths on one file;
+  - a hard link added before the final check.
+- **Freshness:** a same-size edit with the mtime restored refuses `changed`, at the preliminary read and at the final swap
+  check. A moved HEAD and a forged id are refused, and so is a trust revocation recorded while the call waits for the
+  mutex.
+- **Cut lines:** a selected cut hunk without the acknowledgement refuses `truncated_hunk`; with it, the discard is exact
+  and restore gives back the exact bytes; a retained cut hunk needs nothing.
+- **Partial outcomes:** a failure before the rename, after the rename (parent check, read-back, directory sync) and in the
+  ledger or audit write. Each reply lists exactly the `written` and `possiblyWritten` files, and the journal agrees.
+- **Crash and reconciliation:** kill the daemon after the ref creation, the journal operation, the start audit, each mark,
+  each rename, and before the reply. On restart, reconciliation gives the terminal per-file states, a newer edit is
+  `unknown` and untouched, `discardOperations` shows the operation, and `restoreBackup` undoes it.
+- **Restore provenance:**
+  - another workspace's operation;
+  - a forged ref outside the namespace;
+  - a recorded ref moved, or made symbolic, during the lookup;
+  - a traversal or unsafe path in the backup tree;
+  - blobs read by the recorded OID, even after the ref moves;
+  - a restore after a user edit refuses `changed`, and a second restore refuses `already_restored`.
+- **Durability (DC-4a):** the ordering test with a recording file system, and a sync failure before the rename.
+- **Backup:** the read-back compared with the bytes replaced; a scanner refusal is `backup_refused` with nothing written.
+- **Idempotency:** a replayed key returns the stored reply and writes nothing; the in-flight and changed-payload cases.
+  Discard, restore, then an expired-key retry is a new operation with a new backup.
+- **Callers and audit:**
+  - user only; a non-user actor gets `E_NOT_FOUND`;
+  - plugin and web callers are denied by the REAL policy dispatch;
+  - error and audit payloads hold no hostile path, hunk text or request `backupRef`;
+  - an audit failure at `start` writes nothing.
 - **Mutants to kill:**
   - stat data in place of the content digest;
+  - the CAS digest not passed to the final swap;
   - no read-back of the backup;
-  - restore trusting an unrecorded ref;
+  - internal symlink following;
+  - counting only resolved swaps as written;
+  - omitting the durable intent or the reconciliation;
+  - omitting either sync;
+  - reading restore blobs through a moved ref;
+  - accepting a foreign workspace's operation;
+  - dropping restore's pre-write audit;
   - restore without its compare-and-swap;
-  - the complement set inverted (S applied instead of removed);
-  - the discard served while the restore is not.
+  - the complement inverted;
+  - a complement mutation that keeps the unselected bytes but changes a selected one;
+  - the discard served while the restore or the recovery read is not.
 
-## 11. Serving order
+## 12. Serving order
 
-`discardHunks` is not registered as served until `restoreBackup` is. One composition predicate decides both, and a test
-pins that a host serving `discardHunks` serves `restoreBackup`; the pattern is DC-3c's. The code may land in two PRs:
-first the backup ledger and `restoreBackup`, then `discardHunks`. The whole-file `discard` can be served later under the
-same rule, recording its backups in the same ledger; that is not part of DC-4.
+`discardHunks` is not registered as served until `restoreBackup` and `discardOperations` are. One composition predicate
+decides all three, and a test pins that a host serving `discardHunks` serves both others. The pattern is DC-3c's. The
+PRs, in order:
+1. DC-4a: the durable swap;
+2. the operation journal, reconciliation, `restoreBackup` and `discardOperations`;
+3. `discardHunks` and its core `discardPlan`.
 
-## 12. Residuals
+The whole-file `discard` can be served later under the same rule and on the same journal; that is not part of DC-4.
 
-New, from RR-101 (RR-100 is the highest on main and on the open branches, checked 2026-11-28):
+## 13. Residuals
 
-- **RR-101:** xattrs and ACLs are not kept by a discard or a restore (section 4.1).
-- **RR-102:** rename semantics on case-folding and network file systems (section 4.1).
-- **RR-103:** a compromised authorised renderer can discard without a click; it is backed up, audited and undoable
-  (section 6).
+The register on main ends at RR-99 plus RR-101 (OS-3.2a, merged); RR-100 is DC-2's next-free number, reserved by the
+DC-1a note. RR-102 to RR-104 are free on main and on the open branches (checked 2026-11-28); RR-105 and RR-106 are reserved
+by the DC-1a note.
 
-`swap.ts`'s writer-outside-the-lock window applies unchanged and is already registered with the broker's writes.
+- **RR-102:** xattrs and ACLs are not kept by a discard or a restore; undo is of bytes (section 4.1).
+- **RR-103:** late races and platform limits:
+  - the broker's outside-lock window: an atomic save lost unseen, an in-place edit lost and reported, a late parent swap
+    (section 8);
+  - on macOS, the path-based component walk;
+  - case-folding and network rename semantics;
+  - power loss on macOS (no `F_FULLFSYNC`) and with git older than 2.36 (ref not fsynced).
+- **RR-104:** a compromised authorised renderer can discard without a click; it is backed up, journalled, audited and
+  undoable (section 7).
