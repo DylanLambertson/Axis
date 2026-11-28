@@ -156,7 +156,7 @@ async function reflow(win, theme) {
     win.webContents.setZoomFactor(zoom);
     for (const step of steps) await d.js(step);
     await settle();
-    return measure();
+    return { ...(await measure()), zoom: Math.round(win.webContents.getZoomFactor() * 100) / 100 };
   };
   const out = {};
   out.home = await at("/home", 4);
