@@ -33,7 +33,7 @@ export function createProjectTrustGate(deps: ProjectTrustGateDeps): ProjectTrust
     async admit({ projectId, caller, workspaceId, signal }) {
       // The call must come from `trustCallOf` (the attested identity); a plugin's is pinned to its project before any step runs.
       if (!isTrustCall(caller)) throw untrusted();
-      const { windowId, hostWindowId, pinnedProjectId } = caller;
+      const { windowId, hostWindowId, pinnedProjectId, windowEpoch } = caller;
       if (typeof windowId !== "string" || windowId === "") throw untrusted();
       if (pinnedProjectId !== undefined && (pinnedProjectId === "" || hostWindowId === undefined || hostWindowId === "" || projectId !== pinnedProjectId)) throw untrusted();
       const row = deps.journal.getProject(projectId);
@@ -62,7 +62,7 @@ export function createProjectTrustGate(deps: ProjectTrustGateDeps): ProjectTrust
       }
       signal.throwIfAborted();
       // T3: main knows code windows only, so a plugin view is asked for by its host window.
-      await deps.trustCheck({ windowId: hostWindowId ?? windowId, projectId, projectPath: row.path, ...(workspaceId === undefined ? {} : { workspaceId }) }, { signal });
+      await deps.trustCheck({ windowId: hostWindowId ?? windowId, projectId, projectPath: row.path, ...(workspaceId === undefined ? {} : { workspaceId }), ...(hostWindowId === undefined && windowEpoch !== undefined ? { windowEpoch } : {}) }, { signal });
       // After the LAST await, synchronously, and nothing awaited before the mint: the record (T1, and the row the binding was
       // checked for) and the registry revoke (T4) are read again. An untrust or a revoke recorded while the binding was read or main
       // was asked refuses here, so no ticket outlives the decision it was checked against.

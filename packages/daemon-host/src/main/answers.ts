@@ -14,10 +14,19 @@ import { isPathTrusted, trustedFolders } from "./trust-model.js";
  * is silence (the host refuses on its timeout). Events are closed names; no value from a message reaches them.
  */
 
-export interface TrustSource {
-  /** The raw Workspace Trust model (`content.trust.model.key`), `undefined` when absent. Renderer-writable: see main-answers.md 3.3. */
-  trustModel(): string | undefined;
-}
+export type TrustSource =
+  | {
+      /** The raw Workspace Trust model (`content.trust.model.key`), `undefined` when absent. Renderer-writable: see main-answers.md 3.3. */
+      trustModel(): string | undefined;
+    }
+  | {
+      /**
+       * The own shell (OS-3.2, own-shell-main-seam.md §5): there is no Workspace Trust, so main's half of T3 is "the window is a
+       * live app window". It is NOT an authorization: the host ANDs it with its own record (T1, the binding, T4), and the window it
+       * asks about is the one in the identity main signed, never a value a renderer sent.
+       */
+      windowLive(windowId: string, windowEpoch: number | undefined): boolean;
+    };
 
 export interface SettingsSource {
   inspect(key: string): SettingInspect;
@@ -157,10 +166,12 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
   // ---- trust and settings --------------------------------------------------------------------------------------
   // The Workspace Trust half of T3 (project-registration-and-trust.md §5.4) for the project path the host sends from its journal;
   // the host ANDs it with its own main-confirmed record, so the renderer-writable model alone never grants.
-  const trusted = (windowId: string, path: string): boolean => {
+  const trusted = (windowId: string, path: string, windowEpoch: number | undefined): boolean => {
     try {
       if (options.windows.codeWindowOf(windowId) === undefined) return false;
-      return isPathTrusted(path, trustedFolders(options.trust.trustModel(), options.platform), options.platform);
+      const source = options.trust;
+      if ("windowLive" in source) return source.windowLive(windowId, windowEpoch) === true;
+      return isPathTrusted(path, trustedFolders(source.trustModel(), options.platform), options.platform);
     } catch {
       return false;
     }
@@ -206,7 +217,7 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
             native.push({ challengeId: message.challengeId, proof: message.proof, windowId: message.windowId, summary: message.summary }, send);
             return;
           case "trust.check": {
-            const ok = trusted(message.windowId, message.projectPath);
+            const ok = trusted(message.windowId, message.projectPath, message.windowEpoch);
             if (!ok) emit({ event: "trust_refused" });
             send({ type: "trust.result", requestId: message.requestId, trusted: ok });
             return;

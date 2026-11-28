@@ -103,3 +103,30 @@ test("a throwing hook is reported and the session still serves and still closes 
   assert.equal(r.seen.closed.length, 1);
   assert.deepEqual(r.internal.map((x) => x.correlationId).sort(), ["lifecycle", "lifecycle"]);
 });
+
+// OS-3.2: closeSessions. Mutants: C1 a matching session left open; C2 a non-matching one closed; C3 a throwing predicate closing.
+test("closeSessions closes exactly the matching sessions, through the normal close", async (t) => {
+  const r = mk(t, "good~w7");
+  r.send(hello()); // a negotiated session: it would stay open on its own
+  await r.inbox.until((m): m is { type: string } => (m as { type?: unknown }).type === "welcome");
+  assert.equal(r.daemon.closeSessions(() => { throw new Error("x"); }), 0, "C3");
+  assert.equal(r.daemon.closeSessions((i) => i.windowId === "w8"), 0, "C2");
+  assert.deepEqual(r.seen.closed, []);
+  assert.equal(r.daemon.closeSessions((i) => i.windowId === "w7"), 1, "C1");
+  assert.equal(r.seen.closed.length, 1, "C1: closed at once, through the session's own close");
+  assert.ok(await r.inbox.closedWithin(), "the port is closed");
+  assert.equal(r.daemon.closeSessions(() => true), 0, "nothing left");
+});
+
+// Review 2 N1: admit. Mutants: X2 not consulted; X3 a throwing admit admitting.
+test("admit: refused with hello-rejected, no session, nothing accepted; a throw refuses too", async (t) => {
+  for (const admit of [() => false, () => { throw new Error("x"); }]) {
+    const seen: string[] = [];
+    const r = rig({ attestation: "good~w7", admit, lifecycle: { accepted: () => void seen.push("accepted"), closed: () => void seen.push("closed") } });
+    t.after(() => r.cleanup());
+    r.send(hello());
+    const first = await r.inbox.until((m): m is { type: string } => typeof (m as { type?: unknown }).type === "string");
+    assert.equal(first.type, "hello-rejected", "X2/X3");
+    assert.deepEqual(seen, []);
+  }
+});
