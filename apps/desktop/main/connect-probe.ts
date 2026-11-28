@@ -103,6 +103,18 @@ export async function runConnectProbe(deps: ConnectProbeDeps): Promise<Record<st
   await reloaded;
   r.afterReload = await contents.executeJavaScript(pageConnect("second"));
   r.closedChannels = await contents.executeJavaScript(PAGE_CLOSED_CHANNELS);
+  // OS-3.2b: axis:openExternal is an invoke, answered through Electron's own reply. The OLD document asks for a link (main's link
+  // dialog opens and is held), a reload commits; the new document's own call must get only its own answer, and nothing of the old
+  // one. (Measured separately on Electron 45: an invoke's reply is bound to the invoking document; a late one reaches neither.)
+  r.extRefusal = await contents.executeJavaScript(`window.axis.openExternal("file:///etc/hostname")`);
+  await contents.executeJavaScript(`window.__axisExt = "pending"; window.axis.openExternal("https://example.com/axis-probe").then((v) => (window.__axisExt = v)); true`);
+  await wait(500);
+  const extReloaded = new Promise<void>((resolve) => void contents.once("did-finish-load", () => resolve()));
+  contents.reload();
+  await extReloaded;
+  r.extNew = await contents.executeJavaScript(`window.axis.openExternal("file:///etc/hostname")`);
+  await wait(1000);
+  r.extNewSeesOld = await contents.executeJavaScript(`window.__axisExt !== undefined`);
   const crashedAt = deps.events().length;
   contents.forcefullyCrashRenderer();
   await until(() => deps.events().slice(crashedAt).some((e) => e["kind"] === "window_gone"), 10_000);
