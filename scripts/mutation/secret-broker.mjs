@@ -23,13 +23,14 @@ const F = {
 };
 const SLICE = `${H}/test/slice/secrets-broker.test.js`;
 const PROVIDERS = `${H}/test/secrets-broker-providers.test.js`;
+const SHUT = `${H}/test/compose-secrets-shutdown.test.js`;
 const BT = [`${H}/test/secrets-backend-put.test.js`, `${H}/test/secrets-backend-read.test.js`];
 const T = {
   v: [`${V}/test/provider-reveal.test.js`, `${V}/test/integration-reveal.test.js`, `${V}/test/vault.test.js`],
   b: BT,
   c: [`${H}/test/secrets-client.test.js`, ...BT, `${H}/test/control-client.test.js`],
-  w: [SLICE, `${H}/test/compose.test.js`, `${H}/test/integrations/handlers.test.js`],
-  s: [SLICE, `${H}/test/compose.test.js`, PROVIDERS],
+  w: [SLICE, `${H}/test/compose.test.js`, `${H}/test/integrations/handlers.test.js`, SHUT],
+  s: [SLICE, `${H}/test/compose.test.js`, PROVIDERS, SHUT],
   p: [PROVIDERS, SLICE],
 };
 const M = [
@@ -84,6 +85,11 @@ const M = [
   ["p", "the composition's vault policy dropped on the way in", "...(o.pricing === undefined ? {} : { pricing: o.pricing }), ...vault }", "...(o.pricing === undefined ? {} : { pricing: o.pricing }) }"],
   ["p", "integration entries revealed at start", '.filter((id) => !id.startsWith("integration:"))', ""],
   ["p", "a startup failure audited under the wrong connection", 'audited(purpose, e instanceof VaultError ? e.code : "backend_failed", id);', 'audited(purpose, e instanceof VaultError ? e.code : "backend_failed");'],
+  // The review b re-check nits: one startup deadline from the reveal's start, its timer unref'd, the read in flight before the seal.
+  ["p", "a deadline per provider request, not one from the reveal's start", "startup = gate;", "startup = { then: (ok, no) => Promise.race([run.catch(() => undefined), new Promise((r) => setTimeout(r, STARTUP_WAIT_MS))]).then(ok, no) };"],
+  ["p", "the startup deadline keeps the daemon alive", "timer.unref?.();", ";"],
+  ["w", "the seal does not wait for the startup reveal to stop", "await broker?.stop();", "void broker?.stop();"],
+  ["s", "stop does not wait for the read in flight", "await Promise.race([running, new Promise((r) => (timer = setTimeout(r, STOP_WAIT_MS)))]);", ";"],
   ["p", "the startup validation stops at the first failure", "                // audited by apiKey; that connection stays unvalidated, nothing is retried\n", "                break;\n"],
 ];
 runMutants({ root, files: F, tests: T, mutants: M });
