@@ -161,9 +161,17 @@ Built test-first on `feat/os-3-2-connect`. If it grows large it is reviewed in t
 
 **`native.confirm`** (3.2b).
 - `dialog.showMessageBox(win, { type: "warning", message: <fixed>, detail, buttons: ["Cancel", "Confirm"], defaultId: 0, cancelId: 0, noLink: true, signal })`.
-- `detail` is the daemon's summary, **re-sanitised by main** whatever the daemon claims (condition 2): control, bidirectional and format characters removed, whitespace collapsed, and truncated to 192 characters.
+- `detail` is the daemon's summary, **re-sanitised by main** whatever the daemon claims (condition 2, `desktop-main/src/dialog-text.ts`):
+  - every whitespace character, the line and paragraph separators included, becomes one space;
+  - every other control, format (bidirectional controls, zero-width characters, the byte order mark), surrogate, private-use and unassigned code point is removed;
+  - spaces collapse, the ends are trimmed, and the text is cut to 192 code points, never inside a surrogate pair;
+  - an empty result is a fixed "(no details)".
+  The function is pure and idempotent, with a table test and a seeded property test.
+- Nothing else in the request reaches the dialog: the buttons, the default, the title and the window are main's own.
+- Confirmed only for the Confirm button while the signal is live. A Confirm that lands after the expiry or after the window closed is a refusal, and each challenge is answered exactly once.
 - The signal aborts on the challenge's expiry and on the window's close. Main never destroys a dialog's window from outside (GTK).
-- One dialog per window; it is modal on that window, a sheet on macOS.
+- One dialog at a time across ALL windows (the queue's existing rule, stricter than one per window). It is modal on its window, a sheet on macOS.
+- A window's close (`NativeQueue.windowClosed`) aborts its open dialog and refuses its waiting requests at once, so the next window's dialog opens without waiting for the expiry.
 - The orphaned openExternal confirmation is aborted the same way on close.
 
 **`trust.check` is "the window is live in the asking identity's lifetime"** (condition 3): the daemon's gate sends the attested identity's `windowEpoch` with the question, and main answers true only for a connected, registered app window with a committed document whose CURRENT epoch is that one. An ended epoch is never live (review S2). **It is not an authorization.** The daemon's own gate still requires T1, the repository and worktree binding, and T4. The window the daemon asks about is the one in the identity main signed, never a value a renderer sends.
@@ -198,7 +206,8 @@ Both run the sender check first: a bad sender gets nothing, and a good sender ge
   - `forcefullyCrashRenderer()` sends `window.gone`;
   - `terminalPort` and `projectAction` are refused;
   - a `native.confirm` dialog is open when main closes the window, which cancels it ("closing the window cancels it").
-- **The tier-4 end-to-end:** before launch, a seeding tool under `testing/` runs daemon-host's own composition offline to register and trust a fixture repository in a fresh data directory. It uses a throwaway key, never a real attestation key, and is never imported by main. The bundle test proves no `testing/` path reaches `main.cjs`. Then a real renderer starts a tier-4 operation that reaches `native.confirm`, so a false trust answer cannot make it pass.
+- **Not proven in 3.2, a named OS-3b must-prove item:** that a false trust answer cannot make a tier-4 call pass. In the own shell, no renderer-reachable tier-4 operation asks main `trust.check` until a window is bound to a workspace, and binding is OS-3b's `open` action. OS-3b must prove that `axis.tasks/1.start` with `trust.check` false is refused before any dialog, and with `trust.check` true reaches `native.confirm`.
+- **The tier-4 end-to-end** (`axis.tasks/1.delete`, tier 4, which needs a registered project but no trust): before launch, a seeding tool under `testing/` runs daemon-host's own composition offline to register (and trust) a fixture repository in a fresh data directory. It uses a throwaway key, never a real attestation key, and is never imported by main; the app runs with an isolated XDG data root and HOME, and the test proves the developer's own data root is untouched. The bundle test proves no `testing/` or `test/` input reaches any bundle. Then a real renderer creates a task (tier 1) and deletes it (tier 4): the gate issues `native.confirm`, main's dialog opens, main closes the window, and the delete is refused (the task still exists, checked over a second connection). It proves the real path from a renderer to the dialog and its refusal, not the trust dependence (above).
 - **Mutants** for every handler order, epoch step, pruning item and dialog option, run by the CI mutation job.
 - macOS and Windows dialog behaviour (the sheet, focus return) stays unverified until OS-21's jobs.
 

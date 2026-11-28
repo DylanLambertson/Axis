@@ -67,6 +67,8 @@ export interface MainAnswers {
   onRequest(message: OutboundMessage, reply: Reply): void;
   /** A main-started choice dialog in the shared native queue (one dialog at a time with `native.confirm`). */
   choose(choice: ChoiceRequest): void;
+  /** Main closed this code window (OS-3.2b): its open native dialog is aborted and answered false, its waiting ones refused. Never throws. */
+  windowClosed(codeWindowId: number): void;
   /** Resolves when no anchor write is in flight (for tests and shutdown). */
   idle(): Promise<void>;
   dispose(): void;
@@ -241,6 +243,13 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
       }
     },
     choose: (choice) => native.pushChoice(choice),
+    windowClosed: (codeWindowId) => {
+      try {
+        native.windowClosed(codeWindowId);
+      } catch {
+        // pruning never throws into main's window events
+      }
+    },
     idle: async (): Promise<void> => {
       while (writing !== undefined) await writing;
     },

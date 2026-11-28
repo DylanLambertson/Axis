@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+//
+// Mutation run for OS-3.2b, the native dialog (docs/design/own-shell-main-seam.md §5), over the compiled files of apps/desktop,
+// @axis/desktop-main and @axis/daemon-host.
+//
+//   npm run build && npx tsc -b apps/desktop && node scripts/mutation/os-3-2b.mjs "$PWD"
+//
+// Each mutant edits ONE compiled file, runs the tests that must catch it, and restores the file (scripts/mutation/run.mjs). The
+// names are the ids in each test file's mutant list. Not part of the gate.
+import { runMutants } from "./run.mjs";
+const root = process.argv[2];
+const D = `${root}/apps/desktop/dist/tsc`;
+const DM = `${root}/packages/desktop-main/dist`;
+const DH = `${root}/packages/daemon-host/dist`;
+const F = {
+  n: `${D}/main/native-dialog.js`,
+  h: `${D}/main/hardening.js`,
+  s: `${D}/main/seam.js`,
+  x: `${DM}/src/dialog-text.js`,
+  q: `${DH}/src/main/native-queue.js`,
+  a: `${DH}/src/main/answers.js`,
+};
+const T = {
+  n: [`${D}/test/native-dialog.test.js`],
+  h: [`${D}/test/hardening.test.js`],
+  s: [`${D}/test/seam.test.js`],
+  x: [`${DM}/test/dialog-text.test.js`],
+  q: [`${DH}/test/main-answers.test.js`],
+  a: [`${DH}/test/main-answers.test.js`],
+};
+const M = [
+  ["n", "D1 the buttons swapped", 'Object.freeze(["Cancel", "Confirm"])', 'Object.freeze(["Confirm", "Cancel"])'],
+  ["n", "D1 Confirm the default", "defaultId: 0, cancelId: 0", "defaultId: 1, cancelId: 0"],
+  ["n", "D1 Confirm the cancel answer", "defaultId: 0, cancelId: 0", "defaultId: 0, cancelId: 1"],
+  ["n", "D1 a command link", "noLink: true, signal", "noLink: false, signal"],
+  ["n", "D1 the type", 'type: "warning", message', 'type: "info", message'],
+  ["n", "D2 confirmed on any answer", "answer?.response === NATIVE_CONFIRM", "answer !== undefined"],
+  ["n", "D2 confirmed after the abort", "return !signal.aborted && answer", "return answer"],
+  ["n", "D2 an aborted request shown", "if (signal.aborted)\n                return false;\n            let win;", "let win;"],
+  ["n", "D3 the summary unsanitised", "detail: sanitizeDialogText(summary)", "detail: String(summary)"],
+  ["n", "D9 a throwing lookup shown", "                win = undefined;\n            }", "                win = {};\n            }"],
+  ["h", "D10 the link dialog not aborted on close", "open.get(id)?.abort();", ""],
+  ["h", "D10 a late Open opens", "return !abort.signal.aborted && answer?.response === OPEN_BUTTON;", "return answer?.response === OPEN_BUTTON;"],
+  ["h", "D10 no signal", "{ ...externalDialogOptions(c), signal: abort.signal }", "{ ...externalDialogOptions(c), signal: new AbortController().signal }"],
+  ["s", "S25 the dialog port unused", "dialog: deps.dialog ?? { confirm: async () => false }", "dialog: { confirm: async () => false }"],
+  ["x", "X1 format characters kept", "\\p{Cf}", "\\p{Co}"],
+  ["x", "X2 controls kept", "[\\p{Cc}", "[\\p{Co}"],
+  ["x", "X3 no length bound", ".slice(0, DIALOG_TEXT_MAX)", ""],
+  ["x", "X3 cut in code units", 'Array.from(cleaned).slice(0, DIALOG_TEXT_MAX).join("")', "cleaned.slice(0, DIALOG_TEXT_MAX)"],
+  ["x", "X4 runs of space kept", '.replace(/ {2,}/g, " ")', ""],
+  ["x", "X4 not trimmed after the cut", '.join("").trim();', '.join("");'],
+  ["x", "X5 an empty result shown", 'return cut === "" ? DIALOG_TEXT_EMPTY : cut;', "return cut;"],
+  ["x", "X6 separators kept", "\\p{Zl}\\p{Zp}", ""],
+  ["x", "X6 lone surrogates kept", "\\p{Cs}", ""],
+  ["q", "Q1 the open dialog not aborted on close", "if (open !== undefined && this.#openWindow === codeWindowId)", "if (false)"],
+  ["q", "Q2 waiting entries kept", "for (const e of refused)\n            this.#answer(e, false, \"no_window\");", ""],
+  ["q", "Q3 another window's entry refused", "return id === undefined || id === codeWindowId;", "return true;"],
+  ["q", "Q4 a closed dialog answered twice", "if (this.#open !== entry)\n            return;", ""],
+  ["a", "Q1 the close not passed on", "native.windowClosed(codeWindowId);", ""],
+];
+runMutants({ root, files: F, tests: T, mutants: M });

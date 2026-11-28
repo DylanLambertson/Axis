@@ -408,3 +408,44 @@ test("trust.check (own shell): the asking identity's window epoch is passed to t
   assert.deepEqual(asked, [["w1", 3], ["w1", 2], ["w1", undefined]], "T5");
   assert.deepEqual(r.replies.map((x) => x["trusted"]), [true, false, false]);
 });
+
+// OS-3.2b: a closed window (main's registry). Mutants: Q1 the open dialog not aborted on its window's close; Q2 its waiting
+// entries left until they reach the front; Q3 another window's entry refused; Q4 a late answer after the close applied, or a
+// challenge answered twice; Q5 the next dialog held back.
+test("native.confirm: closing a window aborts its open dialog, refuses its waiting entries, and the next window's dialog opens", async () => {
+  const r = rig(new Store({ kind: "absent" }));
+  r.ask(confirm("a".repeat(22), "w1"));
+  r.ask(confirm("b".repeat(22), "w2"));
+  r.ask(confirm("c".repeat(22), "w1"));
+  await flush();
+  assert.equal(r.shown.length, 1);
+  r.answers.windowClosed(1);
+  await flush();
+  assert.equal(r.shown[0]!.signal.aborted, true, "Q1");
+  assert.deepEqual(r.replies.map((x) => [x["challengeId"], x["confirmed"]]).sort(), [["a".repeat(22), false], ["c".repeat(22), false]], "Q1/Q2");
+  assert.equal(r.shown.length, 2, "Q5: w2's dialog opens at once");
+  assert.equal(r.shown[1]!.codeWindowId, 2, "Q3");
+  r.shown[0]!.answer(true); // a late Confirm on the closed window's dialog
+  await flush();
+  assert.equal(r.replies.filter((x) => x["challengeId"] === "a".repeat(22)).length, 1, "Q4: exactly once");
+  r.shown[1]!.answer(true);
+  r.shown[1]!.answer(true); // a double click
+  await flush();
+  assert.deepEqual(r.replies.filter((x) => x["challengeId"] === "b".repeat(22)).map((x) => x["confirmed"]), [true], "Q4: settled once");
+  assert.deepEqual(r.events.filter((e) => e.event === "native_refused").map((e) => (e as { reason: string }).reason), ["no_window", "no_window"]);
+  r.answers.windowClosed(7);
+  r.answers.windowClosed(Number.NaN);
+  assert.equal(r.replies.length, 3, "closing an unrelated window answers nothing");
+});
+
+test("native.confirm (D13): a Confirm after the expiry never confirms, and nothing is answered twice", async () => {
+  const r = rig(new Store({ kind: "absent" }));
+  r.ask(confirm("e".repeat(22), "w1"));
+  await flush();
+  r.tick(60_000);
+  r.fireTimers();
+  r.shown[0]!.answer(true);
+  r.shown[0]!.answer(true);
+  await flush();
+  assert.deepEqual(r.replies.map((x) => x["confirmed"]), [false]);
+});

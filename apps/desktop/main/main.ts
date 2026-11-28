@@ -5,13 +5,14 @@ import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, nativeTheme, p
 import { createHmac, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { ConnectBroker, axisDataRoots, createWindowGoneSender } from "@axis/daemon-host/main";
+import { ConnectBroker, axisDataRoots, createWindowGoneSender, type NativeDialogPort } from "@axis/daemon-host/main";
 import { APP_PARTITION, APP_URL, WindowRegistry, type DesktopPlatform } from "@axis/desktop-main";
 import { createMainExternalOpener, hardenAppSession, installAppHardening, openAppWindow, prepareBeforeReady, registerOpenExternal, type AppSessionLike, type HardeningEvent } from "./hardening.js";
 import { mainWindowOptions } from "./window.js";
 import { SEAM_SHUTDOWN_BOUND_MS, startMainSeam, type MainSeam, type SeamWindows } from "./seam.js";
 import { registerRendererIpc } from "./renderer-ipc.js";
 import { liveInEpoch } from "./window-lifetime.js";
+import { createNativeDialog } from "./native-dialog.js";
 import { claimSingleInstance } from "./instance.js";
 import { safeStorageCipher } from "./safe-storage.js";
 import { PAGE_PROBE, smokeLine, smokeReport } from "./smoke.js";
@@ -91,9 +92,10 @@ function start(): void {
 let seam: MainSeam | undefined;
 
 /** OS-3.1: the daemon and the pty process (docs/design/own-shell-main-seam.md). After ready: safeStorage needs it. */
-function startSeam(dir: string, windows: SeamWindows): void {
+function startSeam(dir: string, windows: SeamWindows, nativeDialog: NativeDialogPort): void {
   seam = startMainSeam<MessagePortMain>({
     windows,
+    dialog: nativeDialog,
     platform: PLATFORM,
     packaged: PACKAGED,
     bundleDir: dir,
@@ -134,12 +136,18 @@ async function ready(): Promise<void> {
   const registry = new WindowRegistry();
   const windows = new Map<number, BrowserWindow>();
   registry.onClosed((id) => windows.delete(id));
+  // OS-3.2b: a closed window's open native dialog is aborted (the signal; main never touches the window) and its waiting ones refused.
+  registry.onClosed((id) => seam?.answers.windowClosed(id));
+  const liveWindow = (id: number): BrowserWindow | undefined => {
+    const win = windows.get(id);
+    return win === undefined || win.isDestroyed() ? undefined : win;
+  };
   // OS-3.2 (own-shell-main-seam.md §5). The broker is made after the seam; the answers reach it late-bound.
   let broker: ConnectBroker<MessagePortMain> | undefined;
   startSeam(dir, {
     codeWindowOf: (w) => broker?.codeWindowOf(w),
     live: (w, epoch) => liveInEpoch(registry, (x) => broker?.codeWindowOf(x), w, epoch),
-  });
+  }, createNativeDialog<BrowserWindow>({ windowFor: liveWindow, showMessageBox: (win, options) => dialog.showMessageBox(win, options) }));
   // A packaged build starts no daemon (until the packaging ADR): every connect is answered not_ready.
   const supervisor = seam?.supervisor ?? { connect: () => false };
   broker = new ConnectBroker<MessagePortMain>({
@@ -165,10 +173,7 @@ async function ready(): Promise<void> {
   hardenAppSession(session.fromPartition(APP_PARTITION) as unknown as AppSessionLike, { bundleRoot: join(dir, "renderer"), packaged: PACKAGED, onEvent: log });
   const opener = createMainExternalOpener({
     registry,
-    windowFor: (id) => {
-      const win = windows.get(id);
-      return win === undefined || win.isDestroyed() ? undefined : win;
-    },
+    windowFor: liveWindow,
     showMessageBox: (win, options) => dialog.showMessageBox(win, options),
     openExternal: (href) => shell.openExternal(href),
   });

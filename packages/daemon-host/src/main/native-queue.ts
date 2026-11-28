@@ -79,6 +79,8 @@ export class NativeQueue {
   #open: Entry | undefined;
   #openTimer: unknown;
   #openAbort: AbortController | undefined;
+  /** The window the open dialog is attached to. */
+  #openWindow: number | undefined;
   #disposed = false;
 
   constructor(options: NativeQueueOptions) {
@@ -108,6 +110,30 @@ export class NativeQueue {
     if (this.size >= this.#max) return this.#answer(entry, false, "queue_full");
     this.#waiting.push(entry);
     this.#pump();
+  }
+
+  /**
+   * Main closed the window (OS-3.2b): its waiting entries are refused now (`no_window`), and its open dialog is aborted and
+   * answered false (`no_window`), so the next window's dialog opens at once instead of after the challenge's lifetime. A waiting
+   * `native.confirm` whose window can no longer be resolved is refused too (main may prune the window table first).
+   */
+  windowClosed(codeWindowId: number): void {
+    if (this.#disposed) return;
+    const gone = (e: Entry): boolean => {
+      if (e.choice !== undefined) return e.choice.codeWindowId === codeWindowId;
+      let id: number | undefined;
+      try {
+        id = this.#o.codeWindowOf((e.request as NativeRequest).windowId);
+      } catch {
+        id = undefined;
+      }
+      return id === undefined || id === codeWindowId;
+    };
+    const refused = this.#waiting.filter(gone);
+    for (let i = this.#waiting.length - 1; i >= 0; i--) if (gone(this.#waiting[i] as Entry)) this.#waiting.splice(i, 1);
+    for (const e of refused) this.#answer(e, false, "no_window");
+    const open = this.#open;
+    if (open !== undefined && this.#openWindow === codeWindowId) this.#close(open, false, "no_window");
   }
 
   dispose(): void {
@@ -148,6 +174,7 @@ export class NativeQueue {
         continue;
       }
       this.#open = entry;
+      this.#openWindow = codeWindowId;
       const abort = new AbortController();
       this.#openAbort = abort;
       const timers = this.#o.timers ?? realTimers;
@@ -181,6 +208,7 @@ export class NativeQueue {
     this.#openTimer = undefined;
     const abort = this.#openAbort;
     this.#openAbort = undefined;
+    this.#openWindow = undefined;
     abort?.abort();
   }
 

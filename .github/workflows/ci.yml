@@ -328,6 +328,8 @@ jobs:
         run: node scripts/mutation/os-3-2.mjs "$PWD"
       - name: The audit anchor over the async safeStorage API
         run: node scripts/mutation/anchor-async.mjs "$PWD"
+      - name: The native dialog (OS-3.2b)
+        run: node scripts/mutation/os-3-2b.mjs "$PWD"
 
   workflow-lint:
     name: Workflow lint
