@@ -206,6 +206,7 @@ async function ready(): Promise<void> {
       daemonReady: () => seam?.supervisor.state() === "running",
       events: () => seamEvents,
       wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      early: (report) => void process.stdout.write(`${TIER4_MARKER}_START ${JSON.stringify(report)}\n`),
     });
     process.stdout.write(`${TIER4_MARKER} ${JSON.stringify(result)}\n`);
     app.quit();

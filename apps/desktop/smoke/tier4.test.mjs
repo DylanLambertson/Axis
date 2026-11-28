@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+// Tier-4 smoke test (OS-3.2b E1 and E2, docs/design/own-shell-main-seam.md §5): a real renderer's tier-4 call reaches main's
+// native dialog, and the dialog is aborted (never confirmed) when its window's lifetime ends. AXIS_DESKTOP_SMOKE=tier4 runs the
+// probe (main/tier4-probe.ts) through the page's own preload API; there is no hook in main and no test anchor.
+//
+// It needs an UNLOCKED secret service: without one Linux's safeStorage selects basic_text, the audit anchor refuses it and the
+// daemon serves no tier 4. So it runs only with AXIS_SMOKE_KEYRING=1 (the advisory "Desktop app smoke (keyring)" job, or a
+// developer under dbus-run-session with gnome-keyring), and there it FAILS when the backend is basic_text, never skips green.
+// - E2 (reload): the window reloads while the dialog is open: the dialog is aborted and answered false, the new document connects,
+//   and the tier-1 disable answers that the switch was never turned on.
+// - E1 (close): main closes the window: the dialog is aborted and answered false, and main quits cleanly.
+// Needs the Electron runtime and a display (CI: xvfb-run); not part of `npm test`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { appDir } from "../scripts/bundle.mjs";
+
+const keyring = process.env.AXIS_SMOKE_KEYRING === "1";
+const skip = process.platform !== "linux" ? "Linux-only" : keyring ? false : "needs an unlocked secret service (AXIS_SMOKE_KEYRING=1): the keyring job";
+
+function run(variant) {
+  const electron = createRequire(import.meta.url)("electron");
+  assert.equal(typeof electron, "string", "the Electron runtime is not installed: node node_modules/electron/install.js");
+  const root = mkdtempSync(join(tmpdir(), "axis-desktop-tier4-"));
+  mkdirSync(join(root, "data"));
+  try {
+    const env = { ...process.env, AXIS_DESKTOP_SMOKE: "tier4", AXIS_DESKTOP_TIER4: variant, XDG_DATA_HOME: join(root, "data") };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const r = spawnSync(electron, [appDir, `--user-data-dir=${join(root, "profile")}`], { env, encoding: "utf8", timeout: 150_000 });
+    const line = (marker) => {
+      const l = r.stdout.split("\n").find((x) => x.startsWith(`${marker} `));
+      return l === undefined ? undefined : JSON.parse(l.slice(marker.length + 1));
+    };
+    const events = r.stderr.split("\n").filter((l) => l.startsWith("axis-shell {")).map((l) => JSON.parse(l.slice("axis-shell ".length)));
+    return { code: r.status, start: line("AXIS_DESKTOP_TIER4_START"), end: line("AXIS_DESKTOP_TIER4"), events, out: `${r.stdout}\n${r.stderr}`.slice(-4000) };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const common = (r) => {
+  assert.ok(r.start, `no probe report\n${r.out}`);
+  console.log(`tier4 backend: ${r.start.backend}`);
+  assert.notEqual(r.start.backend, "basic_text", "the secret service is not unlocked: this job proves nothing without it");
+  assert.equal(r.start.daemonReady, true);
+  assert.equal(r.start.enable.code, "E_APPROVAL_REQUIRED", `the tier-4 call issued its challenge (a degraded daemon would refuse the hello)\n${JSON.stringify(r.start)}`);
+  assert.equal(r.start.shown, true, "main's native dialog opened");
+  const native = r.events.filter((e) => e.kind === "native");
+  assert.deepEqual(native.map((e) => e.event), ["shown", "settled"], JSON.stringify(r.events));
+  assert.deepEqual({ confirmed: native[1].confirmed, aborted: native[1].aborted }, { confirmed: false, aborted: true }, "aborted, never confirmed");
+  const shownAt = r.events.indexOf(native[0]);
+  const goneAfter = r.events.findIndex((e, i) => i > shownAt && e.kind === "window_gone" && e.posted === true);
+  assert.ok(goneAfter !== -1 && goneAfter < r.events.indexOf(native[1]), "the lifetime ended, then the dialog settled");
+};
+
+test("E2: a reload ends the dialog's lifetime: aborted, refused, and the switch never turned on", { skip }, () => {
+  assert.ok(process.env.DISPLAY || process.env.WAYLAND_DISPLAY, "no display: run under xvfb-run");
+  const r = run("reload");
+  common(r);
+  assert.ok(r.end, `no final report\n${r.out}`);
+  assert.deepEqual(r.end.disable, { ok: true, result: { enabled: false, changed: false } }, "the new document finds the switch off");
+  assert.equal(r.code, 0);
+});
+
+test("E1: closing the window cancels its dialog, and main quits cleanly", { skip }, () => {
+  assert.ok(process.env.DISPLAY || process.env.WAYLAND_DISPLAY, "no display: run under xvfb-run");
+  const r = run("close");
+  common(r);
+  assert.equal(r.code, 0, `main quit cleanly\n${r.out}`);
+});

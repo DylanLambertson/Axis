@@ -19,6 +19,7 @@ const F = {
   x: `${DM}/src/dialog-text.js`,
   q: `${DH}/src/main/native-queue.js`,
   a: `${DH}/src/main/answers.js`,
+  l: `${D}/main/window-lifetime.js`,
 };
 const T = {
   n: [`${D}/test/native-dialog.test.js`],
@@ -27,6 +28,7 @@ const T = {
   x: [`${DM}/test/dialog-text.test.js`],
   q: [`${DH}/test/main-answers.test.js`],
   a: [`${DH}/test/main-answers.test.js`],
+  l: [`${D}/test/window-lifetime.test.js`],
 };
 const M = [
   ["n", "D1 the buttons swapped", 'Object.freeze(["Cancel", "Confirm"])', 'Object.freeze(["Confirm", "Cancel"])'],
@@ -35,7 +37,7 @@ const M = [
   ["n", "D1 a command link", "noLink: true, signal", "noLink: false, signal"],
   ["n", "D1 the type", 'type: "warning", message', 'type: "info", message'],
   ["n", "D2 confirmed on any answer", "answer?.response === NATIVE_CONFIRM", "answer !== undefined"],
-  ["n", "D2 confirmed after the abort", "return !signal.aborted && answer", "return answer"],
+  ["n", "D2 confirmed after the abort", "const confirmed = !signal.aborted && answer?.response === NATIVE_CONFIRM;", "const confirmed = answer?.response === NATIVE_CONFIRM;"],
   ["n", "D2 an aborted request shown", "if (signal.aborted)\n                return false;\n            let win;", "let win;"],
   ["n", "D3 the summary unsanitised", "detail: sanitizeDialogText(summary)", "detail: String(summary)"],
   ["n", "D9 a throwing lookup shown", "                win = undefined;\n            }", "                win = {};\n            }"],
@@ -56,6 +58,9 @@ const M = [
   ["q", "Q2 waiting entries kept", "for (const e of refused)\n            this.#answer(e, false, \"no_window\");", ""],
   ["q", "Q3 another window's entry refused", "return id === undefined || id === codeWindowId;", "return true;"],
   ["q", "Q4 a closed dialog answered twice", "if (this.#open !== entry)\n            return;", ""],
+  ["l", "L12 an abort hook not called", "                hook(id);\n", ""],
+  ["l", "L13 window.gone before the aborts", "        for (const hook of deps.abort) {", "        deps.post(id, endedEpoch);\n        for (const hook of deps.abort) {"],
+  ["l", "L14 a throwing hook stops the rest", "            catch {\n                // one owner failing", "            catch (e) {\n                throw e;\n                // one owner failing"],
   ["a", "Q1 the close not passed on", "native.windowClosed(codeWindowId);", ""],
 ];
 runMutants({ root, files: F, tests: T, mutants: M });

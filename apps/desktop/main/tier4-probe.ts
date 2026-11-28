@@ -47,6 +47,8 @@ export interface Tier4ProbeDeps {
   readonly daemonReady: () => boolean;
   readonly events: () => ReadonlyArray<Record<string, unknown>>;
   readonly wait: (ms: number) => Promise<void>;
+  /** The report so far, written before the window is acted on (the "close" variant quits with the window). */
+  readonly early: (report: Record<string, unknown>) => void;
 }
 
 export async function runTier4Probe(deps: Tier4ProbeDeps): Promise<Record<string, unknown>> {
@@ -61,6 +63,7 @@ export async function runTier4Probe(deps: Tier4ProbeDeps): Promise<Record<string
   r.daemonReady = await until(deps.daemonReady, 60_000);
   r.enable = await contents.executeJavaScript(pageRequest("t4-enable", "enableCliEndpoint"));
   r.shown = await until(() => native("shown"), 20_000);
+  deps.early({ ...r });
   if (deps.variant === "reload") {
     const loaded = new Promise<void>((resolve) => void contents.once("did-finish-load", () => resolve()));
     contents.reload();
