@@ -146,7 +146,8 @@ Built test-first on `feat/os-3-2-connect`. If it grows large it is reviewed in t
 - On `destroyed`, `render-process-gone`, or a main-frame `did-start-navigation` that is not same-document (reloads included), main ends the epoch: it bumps it, forgets the current document, and sends the daemon `window.gone { windowId, epoch }` with the epoch that just ENDED. A same-document navigation keeps the document, which then fails the exact-URL check anyway.
 - The connect identity main signs (`MainWindowIdentity`) carries the current epoch as `windowEpoch`, inside the MAC (review S1: the signer copies it; a sign-then-verify test proves it reaches the daemon).
 - The host enforces it (`daemon-host/src/window-epochs.ts`, review S2). On `window.gone { windowId, epoch }` it records the window's ended high-water mark, then closes every live session of that window whose identity's epoch is at or below it (`Daemon.closeSessions`: in-flight calls are aborted, challenges withdrawn). At accept it refuses any identity signed with an epoch at or below the mark (`hello-rejected`). The marks are bounded (4096 windows, the oldest dropped first; main never reuses a window id).
-- `window.gone` requires its epoch: the old shape is refused. The identity's `windowEpoch` is OPTIONAL: the Code OSS shell signs none, and an identity without one is never matched by the epoch checks (that shell keeps its own handling). The own shell's broker always signs one.
+- `window.gone` requires its epoch: the old shape is refused. The identity's `windowEpoch` is OPTIONAL: the Code OSS shell signs none, and an identity without one is never matched by the epoch checks (that shell keeps its own handling). The own shell's broker always signs one. That an epoch-less desktop identity escapes both the revocation and the per-epoch trust check is recorded as RR-101, closed at OS-22 by making the field required.
+- The ended-epoch check runs twice: the verifier refuses early, and the daemon's `admit` check runs again in the same synchronous block as the session's registration (review 2 N1), so the guarantee does not depend on how `window.gone` is delivered.
 
 **The connect.**
 - `ConnectBroker` is adapted, not pasted: a `connectApp(windowId, nonce)` path skips the Code OSS sender check and workbench URLs (the registry did that), and keeps the nonce check, the per-window rate limit, the window bound and the identity minting.
@@ -200,6 +201,14 @@ Both run the sender check first: a bad sender gets nothing, and a good sender ge
 - **The tier-4 end-to-end:** before launch, a seeding tool under `testing/` runs daemon-host's own composition offline to register and trust a fixture repository in a fresh data directory. It uses a throwaway key, never a real attestation key, and is never imported by main. The bundle test proves no `testing/` path reaches `main.cjs`. Then a real renderer starts a tier-4 operation that reaches `native.confirm`, so a false trust answer cannot make it pass.
 - **Mutants** for every handler order, epoch step, pruning item and dialog option, run by the CI mutation job.
 - macOS and Windows dialog behaviour (the sheet, focus return) stays unverified until OS-21's jobs.
+
+**3.2b must still prove** (from the 3.2a re-check):
+- the native dialog is aborted when its window's EPOCH ends (a reload, a dead renderer), not only when the window closes, and a dialog answered after its epoch ended is never applied;
+- every asynchronous answer goes through the reply helper, refusals included, with a test where the document changes during the wait;
+- the tier-4 end-to-end: a real renderer's tier-4 call reaches `native.confirm` and its refusal (the trust-dependent case, a false `trust.check` including an ended epoch's, is OS-3b's);
+- the openExternal confirmation is aborted on close.
+
+**DC-3b must still prove:** the terminal grant re-checks the document at post time; `terminal.conn` and the data ports are bound to `{ windowId, windowEpoch }` and closed by `window.gone` on the real composed host; a grant arriving after `window.gone` for its epoch is refused; an in-flight gated call stops at its side effect once its signal is aborted.
 
 **Slice 3.2 and OS-3p must also prove**, from the OS-3h review: a real shell survives a confirmed hand-over and ends on a replacement; a SIGKILL teardown ends the shell's process group; a hand-over retry during a live terminal behaves as §3a says; and the hand-over state, the `handover_failed` and `pty_unavailable` end states included, is shown to the renderer.
 

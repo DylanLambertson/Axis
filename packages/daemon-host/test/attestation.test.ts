@@ -191,7 +191,7 @@ test("signing refuses an identity with undefined fields or a bad time", () => {
 });
 
 // OS-3.2 review S1: main's signer (attest-sign.ts) carries the window's epoch, and the daemon's verifier hands it back. Mutants:
-// A1 the epoch dropped by the signer; A2 a bad epoch signed.
+// A1 the epoch dropped by the signer; A2 a bad epoch signed; A3 an epoch signed for a non-desktop identity.
 test("S1: main signs the desktop window's epoch, and the daemon's verifier yields it", async () => {
   const { signMainAttestation } = await import("../src/main/attest-sign.js");
   const { createHmac } = await import("node:crypto");
@@ -205,4 +205,6 @@ test("S1: main signs the desktop window's epoch, and the daemon's verifier yield
   const plain = (await verifier.verify(signMainAttestation(hmac, key, { ...noEpoch, connectionId: randomBytes(16).toString("base64url") }, clock.now()))) as (Identity & { windowEpoch?: number }) | undefined;
   assert.equal(plain?.windowEpoch, undefined, "no epoch (the Code OSS shell) stays none");
   for (const bad of [0, -1, 1.5, Number.NaN]) assert.throws(() => signMainAttestation(hmac, key, { ...mainId, windowEpoch: bad }, clock.now()), /unsignable/, `A2: ${bad}`);
+  const plugin = { connectionId: randomBytes(16).toString("base64url"), windowId: "p7", actorId: "plugin:acme.board", actor: "plugin:acme.board", workspaceId: "proj-1", trusted: false, clientKind: "plugin" as const, hostWindowId: "w3", windowEpoch: 2 };
+  assert.throws(() => signMainAttestation(hmac, key, plugin as never, clock.now()), /unsignable/, "A3: an epoch on a plugin identity");
 });

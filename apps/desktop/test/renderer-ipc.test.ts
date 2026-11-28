@@ -246,3 +246,32 @@ test("R11: each window's connect carries its own id and epoch", () => {
   r.send(IPC_CHANNELS.connect, frame(), "n1");
   assert.deepEqual(r.calls.map((c) => [c.id, c.epoch]), [[second.id, 3], [r.id, 1]], "R11");
 });
+
+// Review 2 N2: refusals and not_available answer through reply() too. Mutants: X5 a connect refusal posted directly; X6 a
+// not_available answer posted directly.
+test("S3: a refusal and a not_available answer never reach a document other than the sender's", () => {
+  const f = frame();
+  const r = rig(() => {
+    f.frameToken = "doc2";
+    return { ok: false, reason: "rate_limited" };
+  });
+  r.send(IPC_CHANNELS.connect, f, "n1");
+  assert.deepEqual(f.posted, [], "X5");
+  for (const [channel, key] of [[IPC_CHANNELS.projectAction, "projectAction"], [IPC_CHANNELS.terminalPort, "terminalPort"]] as const) {
+    const g = frame();
+    const registry = new WindowRegistry();
+    registry.setDocument(registry.add(7)!.id, "4:doc1");
+    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => void>();
+    const parse = () => ((g.frameToken = "doc2"), { nonce: "n1" });
+    registerRendererIpc<string, never>({
+      ipcMain: { on: (c, h) => void handlers.set(c, h as never) },
+      registry,
+      broker: { connectApp: () => ({ ok: false, reason: "not_ready" }), windowClosed: () => {} },
+      closePort: () => {},
+      ptyStatus: () => "ok",
+      parsers: { connect: () => undefined, projectAction: key === "projectAction" ? parse : () => undefined, terminalPort: key === "terminalPort" ? parse : () => undefined },
+    });
+    handlers.get(channel)!({ sender: { id: 7, isDestroyed: () => false }, senderFrame: g }, {});
+    assert.deepEqual(g.posted, [], `X6: ${channel}`);
+  }
+});

@@ -78,3 +78,70 @@ test("window.gone closes the ended epoch's connection and refuses a connect sign
     await composed.stop?.();
   }
 });
+
+// Review 2 N1 (the reviewer's R2-F and R2-G): the ended-epoch check runs in the same synchronous block as the registration, so the
+// guarantee holds however window.gone is delivered. Mutants: X1 a macrotask between the check and the registration; X2 the admit
+// check removed.
+function rawRig() {
+  const fix = hostFixture();
+  const { control: _control, ...ports } = fix.ports as typeof fix.ports & { control: unknown };
+  let onPort: ((data: unknown, port: ElectronPortLike) => void) | undefined;
+  const composed = composeDaemonHost({
+    config: fix.config, control: fix.client, ports, pty, ptyGitRunner: runner, snapshotter, process: new EventEmitter(), exit: () => undefined,
+    portSource: { onPort: (h) => ((onPort = h), () => undefined) },
+  });
+  const open: MessagePort[] = [];
+  /** Deliver the connect synchronously (accept runs now); the hello is sent by the caller. */
+  const raw = (windowId: string, windowEpoch?: number): Client => {
+    const { port1, port2 } = new MessageChannel();
+    open.push(port1);
+    const identity = { connectionId: randomBytes(16).toString("base64url"), windowId, actorId: "local-user", actor: "user" as const, trusted: false, clientKind: "desktop" as const, ...(windowEpoch === undefined ? {} : { windowEpoch }) };
+    (onPort as (data: unknown, port: ElectronPortLike) => void)({ type: "connect", attestation: signMainAttestation(hmac, fix.config.attestationKey, identity, Date.now()) }, electronLike(port2));
+    return new Client(port1 as never);
+  };
+  const connect = async (windowId: string, windowEpoch?: number): Promise<Client> => {
+    const c = raw(windowId, windowEpoch);
+    await c.hello();
+    return c;
+  };
+  const served = async (c: Client): Promise<boolean> => {
+    try {
+      const r = await Promise.race([c.call("axis.approvals", "pending", {}), new Promise((res) => setTimeout(() => res({ timeout: true }), 3000))]);
+      return (r as { ok?: boolean }).ok === true;
+    } catch {
+      return false;
+    }
+  };
+  const gone = (windowId: string, epoch: number) => fix.peer.send({ type: "window.gone", windowId, epoch });
+  const settle = () => new Promise((r) => setTimeout(r, 150));
+  const done = async () => { for (const p of open) p.close(); await composed.stop?.(); };
+  return { composed, raw, connect, served, gone, settle, done };
+}
+
+test("R2-F: window.gone as the NEXT macrotask after the connect closes the just-accepted session", async () => {
+  const r = rawRig();
+  try {
+    await r.composed.start();
+    const c = r.raw("w5", 1);
+    setImmediate(() => r.gone("w5", 1));
+    c.port.postMessage({ type: "hello", protocolVersions: [1], contracts: [{ id: "axis.approvals", versions: [1] }] });
+    await r.settle();
+    assert.equal(await r.served(c), false, "accepted then closed by the next-task window.gone");
+  } finally {
+    await r.done();
+  }
+});
+
+test("R2-G: window.gone delivered as a MICROTASK right after the connect: the session is never served", async () => {
+  const r = rawRig();
+  try {
+    await r.composed.start();
+    const c = r.raw("w5", 1);
+    r.gone("w5", 1);
+    c.port.postMessage({ type: "hello", protocolVersions: [1], contracts: [{ id: "axis.approvals", versions: [1] }] });
+    await r.settle();
+    assert.equal(await r.served(c), false, "X2: refused at the registration, whatever the delivery order");
+  } finally {
+    await r.done();
+  }
+});

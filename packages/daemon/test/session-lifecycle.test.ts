@@ -117,3 +117,16 @@ test("closeSessions closes exactly the matching sessions, through the normal clo
   assert.ok(await r.inbox.closedWithin(), "the port is closed");
   assert.equal(r.daemon.closeSessions(() => true), 0, "nothing left");
 });
+
+// Review 2 N1: admit. Mutants: X2 not consulted; X3 a throwing admit admitting.
+test("admit: refused with hello-rejected, no session, nothing accepted; a throw refuses too", async (t) => {
+  for (const admit of [() => false, () => { throw new Error("x"); }]) {
+    const seen: string[] = [];
+    const r = rig({ attestation: "good~w7", admit, lifecycle: { accepted: () => void seen.push("accepted"), closed: () => void seen.push("closed") } });
+    t.after(() => r.cleanup());
+    r.send(hello());
+    const first = await r.inbox.until((m): m is { type: string } => typeof (m as { type?: unknown }).type === "string");
+    assert.equal(first.type, "hello-rejected", "X2/X3");
+    assert.deepEqual(seen, []);
+  }
+});

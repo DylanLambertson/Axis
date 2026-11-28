@@ -360,6 +360,7 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
     const events = writable && services.served.includes(EVENTS_CONTRACT) ? new EventHub({ onInternalError: () => logger?.warn("request.failed", { reason: "events_refused" }) }) : undefined;
     const daemon = new Daemon({
       identity: epochGuardedVerifier(verifier, windowEpochs),
+      admit: (identity) => !windowEpochs.ended(identity), // review 2 N1: again, synchronously at the registration
       audit: daemonAuditSink(audit, () => services.anchors.noteWrite()),
       policy: services.policy,
       ...(built.approvals === undefined ? {} : { approvals: built.approvals.gate }),

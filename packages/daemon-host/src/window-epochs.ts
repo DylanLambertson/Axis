@@ -9,8 +9,8 @@
 // - refuses at accept any identity signed with an epoch at or below it (the verifier below), so an attestation minted before the
 //   end, or replayed late, is never served.
 // An identity with no epoch (the Code OSS shell signs none) is never matched: that shell keeps its own window lifetime handling.
-// No gap between the accept check and the session: the verifier's answer and the session's registration run in the same macrotask
-// (only microtasks between), and `window.gone` arrives as a message, a macrotask of its own.
+// The verifier refuses early, and the composition passes `ended` to the daemon's `admit` too, which runs in the SAME synchronous
+// block as the session's registration (review 2 N1): the guarantee does not rest on how `window.gone` is delivered.
 //
 // Bounded: at most `maxWindows` high-water marks, the oldest dropped first. Main never reuses a window id, so a dropped mark belongs
 // to a window long closed, for which main mints no identity any more.

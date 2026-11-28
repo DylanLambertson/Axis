@@ -78,7 +78,9 @@ function plainIdentity(identity: MainIdentity): Record<string, string | boolean 
   };
   if (identity.workspaceId !== undefined) out["workspaceId"] = identity.workspaceId;
   if (identity.clientKind === "plugin") out["hostWindowId"] = identity.hostWindowId;
-  // OS-3.2 (review S1): a desktop window's lifetime epoch is signed, so the daemon can bind and end connections by it.
+  // OS-3.2 (review S1): a desktop window's lifetime epoch is signed, so the daemon can bind and end connections by it. Any other
+  // kind carrying one is refused here (review 2 N2), not only by the daemon's schema.
+  if (identity.clientKind !== "desktop" && (identity as { windowEpoch?: unknown }).windowEpoch !== undefined) throw new Error("unsignable identity");
   if (identity.clientKind === "desktop" && identity.windowEpoch !== undefined) {
     if (!Number.isSafeInteger(identity.windowEpoch) || identity.windowEpoch < 1) throw new Error("unsignable identity");
     out["windowEpoch"] = identity.windowEpoch;
