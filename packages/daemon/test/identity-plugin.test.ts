@@ -68,3 +68,12 @@ test("no other identity may carry a plugin view's window or a host window", () =
   assert.equal(ok({ ...WINDOW, actorId: "plugin:acme" }), false, "a plugin actorId under the user's actor (it would share a plugin's idempotency keys)");
   assert.equal(ok({ ...WINDOW, actor: "agent:r1", actorId: "r1", clientKind: "plugin", windowId: "p1", hostWindowId: "w1", workspaceId: "p" }), false, "a non-plugin actor of kind plugin");
 });
+
+test("OS-3.2: a desktop identity may carry its window's epoch; no other kind may, and only a whole epoch of at least 1", () => {
+  const desktop = { connectionId: "c".repeat(22), windowId: "w3", actorId: "u1", actor: "user", trusted: false, clientKind: "desktop" };
+  assert.equal(ok(desktop), true, "without an epoch (the Code OSS shell)");
+  assert.equal(ok({ ...desktop, windowEpoch: 1 }), true);
+  assert.equal(ok({ ...desktop, windowEpoch: 2 ** 40 }), true);
+  for (const bad of [0, -1, 1.5, Number.NaN, "1", 2 ** 53]) assert.equal(ok({ ...desktop, windowEpoch: bad }), false, String(bad));
+  assert.equal(ok({ ...desktop, clientKind: "web", windowEpoch: 1 }), false, "a web identity carries none");
+});

@@ -375,3 +375,36 @@ test("settings.get: a value the host could not read, or a port that throws, is s
   t.ask({ type: "settings.get", requestId: "s1", key: "axis.cliAgents" });
   assert.deepEqual(t.replies, []);
 });
+
+// OS-3.2: the own shell's trust half is "the window is live". Mutants: T1 the Workspace Trust model still read; T2 liveness
+// asked for any window but the one in the signed identity; T3 a window the broker does not know answered by liveness alone;
+// T4 a throwing liveness source answered true.
+test("trust.check (own shell): true only when the identity's window is connected AND live; never from a trust model", () => {
+  const asked: string[] = [];
+  const r = rig(new Store({ kind: "absent" }), { trust: { windowLive: (w) => (asked.push(w), w === "w1") } });
+  r.ask(check());
+  r.ask(check({ windowId: "w2" }));
+  r.ask(check({ windowId: "w9" }));
+  r.ask(check({ projectPath: "/anywhere/at/all" }));
+  assert.deepEqual(r.replies.map((x) => x["trusted"]), [true, false, false, true], "T1: the path is the host's record, not main's");
+  assert.deepEqual(asked, ["w1", "w2", "w1"], "T2/T3: asked only for the identity's window, and never for one the broker does not know");
+  const thrower = rig(new Store({ kind: "absent" }), { trust: { windowLive: () => { throw new Error("x"); } } });
+  thrower.ask(check());
+  assert.equal(thrower.replies[0]!["trusted"], false, "T4");
+  for (const answer of [undefined, 1, "true", {}]) {
+    const odd = rig(new Store({ kind: "absent" }), { trust: { windowLive: () => answer as never } });
+    odd.ask(check());
+    assert.equal(odd.replies[0]!["trusted"], false, `T4: ${JSON.stringify(answer)} is not true`);
+  }
+});
+
+// OS-3.2 review S2: the trust check's window epoch reaches main's liveness source. Mutant T5: the epoch dropped.
+test("trust.check (own shell): the asking identity's window epoch is passed to the liveness source", () => {
+  const asked: Array<[string, number | undefined]> = [];
+  const r = rig(new Store({ kind: "absent" }), { trust: { windowLive: (w, e) => (asked.push([w, e]), e === 3) } });
+  r.ask({ ...check(), windowEpoch: 3 } as OutboundMessage);
+  r.ask({ ...check({ requestId: "t2" }), windowEpoch: 2 } as OutboundMessage);
+  r.ask(check({ requestId: "t3" }));
+  assert.deepEqual(asked, [["w1", 3], ["w1", 2], ["w1", undefined]], "T5");
+  assert.deepEqual(r.replies.map((x) => x["trusted"]), [true, false, false]);
+});

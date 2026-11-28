@@ -5,23 +5,33 @@ import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, nativeTheme, p
 import { createHmac, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { axisDataRoots } from "@axis/daemon-host/main";
+import { ConnectBroker, axisDataRoots, createWindowGoneSender } from "@axis/daemon-host/main";
 import { APP_PARTITION, APP_URL, WindowRegistry, type DesktopPlatform } from "@axis/desktop-main";
 import { createMainExternalOpener, hardenAppSession, installAppHardening, openAppWindow, prepareBeforeReady, registerOpenExternal, type AppSessionLike, type HardeningEvent } from "./hardening.js";
 import { mainWindowOptions } from "./window.js";
-import { SEAM_SHUTDOWN_BOUND_MS, startMainSeam, type MainSeam } from "./seam.js";
+import { SEAM_SHUTDOWN_BOUND_MS, startMainSeam, type MainSeam, type SeamWindows } from "./seam.js";
+import { registerRendererIpc } from "./renderer-ipc.js";
+import { liveInEpoch } from "./window-lifetime.js";
 import { claimSingleInstance } from "./instance.js";
 import { safeStorageCipher } from "./safe-storage.js";
 import { PAGE_PROBE, smokeLine, smokeReport } from "./smoke.js";
 
 const PLATFORM = process.platform as DesktopPlatform;
 const PACKAGED = app.isPackaged;
-/** The smoke hooks ("1": mount report; "boundary": the boundary probe) run in an unpackaged build only. */
+/** The smoke hooks ("1": mount report; "boundary": the boundary probe; "connect": the connect probe) run in an unpackaged build only. */
 const SMOKE = PACKAGED ? "" : (process.env.AXIS_DESKTOP_SMOKE ?? "");
 
 /** Closed events only (no URL, path or value); written in development builds. */
 function log(event: HardeningEvent): void {
   if (!PACKAGED) process.stderr.write(`axis-shell ${JSON.stringify(event)}\n`);
+}
+
+/** OS-3.2's closed ipc and lifetime events (no payload, nonce or URL), kept for the connect probe and written in development builds. */
+const seamEvents: Array<Record<string, unknown>> = [];
+function seamEvent(event: Record<string, unknown>): void {
+  if (PACKAGED) return;
+  if (seamEvents.length < 256) seamEvents.push(event);
+  process.stderr.write(`axis-shell ${JSON.stringify(event)}\n`);
 }
 
 function bundleDir(): string {
@@ -81,8 +91,9 @@ function start(): void {
 let seam: MainSeam | undefined;
 
 /** OS-3.1: the daemon and the pty process (docs/design/own-shell-main-seam.md). After ready: safeStorage needs it. */
-function startSeam(dir: string): void {
+function startSeam(dir: string, windows: SeamWindows): void {
   seam = startMainSeam<MessagePortMain>({
+    windows,
     platform: PLATFORM,
     packaged: PACKAGED,
     bundleDir: dir,
@@ -103,11 +114,38 @@ function startSeam(dir: string): void {
 
 async function ready(): Promise<void> {
   const dir = bundleDir();
-  startSeam(dir);
-  hardenAppSession(session.fromPartition(APP_PARTITION) as unknown as AppSessionLike, { bundleRoot: join(dir, "renderer"), packaged: PACKAGED, onEvent: log });
   const registry = new WindowRegistry();
   const windows = new Map<number, BrowserWindow>();
   registry.onClosed((id) => windows.delete(id));
+  // OS-3.2 (own-shell-main-seam.md §5). The broker is made after the seam; the answers reach it late-bound.
+  let broker: ConnectBroker<MessagePortMain> | undefined;
+  startSeam(dir, {
+    codeWindowOf: (w) => broker?.codeWindowOf(w),
+    live: (w, epoch) => liveInEpoch(registry, (x) => broker?.codeWindowOf(x), w, epoch),
+  });
+  // A packaged build starts no daemon (until the packaging ADR): every connect is answered not_ready.
+  const supervisor = seam?.supervisor ?? { connect: () => false };
+  broker = new ConnectBroker<MessagePortMain>({
+    supervisor,
+    createChannel: () => {
+      const { port1, port2 } = new MessageChannelMain();
+      return { daemonEnd: port1, rendererEnd: port2 };
+    },
+    closePort: (port) => port.close(),
+    randomBytes: (n) => new Uint8Array(randomBytes(n)),
+    workbenchUrls: [],
+    now: () => performance.now(),
+  });
+  const gone = seam === undefined ? undefined : createWindowGoneSender(seam.supervisor);
+  registerRendererIpc({
+    ipcMain,
+    registry,
+    broker,
+    closePort: (port) => port.close(),
+    ptyStatus: () => seam?.ptyStatus() ?? "unavailable",
+    onEvent: (event, channel, reason) => seamEvent({ kind: "ipc", event, channel, ...(reason === undefined ? {} : { reason }) }),
+  });
+  hardenAppSession(session.fromPartition(APP_PARTITION) as unknown as AppSessionLike, { bundleRoot: join(dir, "renderer"), packaged: PACKAGED, onEvent: log });
   const opener = createMainExternalOpener({
     registry,
     windowFor: (id) => {
@@ -126,10 +164,23 @@ async function ready(): Promise<void> {
     },
     options: mainWindowOptions(dir, nativeTheme.shouldUseDarkColors ? "dark" : "light", PACKAGED),
     registry,
+    gone: (windowId, epoch) => seamEvent({ kind: "window_gone", epoch, posted: gone?.windowGone(windowId, epoch) === true }),
     onEvent: log,
   });
   windows.set(id, win);
   mainWindow = win;
+  if (SMOKE === "connect") {
+    const { CONNECT_MARKER, runConnectProbe } = await import("./connect-probe.js");
+    const result = await runConnectProbe({
+      contents: win.webContents,
+      daemonReady: () => seam?.supervisor.state() === "running",
+      events: () => seamEvents,
+      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    });
+    process.stdout.write(`${CONNECT_MARKER} ${JSON.stringify(result)}\n`);
+    app.quit();
+    return;
+  }
   if (SMOKE !== "1" && SMOKE !== "boundary") return;
   const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
   const report = await smokeReport({ title: () => win.getTitle(), probe: () => win.webContents.executeJavaScript(PAGE_PROBE, false) as Promise<unknown>, wait });

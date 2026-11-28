@@ -19,6 +19,7 @@ import {
   userDataDir,
   userDataOverlapsDataRoot,
   utilityForkOptions,
+  documentOf,
   type AppSender,
   type DesktopPlatform,
   type ExternalConfirmation,
@@ -29,6 +30,7 @@ import {
   type WebRequestLike,
   type WindowRegistry,
 } from "@axis/desktop-main";
+import { trackWindowLifetime, type LifetimeContents } from "./window-lifetime.js";
 
 export interface AppPathsLike {
   setName(name: string): void;
@@ -214,6 +216,8 @@ export async function openAppWindow<W extends AppWindowLike, O>(deps: {
   readonly create: (options: O) => W;
   readonly options: O;
   readonly registry: WindowRegistry;
+  /** OS-3.2: `window.gone` to the daemon with the epoch that ended (window-lifetime.ts). */
+  readonly gone: (id: number, endedEpoch: number) => void;
   readonly onEvent?: (event: HardeningEvent) => void;
 }): Promise<{ readonly id: number; readonly window: W }> {
   const win = deps.create(deps.options);
@@ -223,7 +227,8 @@ export async function openAppWindow<W extends AppWindowLike, O>(deps: {
   assertNoChoosers(win.webContents, CONTENTS_CHOOSER_EVENTS, "the window's web contents");
   const entry = deps.registry.add(win.webContents.id);
   if (entry === undefined) throw new Error("the window registry is full");
-  win.on("closed", () => deps.registry.close(entry.id));
+  // Before the first load, so its did-navigate records the first document.
+  trackWindowLifetime({ window: win, contents: win.webContents as unknown as LifetimeContents, registry: deps.registry, id: entry.id, gone: deps.gone });
   await win.loadURL(APP_URL);
   return { id: entry.id, window: win };
 }
@@ -231,12 +236,22 @@ export async function openAppWindow<W extends AppWindowLike, O>(deps: {
 interface FrameLike {
   readonly url: string;
   readonly parent: unknown;
+  /** OS-3.2: the frame's document (`documentOf`). */
+  readonly processId?: number;
+  readonly frameToken?: string;
+  readonly detached?: boolean;
 }
 
-/** What the sender checks read from an IPC event. A missing frame has no URL and is not a main frame. */
-export function senderOf(event: { readonly sender: { readonly id: number; isDestroyed(): boolean }; readonly senderFrame: FrameLike | null | undefined }): AppSender {
+export interface SenderEvent {
+  readonly sender: { readonly id: number; isDestroyed(): boolean };
+  readonly senderFrame: FrameLike | null | undefined;
+}
+
+/** What the sender checks read from an IPC event. A missing frame has no URL, is not a main frame and has no document. */
+export function senderOf(event: SenderEvent): AppSender {
   const frame = event.senderFrame ?? undefined;
-  return { webContentsId: event.sender.id, frameUrl: frame?.url, isMainFrame: frame !== undefined && frame.parent === null, destroyed: event.sender.isDestroyed() };
+  const document = frame === undefined || frame.processId === undefined || frame.frameToken === undefined ? undefined : documentOf({ processId: frame.processId, frameToken: frame.frameToken, ...(frame.detached === undefined ? {} : { detached: frame.detached }) });
+  return { webContentsId: event.sender.id, frameUrl: frame?.url, isMainFrame: frame !== undefined && frame.parent === null, destroyed: event.sender.isDestroyed(), document };
 }
 
 /** `axis:openExternal`: the sender checks first, then the exact payload, then EL-5 (the opener draws the confirmation). */

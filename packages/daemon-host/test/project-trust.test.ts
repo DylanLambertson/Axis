@@ -297,3 +297,12 @@ test("review 2 nit: the workspace row is read again right before the mint: a wor
   await assert.rejects(r.gate.admit({ projectId: "p", caller: win("w1"), workspaceId: "ws", signal }), untrusted);
   assert.equal(reads, 2);
 });
+
+// OS-3.2 review S2: trust.check is asked for the caller's window LIFETIME. Mutants: G1 the desktop epoch not sent; G2 an epoch sent
+// for a plugin view's host window (the view carries none of its own).
+test("T3 carries the desktop identity's window epoch, and none for a plugin view", async () => {
+  const r = rig();
+  await r.gate.admit({ projectId: "p", caller: trustCallOf(attestedWindow("w1", { windowEpoch: 4 } as never)), signal });
+  assert.ok(r.calls.includes(`T3:${JSON.stringify({ windowId: "w1", projectId: "p", projectPath: "/r", windowEpoch: 4 })}`), `G1: ${JSON.stringify(r.calls)}`);
+  assert.equal(trustCallOf({ windowId: "w1", clientKind: "desktop", windowEpoch: 4 }).windowEpoch, undefined, "never for an identity the connection layer did not attest");
+});

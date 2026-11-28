@@ -7,7 +7,9 @@ import { EVENTS_CONTRACT, EVENTS_VERSION, MAX_PROMPT_CHARS, PROJECTS_CONTRACT, P
 import { createSecretScanner, type ScanMode } from "@axis/secret-scan";
 import { anchorPreflight } from "./anchor/preflight.js";
 import { createAgentBinding, type AgentBinding } from "./bindings/agent.js";
-import { createProvidersBinding, productionConnection, type AnthropicConnectionOptions, type ProvidersBinding } from "./bindings/providers.js";
+import { asVaultBackend, createProvidersBinding, productionConnection, type AnthropicConnectionOptions, type ProvidersBinding } from "./bindings/providers.js";
+import { confirmFinalAnchor } from "./compose-anchor.js";
+import { secretBrokerWiring, type SecretBrokerOption } from "./compose-secrets.js";
 import { selectPtyGitRunner } from "./bindings/pty-git.js";
 import { createRunsBinding, type RunsBinding } from "./bindings/runs.js";
 import { composerGuardDeps, createRunRepositoryGuard, type RunSnapshotterFactory } from "./bindings/snapshot.js";
@@ -16,6 +18,7 @@ import { composerWriteLock, createActiveRunForwarder, createAuditSeal, createRun
 import { hostCommandLimits, type CommandLimits } from "./bindings/agent-command.js";
 import type { HostConfig } from "./config.js";
 import { createAttestationVerifier } from "./control/attestation.js";
+import { createWindowEpochs, endWindowEpoch, epochGuardedVerifier } from "./window-epochs.js";
 import type { ControlClient } from "./control/client.js";
 import { createConnectLimiter } from "./control/connect-limiter.js";
 import { createConnectRouter } from "./control/connect-router.js";
@@ -49,7 +52,7 @@ import type { PtyExecPort, PtyForgePort, PtyPort, PtyPushPort } from "./ports/pt
 import type { ChannelMux } from "./transport/mux.js";
 import { createEgressClient, type EgressClient } from "./net/egress-client.js";
 import type { SecretBackend } from "./bindings/integrations.js";
-import { hostTerminals, recordRunTerminals, runScope, withTerminalFanOut } from "./terminals/compose.js";
+import { composeTerminals, installTerminals, recordRunTerminals, runScope, withTerminalFanOut, type HostTerminals, type TerminalDataBroker } from "./terminals/compose.js";
 
 /**
  * The composition root (ticket H12, design section 3 steps 10 and 11, plan section 1 and questions 18 and 19). It is the one
@@ -116,6 +119,10 @@ export interface ComposeOptions {
   readonly observeSealedWriters?: (writers: { readonly challenge: { append(e: never): unknown }; readonly composer: { append(e: never): unknown } }) => void;
   /** TEST ONLY: sees the host windows' lifetimes the composition feeds (PV-K2 K2-g4b); it can read them, never feed them. */
   readonly observeWindowLifetimes?: (lifetimes: Pick<WindowLifetimes, "current" | "status">) => void;
+  /** TEST ONLY observer (DC-3c): the composed terminals, when there are any. It can watch them; it cannot add any path to them. */
+  readonly observeTerminals?: (terminals: HostTerminals) => void;
+  /** DC-3b's data-port broker attestation: only DC-3b's broker makes one; without it `axis.terminals/1` is not served. */
+  readonly terminalDataBroker?: TerminalDataBroker;
   /** TEST ONLY: sees whether the composer binding was given the WT-2 guard (review c3 r1 N-6). */
   readonly observeAgent?: (agent: { readonly commands: boolean; readonly gitReads: boolean; readonly commandLimits: CommandLimits }) => void;
   /** TEST ONLY: sees the `agentOf` the messaging binding was given (PV-G4: it knows no run unless `messaging.enabled`), the CLI endpoint path's own lookup and whether its relay was wired (PV-M7 slice 2: the user's switch alone decides both). */
@@ -142,6 +149,8 @@ export interface ComposeOptions {
    * the client is then the production one, and with no backend (production until PV-N0c) nothing is revealed or sent.
    */
   readonly integrations?: { readonly client?: EgressClient; readonly vaultBackend?: SecretBackend };
+  /** TEST ONLY until PV-N0c-2: the secret broker wiring (`compose-secrets.ts`); the daemon entry never sets it (a pinned test). */
+  readonly secretBroker?: SecretBrokerOption;
 }
 
 export interface ComposedHost {
@@ -162,16 +171,21 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
   // Lower-only (C3): read field by field before anything is built; a bad override refuses the composition.
   const commandBounds = hostCommandLimits(options.composer?.commandLimits);
   if (typeof commandBounds === "string") refuseComposition(commandBounds);
-  const { config, control, ports, pty } = options;
-  const terminals = hostTerminals(pty); // DC-3a: the terminal registry, when the pty port has all four parts
+  const { control, pty } = options;
+  // DC-3a/DC-3c: terminals only with all four pty parts and a trust registry with onRevoked (fixed here); otherwise not served.
+  const { terminals, config, ports } = composeTerminals(options.config, options.ports, pty, options.observeTerminals, options.terminalDataBroker);
   const snapshotterFactory = options.snapshotter;
   const logger: Logger | undefined = ports.logger;
   const scanner = createSecretScanner({ mode: options.scanMode ?? "refuse" });
+  if (options.secretBroker !== undefined && (options.composer?.anthropic !== undefined || options.integrations?.vaultBackend !== undefined)) refuseComposition("secret_broker_conflict");
+  const broker = secretBrokerWiring(options.secretBroker, control, logger); // undefined unless the option is set: no backend, no send
+  const viaBroker = broker === undefined ? undefined : asVaultBackend(broker.backend); // the ONE backend both bindings get
   // Closed when the final anchor is taken: no composer or challenge row may land after it (review r1 S1).
   const auditSeal = createAuditSeal();
   // The host windows' lifetimes (PV-K2 K2-g4b, plugin-grant-contract.md section 8.4): fed by the daemon's session lifecycle and
   // main's `window.gone`; a plugin's run start is bound to the lifetime its host window was in when the challenge was issued.
   const windowLifetimes = createWindowLifetimes({ randomBytes: (n) => randomBytes(n) });
+  const windowEpochs = createWindowEpochs(); // OS-3.2: main's numbered desktop lifetimes, ended by window.gone (window-epochs.ts)
   options.observeWindowLifetimes?.(windowLifetimes);
 
   /** Undo, in reverse order, what composition created (everything below is idempotent). */
@@ -263,7 +277,8 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
         forwarder.bind(runs.service);
         const projectPaths = (): string[] => parts.journal.listProjects().map((p) => p.path);
         // Composer runs: the broker's audit rows mark the anchor batch dirty like every other writer.
-        const providers = createProvidersBinding({ redactor: ports.redactor, audit: composerWriter, ...productionConnection(options.composer?.anthropic) });
+        const providers = createProvidersBinding({ redactor: ports.redactor, audit: composerWriter, ...productionConnection(broker === undefined || viaBroker === undefined ? options.composer?.anthropic : { connectionId: broker.connectionId, backend: viaBroker, vault: broker.vault }) });
+        if (broker !== undefined) void broker.startup((signal) => providers.validateStored(signal)); // the startup reveal, under the option only
         // axis.messages/1 (PV-M3): service, settings and delivery into runs; its rows go through the sealed composer writer.
         const messagingDeps = hostMessagingDeps({ journal: parts.journal, audit: composerWriter, monotonic: () => ports.clock.monotonic(), scan: (text) => scanner.scan(text, { part: "message" }), logger, holdsSecret: messageSecretCheck(ports.redactor), enabled: options.messaging?.enabled === true });
         const messaging = createMessagingBinding(messagingDeps);
@@ -344,7 +359,8 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
     // Server-pushed events (E1): only on a writable host that serves the contract (a degraded host does not).
     const events = writable && services.served.includes(EVENTS_CONTRACT) ? new EventHub({ onInternalError: () => logger?.warn("request.failed", { reason: "events_refused" }) }) : undefined;
     const daemon = new Daemon({
-      identity: verifier,
+      identity: epochGuardedVerifier(verifier, windowEpochs),
+      admit: (identity) => !windowEpochs.ended(identity), // review 2 N1: again, synchronously at the registration
       audit: daemonAuditSink(audit, () => services.anchors.noteWrite()),
       policy: services.policy,
       ...(built.approvals === undefined ? {} : { approvals: built.approvals.gate }),
@@ -370,8 +386,8 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
     if (writable) {
       const egress = options.integrations?.client ?? createEgressClient();
       cleanups.push(() => egress.close());
-      const integrations = { sender: egress, backend: options.integrations?.vaultBackend };
-      registerServing(registrar, services, { built, config, control, ports, pty, scanner, ptyGitRunnerFor, logger, runHooks: options.runHooks ?? false, sshSpawn: options.sshSpawn, pluginGrants: options.pluginGrants === true, stopProjectRuns, minter: createRunTrustMinter(ports.clock), hostWindows: windowLifetimes, integrations, terminals });
+      const integrations = { sender: egress, backend: viaBroker ?? options.integrations?.vaultBackend };
+      registerServing(registrar, services, { built, config, control, ports, pty, scanner, ptyGitRunnerFor, logger, runHooks: options.runHooks ?? false, sshSpawn: options.sshSpawn, pluginGrants: options.pluginGrants === true, stopProjectRuns, minter: createRunTrustMinter(ports.clock), hostWindows: windowLifetimes, integrations, terminals, terminalRouting: installTerminals(terminals, services.trust, (e) => (services.audit?.append(e), services.anchors.noteWrite()), () => logger?.warn("request.failed", { reason: "terminal_audit" }), cleanups) });
     }
     if (events !== undefined) {
       registrar.register(EVENTS_CONTRACT, EVENTS_VERSION, events.handlers());
@@ -404,7 +420,7 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
       offPort?.();
     };
     cleanups.push(() => offConnect?.());
-    cleanups.push(control.onWindowGone((m) => windowLifetimes.gone(m.windowId)));
+    cleanups.push(control.onWindowGone((m) => (endWindowEpoch(windowEpochs, daemon, m.windowId, m.epoch), windowLifetimes.gone(m.windowId), terminals?.registry.windowGone(m.windowId))));
     cleanups.push(control.onTrustSet((m) => {
       try {
         services.trust.set({ windowId: m.windowId, ...(m.workspaceId === undefined ? {} : { workspaceId: m.workspaceId }) }, m.trusted);
@@ -439,31 +455,13 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
     offConnect?.();
     services.haltAnchor();
     built.runs?.dispose();
+    await broker?.stop(); // the startup reveal starts no read the sealed writers could not audit (review n0c1-b nit)
     // Composer loops stop and write nothing more to the journal; what was running gets a bounded moment to record its result,
     // then the composer and challenge writers are sealed, so the final checkpoint below covers the last row (review r1 S1).
     if (!(await settleComposer(built.composer, auditSeal, options.composerSettleMs ?? 1_000))) logger?.warn("request.failed", { reason: "composer_unsettled" });
     built.agent?.dispose();
     services.flushAnchor();
-    const target = services.anchor().put;
-    const head = services.auditRead.head();
-    // The final put must cover the newest row; one that could not be sent (a closed channel) leaves rows unanchored.
-    if (head !== null && (target === undefined || target === null || target.seq < head.seq) && services.anchor().ackedSeq < head.seq) {
-      throw new AxisError("E_UNAVAILABLE", "The final audit anchor could not be sent", { reason: "final_anchor_unsent" });
-    }
-    if (target === undefined || target === null || services.anchor().ackedSeq >= target.seq) return;
-    const acked = await new Promise<boolean>((resolve) => {
-      const off = control.onAnchorAck(() => {
-        if (services.anchor().ackedSeq >= target.seq) done(true);
-      });
-      const timer = setTimeout(() => done(false), options.finalAnchorWaitMs ?? 1_500) as unknown as NodeJS.Timeout; // opaque handle under Code OSS's typings (ADR 0005)
-      timer.unref();
-      function done(ok: boolean): void {
-        clearTimeout(timer);
-        off();
-        resolve(ok);
-      }
-    });
-    if (!acked) throw new AxisError("E_UNAVAILABLE", "The final audit anchor was not acknowledged", { reason: "final_anchor_unacked" });
+    await confirmFinalAnchor(control, { anchor: () => services.anchor(), head: () => services.auditRead.head() }, options.finalAnchorWaitMs ?? 1_500);
   }
 
   function stop(): Promise<DisposeResult> {

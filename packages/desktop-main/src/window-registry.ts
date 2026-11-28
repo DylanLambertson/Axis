@@ -34,12 +34,33 @@ export interface AppSender {
   readonly isMainFrame: boolean;
   /** `event.sender.isDestroyed()`. */
   readonly destroyed: boolean;
+  /**
+   * The sending DOCUMENT: `${senderFrame.processId}:${senderFrame.frameToken}` (OS-3.2). Each committed document has its own
+   * frame token (measured on Electron 45: a reload gives the main frame a new token in the same process), so this tells an old
+   * document's in-flight request from the current one's.
+   */
+  readonly document?: string | undefined;
 }
 
-export const APP_SENDER_REFUSALS = ["not_app_window", "bad_frame", "not_main_frame", "destroyed"] as const;
+export const APP_SENDER_REFUSALS = ["not_app_window", "bad_frame", "not_main_frame", "destroyed", "stale_document"] as const;
 export type AppSenderRefusal = (typeof APP_SENDER_REFUSALS)[number];
 
 export const DEFAULT_MAX_WINDOWS = 64;
+
+/** A frame as main reads it from Electron (`WebFrameMain`). */
+export interface DocumentFrame {
+  readonly processId: number;
+  readonly frameToken: string;
+  readonly detached?: boolean;
+}
+
+/** A frame's document, as `AppSender.document` and `WindowRegistry.setDocument` spell it. Undefined for a missing or detached frame. */
+export function documentOf(frame: DocumentFrame | null | undefined): string | undefined {
+  if (frame === null || frame === undefined || frame.detached === true) return undefined;
+  const { processId, frameToken } = frame;
+  if (!Number.isSafeInteger(processId) || typeof frameToken !== "string" || frameToken === "") return undefined;
+  return `${processId}:${frameToken}`;
+}
 
 const isId = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
@@ -47,6 +68,8 @@ export class WindowRegistry {
   readonly #byId = new Map<number, AppWindowEntry>();
   readonly #byContents = new Map<number, AppWindowEntry>();
   readonly #listeners = new Set<(id: number) => void>();
+  /** Per window: its lifetime epoch (from 1) and its current document, undefined until one commits and after each epoch end. */
+  readonly #state = new Map<number, { epoch: number; document: string | undefined }>();
   readonly #max: number;
   readonly #appUrl: string;
   #next = 1;
@@ -64,6 +87,7 @@ export class WindowRegistry {
     const entry: AppWindowEntry = Object.freeze({ id: this.#next++, webContentsId, appUrl: this.#appUrl });
     this.#byId.set(entry.id, entry);
     this.#byContents.set(webContentsId, entry);
+    this.#state.set(entry.id, { epoch: 1, document: undefined });
     return entry;
   }
 
@@ -89,6 +113,7 @@ export class WindowRegistry {
     if (entry === undefined) return false;
     this.#byId.delete(id);
     this.#byContents.delete(entry.webContentsId);
+    this.#state.delete(id);
     for (const listener of [...this.#listeners]) {
       try {
         listener(id);
@@ -99,6 +124,39 @@ export class WindowRegistry {
     return true;
   }
 
+  /**
+   * The document now committed in the window's main frame (its `did-navigate`, or a failed navigation's `did-stop-loading`), as
+   * `AppSender.document` spells it. Only requests from that document pass until the next epoch end.
+   */
+  setDocument(id: number, document: string): void {
+    const st = this.#state.get(id);
+    if (st !== undefined && typeof document === "string" && document !== "") st.document = document;
+  }
+
+  /** The window's current document, undefined before one commits and after each epoch end. */
+  documentOf(id: number): string | undefined {
+    return this.#state.get(id)?.document;
+  }
+
+  /** The window's current lifetime epoch; undefined for an unknown or closed window. */
+  epochOf(id: number): number | undefined {
+    return this.#state.get(id)?.epoch;
+  }
+
+  /**
+   * Ends the window's current epoch (it was destroyed, its renderer died, or its main frame started a cross-document
+   * navigation): the epoch is bumped and the document forgotten, so nothing is served until the next document commits. Returns
+   * the epoch that ENDED (what `window.gone` carries), or undefined for an unknown window.
+   */
+  endEpoch(id: number): number | undefined {
+    const st = this.#state.get(id);
+    if (st === undefined) return undefined;
+    const ended = st.epoch;
+    st.epoch = ended + 1;
+    st.document = undefined;
+    return ended;
+  }
+
   /** A listener for every closed window; returns its removal. */
   onClosed(listener: (id: number) => void): () => void {
     this.#listeners.add(listener);
@@ -107,7 +165,7 @@ export class WindowRegistry {
 
   /**
    * The window-level sender checks, in order (the first failure refuses): a registered app window, the frame URL exactly the
-   * window's app URL, the main frame, not destroyed. The window id, or the refusal.
+   * window's app URL, the main frame, not destroyed, and the window's CURRENT document (OS-3.2). The window id, or the refusal.
    */
   checkAppSender(sender: AppSender): number | AppSenderRefusal {
     const entry = this.byWebContents(sender.webContentsId);
@@ -115,6 +173,8 @@ export class WindowRegistry {
     if (typeof sender.frameUrl !== "string" || sender.frameUrl !== entry.appUrl) return "bad_frame";
     if (sender.isMainFrame !== true) return "not_main_frame";
     if (sender.destroyed !== false) return "destroyed";
+    const st = this.#state.get(entry.id);
+    if (st?.document === undefined || sender.document !== st.document) return "stale_document";
     return entry.id;
   }
 }
