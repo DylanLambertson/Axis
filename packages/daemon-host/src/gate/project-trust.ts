@@ -61,6 +61,8 @@ export interface TrustCall {
   readonly windowId: string;
   readonly hostWindowId?: string;
   readonly pinnedProjectId?: string;
+  /** OS-3.2: a desktop identity's window epoch, passed to main's `trust.check` (liveness is per lifetime, not per window). */
+  readonly windowEpoch?: number;
   readonly [TRUST_CALL]: true;
 }
 
@@ -73,11 +75,12 @@ const REFUSED_CALL = Object.freeze({ windowId: "" }) as unknown as TrustCall;
  * The one way to build a gated call: from the attested identity of the connection (`context.identity`). A plugin identity's
  * `workspaceId` is the PROJECT it is enabled in (ADR 0008 decision 3), so it becomes `pinnedProjectId`.
  */
-export function trustCallOf(identity: { readonly windowId: string; readonly clientKind: string; readonly hostWindowId?: string; readonly workspaceId?: string }): TrustCall {
+export function trustCallOf(identity: { readonly windowId: string; readonly clientKind: string; readonly hostWindowId?: string; readonly workspaceId?: string; readonly windowEpoch?: number }): TrustCall {
   if (!isAttestedIdentity(identity)) return REFUSED_CALL;
   const plugin = identity.clientKind === "plugin";
   // A plugin identity missing its host or project yields empty strings, which the gate refuses.
-  const call = Object.freeze({ windowId: identity.windowId, ...(plugin ? { hostWindowId: identity.hostWindowId ?? "", pinnedProjectId: identity.workspaceId ?? "" } : {}) });
+  const epoch = identity.clientKind === "desktop" && identity.windowEpoch !== undefined ? { windowEpoch: identity.windowEpoch } : {};
+  const call = Object.freeze({ windowId: identity.windowId, ...epoch, ...(plugin ? { hostWindowId: identity.hostWindowId ?? "", pinnedProjectId: identity.workspaceId ?? "" } : {}) });
   TRUST_CALLS.add(call);
   return call as unknown as TrustCall;
 }

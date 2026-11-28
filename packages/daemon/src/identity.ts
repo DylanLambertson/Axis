@@ -29,8 +29,14 @@ export const identitySchema = z
     trusted: z.boolean(),
     clientKind: z.enum(["desktop", "web", "plugin"]),
     hostWindowId: id.optional(),
+    /**
+     * The desktop window's lifetime epoch when main signed this identity (OS-3.2): `window.gone` ends an epoch, and what is bound
+     * to a window is bound to `{ windowId, windowEpoch }`. Optional (the Code OSS shell signs none); never on a web or plugin identity.
+     */
+    windowEpoch: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
   })
   .refine((v) => {
+    if (v.windowEpoch !== undefined && v.clientKind !== "desktop") return false;
     const plugin = v.clientKind === "plugin";
     if (plugin !== v.actor.startsWith("plugin:")) return false;
     if (!plugin) return v.hostWindowId === undefined && !PLUGIN_WINDOW_RE.test(v.windowId) && !v.actorId.startsWith("plugin:");

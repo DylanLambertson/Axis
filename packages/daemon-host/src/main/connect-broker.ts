@@ -24,6 +24,8 @@ export const CONNECT_REFUSALS = [
   "stopped_bad_config",
   "stopped_degraded",
   "stopped_crash_loop",
+  // OS-3h: the pty process failed for good, so the daemon was not started (OS-3.2 shows it to the renderer).
+  "stopped_pty_unavailable",
 ] as const;
 export type ConnectRefusal = (typeof CONNECT_REFUSALS)[number];
 
@@ -58,7 +60,7 @@ export interface ConnectBrokerOptions<P> {
   /** The workbench URLs main loads (`FileAccess.asBrowserUri(...workbench.html)`, and the `-dev` one unbuilt). */
   readonly workbenchUrls: readonly string[];
   /** The window's Workspace Trust answer now; `false` when main cannot tell. Must not throw (a throw is `false`). */
-  readonly windowTrusted: (codeWindowId: number) => boolean;
+  readonly windowTrusted?: (codeWindowId: number) => boolean;
   /** Monotonic milliseconds (the rate limit). */
   readonly now: () => number;
   readonly onEvent?: (event: "connect_refused" | "connected", reason?: ConnectRefusal) => void;
@@ -141,15 +143,35 @@ export class ConnectBroker<P> {
     const id = checkSender(sender, this.#o.workbenchUrls);
     if (typeof id === "string") return refused(id);
     if (!this.#take(id)) return refused("rate_limited");
-    // Past every check: the window may now learn why the service is not there (its closed reason, nothing else).
-    const notReady = (): ConnectOutcome<P> => refused(this.#stopped() ?? "not_ready");
-
     let trusted = false;
     try {
-      trusted = this.#o.windowTrusted(id) === true;
+      trusted = this.#o.windowTrusted?.(id) === true;
     } catch {
       trusted = false;
     }
+    return this.#broker(id, trusted, undefined, refused);
+  }
+
+  /**
+   * The own shell's connect (OS-3.2): main's window registry already ran the sender checks on the CURRENT document
+   * (`WindowRegistry.checkAppSender`, before this and before the nonce is parsed), so this keeps only the nonce, the per-window rate
+   * limit, the window bound and the identity, which carries `trusted: false` (OS-3b: trust is the daemon's record, never the window's)
+   * and the window's lifetime epoch. Never throws.
+   */
+  connectApp(appWindowId: number, windowEpoch: number, nonce: unknown): ConnectOutcome<P> {
+    const refused = (reason: ConnectRefusal): ConnectOutcome<P> => {
+      this.#emit("connect_refused", reason);
+      return { ok: false, reason };
+    };
+    if (typeof nonce !== "string" || !NONCE.test(nonce)) return refused("bad_nonce");
+    if (!Number.isSafeInteger(appWindowId) || appWindowId < 0 || !Number.isSafeInteger(windowEpoch) || windowEpoch < 1) return refused("not_code_window");
+    if (!this.#take(appWindowId)) return refused("rate_limited");
+    return this.#broker(appWindowId, false, windowEpoch, refused);
+  }
+
+  #broker(id: number, trusted: boolean, windowEpoch: number | undefined, refused: (reason: ConnectRefusal) => ConnectOutcome<P>): ConnectOutcome<P> {
+    // Past every check: the window may now learn why the service is not there (its closed reason, nothing else).
+    const notReady = (): ConnectOutcome<P> => refused(this.#stopped() ?? "not_ready");
     const windowId = windowIdOf(id);
     let pair: PortPair<P>;
     try {
@@ -161,7 +183,7 @@ export class ConnectBroker<P> {
     try {
       const bytes = this.#o.randomBytes(16);
       if (bytes.length === 16) {
-        const identity: MainIdentity = { connectionId: base64url(bytes), windowId, actorId: "local-user", actor: "user", trusted, clientKind: "desktop" };
+        const identity: MainIdentity = { connectionId: base64url(bytes), windowId, actorId: "local-user", actor: "user", trusted, clientKind: "desktop", ...(windowEpoch === undefined ? {} : { windowEpoch }) };
         sent = this.#o.supervisor.connect(identity, pair.daemonEnd);
       }
     } catch {
