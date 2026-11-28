@@ -338,11 +338,21 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/bundle.mjs
-          # An empty-password keyring, unlocked for this session only; the tests fail if safeStorage does not reach it.
+          # A throwaway login keyring, unlocked with a password for this session only (an empty password creates no login keyring,
+          # and Electron then uses Chromium's fixed key, which the anchor refuses). HOME and the XDG dirs are the job's own.
+          export HOME="$RUNNER_TEMP/keyring-home" XDG_DATA_HOME="$RUNNER_TEMP/keyring-home/.local/share"
+          mkdir -p "$XDG_DATA_HOME"
           xvfb-run -a dbus-run-session -- bash -c 'set -euo pipefail
-            printf "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-            export XDG_CURRENT_DESKTOP=GNOME AXIS_SMOKE_KEYRING=1
+            printf "axis-ci-throwaway" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            export XDG_CURRENT_DESKTOP=GNOME AXIS_SMOKE_KEYRING=unlocked
             node --test --test-concurrency=1 smoke/anchor-cipher.test.mjs smoke/tier4.test.mjs'
+          # The locked case: the keyring daemon up but no unlocked login keyring: the anchor must be refused.
+          export HOME="$RUNNER_TEMP/locked-home" XDG_DATA_HOME="$RUNNER_TEMP/locked-home/.local/share"
+          mkdir -p "$XDG_DATA_HOME"
+          xvfb-run -a dbus-run-session -- bash -c 'set -euo pipefail
+            gnome-keyring-daemon --start --components=secrets >/dev/null
+            export XDG_CURRENT_DESKTOP=GNOME AXIS_SMOKE_KEYRING=locked
+            node --test smoke/anchor-cipher.test.mjs'
 
   mutation:
     # The own shell's mutation runners (OS-2, OS-3h review): every mutant must be killed and no anchor may be stale. They are

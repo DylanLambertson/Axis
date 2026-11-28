@@ -4,7 +4,7 @@
 // probe (main/tier4-probe.ts) through the page's own preload API; there is no hook in main and no test anchor.
 //
 // It needs an UNLOCKED secret service: without one Linux's safeStorage selects basic_text, the audit anchor refuses it and the
-// daemon serves no tier 4. So it runs only with AXIS_SMOKE_KEYRING=1 (the advisory "Desktop app smoke (keyring)" job, or a
+// daemon serves no tier 4. So it runs only with AXIS_SMOKE_KEYRING=unlocked (a password-unlocked login keyring: an empty password creates none, and the anchor refuses Chromium's fixed key) (the advisory "Desktop app smoke (keyring)" job, or a
 // developer under dbus-run-session with gnome-keyring), and there it FAILS when the backend is basic_text, never skips green.
 // - E2 (reload): the window reloads while the dialog is open: the dialog is aborted and answered false, the new document connects,
 //   and the tier-1 disable answers that the switch was never turned on.
@@ -19,8 +19,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appDir } from "../scripts/bundle.mjs";
 
-const keyring = process.env.AXIS_SMOKE_KEYRING === "1";
-const skip = process.platform !== "linux" ? "Linux-only" : keyring ? false : "needs an unlocked secret service (AXIS_SMOKE_KEYRING=1): the keyring job";
+const keyring = process.env.AXIS_SMOKE_KEYRING === "unlocked";
+const skip = process.platform !== "linux" ? "Linux-only" : keyring ? false : "needs an unlocked secret service (AXIS_SMOKE_KEYRING=unlocked): the keyring job";
 
 function run(variant) {
   const electron = createRequire(import.meta.url)("electron");
