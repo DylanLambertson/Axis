@@ -38,7 +38,7 @@ own registry for each call instead:
     same path strings but is not the repository the user registered.
 - **The per-call registry** holds exactly that one root, under a fixed internal id, with `repositoryRoots()` empty. It is
   built inside the files handler for one call and is never shared, exported or reused. This is the documented
-  user-read exception to DMN-2: DMN-2 keeps AGENT writes out of the user's checkout, and these are user reads.
+  user-read exception to DMN-2: DMN-2 keeps composer and CLI writes out of the user's checkout, and these are user reads.
 - **Checkout admission: the recorded repository identity.** The host's root admission (not the broker) reads
   `readRepositoryBinding(row.path)` (`projects/binding.ts`) and requires `bindingMatches(row, binding)`: the stored
   `commonDir` AND the stored `gitDirId` (`dev:ino` of the `.git` directory) both equal what is on disk now. That is the
@@ -248,6 +248,62 @@ opened descriptor itself:
 - **MethodSpecs**, all three: `sideEffect: "read"`, tier 0 (`list`, `stat`) or 1 (`read`), `idempotency: "none"` (so the
   pipeline never keeps a reply, and no content is replayed or stored), timeout 15 s.
 
+### 3.8 Admission descriptors: ownership and settlement
+
+The anchored root (section 2) is a set of open descriptors whose numbers are used in `/proc/self/fd/N/...` paths. Linux
+reuses a closed descriptor's number immediately, so a path formed after a close could name another object. And a timeout
+does not stop work already started: the binding reader's 2 s race returns while its filesystem calls continue. So the
+descriptors have one owner, a fixed budget, and a settlement rule.
+
+- **The owner.** Each files call has one `Admission` object, created by the files handler (host code, not the broker).
+  It holds every descriptor the call opens:
+  - the root directory;
+  - for a workspace, its common directory and its admin directory (`<commonDir>/worktrees/<name>`);
+  - for the binding checks, the project root;
+  - the listing's directory handle or the read's file descriptor.
+
+  That is at most **6 per call**. Each successful open is registered with the owner in the same synchronous step as its
+  resolution, so a partial admission (a failure after the first open) still owns what it opened.
+- **The broker borrows.** The broker receives the anchor as an object, never a number it can keep. It cannot close the
+  anchor or retain it past the call. Each lookup the broker or the binding seam makes through an anchor:
+  - registers itself as pending with the owner;
+  - checks synchronously that the owner is still open before forming the `/proc/self/fd/N/...` path;
+  - uses that path in the same system call, and leaves the pending set in `finally`.
+
+  After the owner starts closing, a new lookup refuses (`E_UNAVAILABLE`) instead of forming a path.
+- **Settlement.** On every exit (success, refusal, exception, cancellation, disconnect, timeout), the owner:
+  1. stops new lookups;
+  2. waits until every pending lookup and open has settled, including the binding reader's calls that continue after its
+     own timeout;
+  3. closes each descriptor exactly once. An open that completes after closing began is closed as soon as it arrives.
+
+  The reply (a refusal, say) may be sent before settlement. The descriptors and the call's slot are released only after
+  it. A hung file system can therefore keep a slot charged, but never starts replacement work.
+- **The budget.** All files calls share one daemon-wide limit of **32 calls in settlement or flight**. A call over the
+  limit refuses at once with `E_UNAVAILABLE` and opens nothing. So files holds at most 32 x 6 = 192 descriptors, whatever
+  the 16-per-connection and 64-connection limits allow.
+- **No inheritance.** Node opens these descriptors close-on-exec. They are never passed as child stdio, and files runs no
+  child process with them open. A test checks the flag in `/proc/self/fdinfo` and that an exec'd child does not inherit
+  the anchor.
+- **A root renamed away.** The anchor follows A's inode, and containment uses the anchor's current real path. So reads
+  stay inside A wherever it now is. The registered-path invariant is kept beside it: at admission and at the final check,
+  `realpath(row path)` must be the registered path, and its `dev:ino` must equal the anchor's. So:
+  - a persistent move or replacement refuses;
+  - a move during the call that is restored before the final check serves A or refuses, never B;
+  - a rename is not instantaneous revocation: what was already read from A in this call may be served.
+- **The binding through the anchor.** `readRepositoryBinding` is not called with a `/proc/self/fd/N` path (its
+  `realpath(path) === path` check would refuse every root). Its `BindingFs` seam is given descriptor-relative operations,
+  and the result is compared with the canonical registered `path` and `commonDir`. `bindingMatches` and the realpath check
+  are unchanged.
+- **Every lookup anchored.** Each later lookup is re-expressed through the anchor:
+  - the resolved target of an internal symlink;
+  - the parent and the name `openContained` opens;
+  - the after-open checks.
+
+  Nothing resolves through the anchor and then opens the original absolute path. A `/proc/self/fd` failure refuses: there
+  is no unanchored fallback. A descriptor anchor is not containment by itself, so the broker's real-parent, final-target,
+  `dev:ino`, `.git` and fd-path checks all stay.
+
 ## 4. The wire
 
 ```text
@@ -314,8 +370,9 @@ the files handlers use handler codes only, with one closed reason enum exported 
 
 ## 7. Residuals
 
-New residuals are registered from RR-105. RR-101 is the highest at main (OS-3.2a), and RR-102 to RR-104 are reserved by
-the DC-4 note; rechecked against the open branches before the code assigns them.
+This note's residuals are RR-105 and RR-106. Allocation, checked 2026-11-28 against main 04ad1baa (whose register holds
+RR-101 and RR-107) and the open branches: RR-102 to RR-104 are DC-4's, RR-108 and RR-109 PV-N2's, and RR-110 DC-3b's. Each
+number is rechecked when the code registers it.
 
 - **RR-105, macOS root swap-and-restore** (section 2): a swap of the whole root around one call is not refused there.
 - **RR-106, macOS and Windows listing** (section 3.3).
@@ -337,102 +394,4 @@ the DC-4 note; rechecked against the open branches before the code assigns them.
 
 ## 8. Tests (written first)
 
-Real files throughout, with the swap seams `@axis/broker` already has for interleaving a change between check and use.
-
-- Protocol:
-  - every schema guarded and strict, and the exclusive target union;
-  - path rules on both platforms' spellings, 4,096 bytes and 256 segments;
-  - the closed reasons;
-  - `reveal` only `true`;
-  - bounds: 500 entries, a forged and an oversized cursor, and labels;
-  - cursors: maximum-length names heavy in quotes, backslashes and control bytes (and invalid UTF-8 on POSIX) at non-final
-    page boundaries; complete pages of unaddressable names; a cursor replayed on another target or path (`bad_cursor`);
-    the directory replaced at the same path (`changed`); and every server cursor validated by the request schema, with
-    the pages together listing every entry exactly once;
-  - maximum-length multi-byte names beyond 510 UTF-8 bytes (255 UTF-16 units of a three-byte character, decomposed forms
-    included) at non-final boundaries, as macOS returns them; Windows UTF-16 keys compared as units (`U+00FF` before
-    `U+0100`); a 1,025-byte key refusing `name_too_long`; non-canonical base64url and odd-length or lone-surrogate Windows
-    keys refused `bad_cursor`.
-- Round trip, daemon to client through the real envelope and reader:
-  - a text reply of 262,144 bytes is complete, and 262,145 is cut with `complete: false`;
-  - each refusal of section 5, with the code and reason the client sees;
-  - a hostile file system error (a message with a path, a `cause`, a throwing getter) never reaches the reply.
-- Roots:
-  - the root listing (`""`);
-  - a checkout registered through a linked tree is refused `not_found`;
-  - the registered repository moved aside and a DIFFERENT plain repository initialised at the same path (same path strings,
-    another inode) is refused, before the root is admitted and when it stays for the rest of the call;
-  - **swap-and-restore (Linux):** after admission, repository B is put at the root's path for the WHOLE broker
-    resolve/open/read, and A is put back before the final check. No content or metadata of B appears in any successful
-    reply (the anchored root reads A throughout). On macOS the same fixture documents RR-105 and asserts nothing more;
-  - **workspace of another repository:** the workspace row is unchanged and its root is replaced by a valid linked worktree
-    of repository B; separately, its `.git` is retargeted to B. Both are refused before any successful reply. An unchanged
-    workspace of an untrusted but bound project stays readable;
-  - `.git` retargeted (replaced by a gitdir file or a symlink, or another `commondir`) is refused;
-  - an untrusted, unchanged, bound project is readable, and its trust row is not touched;
-  - a legacy unbound row is refused;
-  - a workspace root reached through a symlinked parent at registration, then that root or parent replaced;
-  - the composer's and the CLI's registries still refuse the checkout;
-  - a bare repository gives `not_found`.
-- Listing (B1):
-  - a deterministic swap-and-restore seam around the open: on Linux the names come from the opened directory or the call
-    is refused, never from the other directory;
-  - a swap during a per-entry `lstat` gives no wrong type;
-  - `/proc/self/fd` unavailable refuses.
-- Symlinks:
-  - a link to `/etc/passwd` is listed as `escapes: true`, and `read` is refused;
-  - a link inside the root is read, and a dangling link is `escapes: true`;
-  - a directory link out of the root is not listed through;
-  - a link into `.git` is refused.
-- `.git`:
-  - `.git`, `.GIT` (on Linux too), `GIT~1` and `a/.git/config` are refused;
-  - a linked worktree's `.git` file is left out of `list`.
-- Sensitive:
-  - every rule label, including `.aws/credentials` and `.kube/config`;
-  - `notes.txt -> .env` and `.env -> notes.txt` both need `reveal`;
-  - folded variants, and false-positive controls (`environment.ts`, `keys.md`);
-  - the audit is written before the bytes, and an audit failure fails closed;
-  - a test that documents the compromised-renderer case.
-- Decoding:
-  - a multibyte character straddling the byte cap is dropped from the tail, not called binary;
-  - a malformed interior sequence, and an unfinished sequence at the true end, are binary;
-  - a NUL in the inspected bytes is binary;
-  - CRLF and a BOM come back exact;
-  - `suspicious` for a bidi control and a zero-width joiner, and not for an ordinary combining mark.
-- `version` and `contentDigest`:
-  - a modelled same-size rewrite with unchanged metadata keeps `version` but changes `contentDigest`;
-  - a change between `fstat` and the read, or during the read, retries and then refuses;
-  - a `complete: false` reply has no `contentDigest`.
-- Bounded work:
-  - a counted iterator proves enumeration stops at entry 20,001;
-  - at most 8 `lstat` calls are active;
-  - cancellation closes the iterator;
-  - a full page of unaddressable names pages correctly;
-  - an idempotency key never caches a read.
-- Special files:
-  - a FIFO swapped in does not block (under a real timeout, with child cleanup);
-  - socket and device `stat` come from `lstat`, and `read` refuses them;
-  - a directory named like a file is handled.
-- Callers:
-  - an agent actor gets `E_NOT_FOUND`;
-  - a plugin and a web connection are denied by policy;
-  - the composer's tool table has no files route;
-  - an untrusted project's workspace is readable.
-- Platform-parameterised case, 8.3, NFC and NFD cases.
-- Mutants to kill:
-  - no `.git` check on the real segments;
-  - a symlink followed without the inside check;
-  - no identity check after the open, and no identity check of the opened directory;
-  - enumeration by path instead of through the handle on Linux;
-  - `reveal` ignored;
-  - the sensitive match on the requested side only, and on the resolved side only;
-  - a name sent raw although it fails the path rules;
-  - collect all entries then refuse, instead of stopping early;
-  - replacement decoding instead of the fatal streaming decoder;
-  - a metadata-only token used as the save base (the content-CAS test fails).
-  - checkout admission by path or common-directory string only, without `gitDirId`;
-  - admission tied to the trust flag (the untrusted-unchanged test fails);
-  - a cursor key truncated to fit, or one refusal for both cursor mismatches;
-  - the 510-byte key and 768-character cursor caps restored (the macOS case fails);
-  - workspace admission without the membership comparison (the cross-project fixture fails);
-  - a broker call that resolves by path instead of through the anchor (the swap-and-restore fixture fails on Linux).
+The acceptance tests and the mutants to kill are in `docs/design/files-contract-tests.md`, a part of this contract.
