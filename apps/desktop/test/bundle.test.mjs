@@ -59,6 +59,7 @@ const MAIN_DAEMON_HOST_INPUTS = [
   "src/main/anchor-store.js",
   "src/main/answers.js",
   "src/main/attest-sign.js",
+  "src/main/connect-broker.js",
   "src/main/index.js",
   "src/main/native-queue.js",
   "src/main/pty-handover-acked.js",
@@ -67,7 +68,9 @@ const MAIN_DAEMON_HOST_INPUTS = [
   "src/main/pty-supervisor.js",
   "src/main/settings-scope.js",
   "src/main/trust-model.js",
+  "src/main/window-lifecycle.js",
   "src/supervisor-env.js",
+  "src/supervisor-types.js",
   "src/supervisor.js",
 ];
 
@@ -76,6 +79,11 @@ test("main reaches exactly the daemon host's main-side modules, and stays within
   assert.deepEqual(inputs, MAIN_DAEMON_HOST_INPUTS, "exactly these modules: a new one is a reviewed change to this list");
   const all = Object.keys(meta.main.inputs);
   assert.ok(!all.some((i) => /packages\/(audit|journal|worktrees|runs|review|broker|git-ops|git-snapshot|vault)\//.test(i)), "none of the daemon's own packages");
+  // OS-3.2: test-only code (a package's testing/ helpers, the tier-4 seeding tool) never reaches main, the preload or the children.
+  for (const [name, m] of Object.entries(meta)) {
+    const testing = Object.keys(m.inputs).filter((i) => /(^|\/)(testing|test)\//.test(i));
+    assert.deepEqual(testing, [], `no testing/ or test/ input in the ${name} bundle`);
+  }
   const imports = Object.values(meta.main.outputs).flatMap((o) => o.imports);
   assert.ok(!imports.some((i) => i.path === "node:sqlite"), "no node:sqlite");
   const out = Object.values(meta.main.outputs)[0];

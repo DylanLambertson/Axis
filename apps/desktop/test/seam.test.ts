@@ -11,7 +11,9 @@
 //   counted as done before both acknowledged (OS-3h); S17 a failed hand-over leaving the pty process running or restarted; S18 a
 //   pty_required daemon stranded after the pty process came back; S19 a failed hand-over stranding a daemon that crashes later, or
 //   a failed pty process leaving the daemon waiting in silence (review S1); S20 a slow-starting child torn down or retried on before
-//   its window opens (review S2); S21 the teardown pids swapped; S15 a stderr line
+//   its window opens (review S2); S21 the teardown pids swapped; S22 trust.check not "the identity's window is connected and live"
+//   (OS-3.2); S23 the pty status not following the hand-over's end states; S24 the pty process left running after the daemon
+//   failed for good, or stopped after a recoverable pty_required stop; S15 a stderr line
 //   escaped before it is cut (a flood line's whole length escaped on main's thread).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -20,7 +22,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { UTILITY_EXEC_ARGV } from "@axis/desktop-main";
-import { DAEMON_FILE, HANDOVER_START_GRACE_MS, PTY_FILE, SEAM_SHUTDOWN_BOUND_MS, DAEMON_STOP_BOUND_MS, childStderrLines, startMainSeam, type UtilityChildLike } from "../main/seam.js";
+import { DAEMON_FILE, HANDOVER_START_GRACE_MS, PTY_FILE, SEAM_SHUTDOWN_BOUND_MS, DAEMON_STOP_BOUND_MS, childStderrLines, startMainSeam, type SeamWindows, type UtilityChildLike } from "../main/seam.js";
 import { safeStorageCipher } from "../main/safe-storage.js";
 
 type Listener = (value: never) => void;
@@ -91,7 +93,7 @@ function fakeTimers() {
   };
 }
 
-function rig(t: { after(fn: () => void): void }, packaged = false, bundleOverride?: string) {
+function rig(t: { after(fn: () => void): void }, packaged = false, bundleOverride?: string, windows?: SeamWindows) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "axis-seam-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bundleDir = bundleOverride ?? join(root, "app", "dist", "app");
@@ -132,6 +134,7 @@ function rig(t: { after(fn: () => void): void }, packaged = false, bundleOverrid
     timers: clock.timers,
     killPid: (p) => void log.push(`killPid ${p}`),
     log: { trace: (l) => void lines.push(l), warn: (l) => void lines.push(l), error: (l) => void lines.push(l) },
+    ...(windows === undefined ? {} : { windows }),
   });
   return { seam, log, forks, clock, lines, bundleDir, root };
 }
@@ -403,4 +406,58 @@ test("OS-3h: an unanswered close tears down that side's own pid", async (t) => {
   assert.ok(r.log.includes(`killPid ${p.child.pid}`), "S21: the pty process's pid");
   assert.equal(r.log.includes(`killPid ${d.child.pid}`), false, "S21: never the daemon's");
   await r.seam!.shutdown();
+});
+
+test("OS-3.2: trust.check is the identity's window connected AND live; nothing else", async (t) => {
+  const r = rig(t, false, undefined, { codeWindowOf: (w) => (w === "w1" ? 1 : w === "w2" ? 2 : undefined), live: (w) => w === "w1" });
+  await until(() => r.forks.length === 2, "both forked");
+  const replies: Array<{ trusted?: boolean }> = [];
+  for (const windowId of ["w1", "w2", "w3"]) {
+    r.seam!.answers.onRequest({ type: "trust.check", requestId: `r-${windowId}`, windowId, projectId: "p1", projectPath: "/home/u/repo" } as never, (m) => void replies.push(m as never));
+  }
+  assert.deepEqual(replies.map((x) => x.trusted), [true, false, false], "S22");
+  await r.seam!.shutdown();
+});
+
+test("OS-3.2: the pty status follows the hand-over's end states", async (t) => {
+  const r = rig(t);
+  await until(() => r.forks.length === 2, "both forked");
+  assert.equal(r.seam!.ptyStatus(), "ok");
+  r.clock.advance(HANDOVER_START_GRACE_MS);
+  for (let i = 0; i < 3; i++) {
+    r.clock.advance(5_000);
+    r.clock.advance(2_000);
+  }
+  assert.equal(r.seam!.ptyStatus(), "handover_failed", "S23");
+  await r.seam!.shutdown();
+  const f = rig(t);
+  await until(() => f.forks.length === 2, "both forked");
+  for (let i = 0; i < 8; i++) {
+    of(f, "axis-pty").at(-1)!.child.emit("exit", 1);
+    f.clock.advance(60_000);
+    await settle();
+  }
+  assert.equal(f.seam!.ptyStatus(), "unavailable", "S23");
+  await f.seam!.shutdown();
+});
+
+test("OS-3.2: a daemon that failed for good stops the pty process; a pty_required stop does not", async (t) => {
+  const r = rig(t);
+  await until(() => r.forks.length === 2, "both forked");
+  of(r, "axis-daemon").at(-1)!.child.emit("message", { type: "ready" });
+  r.log.length = 0;
+  of(r, "axis-daemon").at(-1)!.child.emit("exit", 75);
+  await until(() => r.lines.includes("axis daemon: failed reason=lock_held"), "lock_held");
+  await until(() => r.log.some((l) => l === "kill axis-pty" || l === "post axis-pty shutdown" || l.startsWith("killPid")), `S24: ${JSON.stringify(r.log)}`);
+  await until(() => r.seam!.ptyStatus() === "unavailable", "review M2: a pty process main stopped is shown unavailable");
+  await r.seam!.shutdown();
+  const k = rig(t);
+  await until(() => k.forks.length === 2, "both forked");
+  k.log.length = 0;
+  of(k, "axis-daemon").at(-1)!.child.emit("exit", 78);
+  await until(() => k.lines.some((l) => l.startsWith("axis daemon: failed reason=bad_config")), "bad_config");
+  k.clock.advance(10_000);
+  await settle();
+  assert.equal(k.log.some((l) => l === "kill axis-pty" || l.startsWith("killPid")), false, `S24: ${JSON.stringify(k.log)}`);
+  await k.seam!.shutdown();
 });
