@@ -106,8 +106,8 @@ function rig(t: { after(fn: () => void): void }, packaged = false, bundleOverrid
     {
       isAsyncEncryptionAvailable: async () => (log.push("anchor read"), true),
       getSelectedStorageBackend: () => "gnome_libsecret",
-      encryptStringAsync: async (s) => new TextEncoder().encode(s),
-      decryptStringAsync: async (d) => ({ result: new TextDecoder().decode(d) }),
+      encryptStringAsync: async (s) => new TextEncoder().encode(`v11${s}`), // a keyring key's prefix
+      decryptStringAsync: async (d) => ({ result: new TextDecoder().decode(d).slice(3) }),
     },
     "linux",
   );

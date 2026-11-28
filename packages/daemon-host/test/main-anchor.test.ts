@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { anchorFilePath, createAnchorFile } from "../src/main/anchor-file.js";
-import { anchorRecordText, createAnchorStore, parseAnchorRecord, type AnchorCipher, type AnchorFile } from "../src/main/anchor-store.js";
+import { ANCHOR_FIRST_BOUND_MS, ANCHOR_LATER_BOUND_MS, anchorRecordText, createAnchorStore, parseAnchorRecord, type AnchorCipher, type AnchorFile } from "../src/main/anchor-store.js";
 import { testCipher } from "../testing/main-fakes.js";
 
 const H = "ab".repeat(32);
@@ -221,4 +221,74 @@ test("async: reads and writes run one at a time in call order, and a failure doe
   const after = failing.read();
   assert.equal(await bad, "failed");
   assert.deepEqual(await after, { kind: "anchor", head: { seq: 5, hash: H } }, "N4: the read after a failed write still runs");
+});
+
+// Review M2: a hung cipher call. Mutants: H1 no bound (the queue wedges); H2 the same bound for every operation, or the wrong
+// one first; H3 a timed-out read answering anything but the reason of the step it hung in; H4 a late encrypt writing after its
+// operation timed out; H5 the queue not moving on after a timeout.
+function fakeTimers() {
+  const pending = new Map<number, { fn: () => void; ms: number }>();
+  const bounds: number[] = [];
+  let id = 0;
+  return {
+    timers: { set: (fn: () => void, ms: number) => (bounds.push(ms), pending.set(++id, { fn, ms }), id), clear: (h: unknown) => void pending.delete(h as number) },
+    pending,
+    bounds,
+    fire: () => {
+      for (const [k, t] of [...pending]) {
+        pending.delete(k);
+        t.fn();
+      }
+    },
+  };
+}
+const never = <T>(): Promise<T> => new Promise<T>(() => {});
+const tick = () => new Promise((r) => setImmediate(r));
+
+test("M2: a hung status, file read or decrypt fails closed with its own reason after the bound, and the queue moves on", async () => {
+  const good = testCipher();
+  const record = good.encrypt(anchorRecordText({ seq: 3, hash: H }));
+  for (const [hang, reason] of [["status", "insecure_backend"], ["read", "read_failed"], ["decrypt", "decrypt_failed"]] as const) {
+    const t = fakeTimers();
+    const cipher: AnchorCipher = { status: hang === "status" ? never : good.status, encrypt: good.encrypt, decrypt: hang === "decrypt" ? never : good.decrypt };
+    let reads = 0;
+    const file: AnchorFile = { read: () => (reads++ === 0 && hang === "read" ? never() : Promise.resolve(record)), write: async () => undefined };
+    const store = createAnchorStore(cipher, file, { timers: t.timers });
+    const stuck = store.read();
+    await tick();
+    assert.deepEqual([...t.pending.values()].map((p) => p.ms), [ANCHOR_FIRST_BOUND_MS], "H2: the first operation gets the startup bound");
+    t.fire();
+    assert.deepEqual(await stuck, { kind: "unavailable", reason }, `H1/H3: ${hang}`);
+    if (hang === "read") {
+      const next = store.read();
+      assert.deepEqual(await next, { kind: "anchor", head: { seq: 3, hash: H } }, "H5: the queue moved on");
+      assert.deepEqual(t.bounds, [ANCHOR_FIRST_BOUND_MS, ANCHOR_LATER_BOUND_MS], "H2: later operations get the shorter bound");
+    }
+  }
+});
+
+test("M2: a write whose encrypt hangs times out, and its late ciphertext is never written", async () => {
+  const t = fakeTimers();
+  const good = testCipher();
+  let release: (v: Uint8Array) => void = () => {};
+  let calls = 0;
+  const cipher: AnchorCipher = { status: good.status, decrypt: good.decrypt, encrypt: (p) => (calls++ === 0 ? new Promise<Uint8Array>((res) => (release = res)) : good.encrypt(p)) };
+  const writes: Uint8Array[] = [];
+  const store = createAnchorStore(cipher, { read: async () => writes.at(-1) ?? null, write: async (d) => void writes.push(d) }, { timers: t.timers });
+  const w1 = store.write({ seq: 1, hash: H });
+  await tick();
+  t.fire();
+  await assert.rejects(w1, /anchor write timed out/);
+  await store.write({ seq: 2, hash: H });
+  release(good.encrypt(anchorRecordText({ seq: 1, hash: H }))); // the hung encrypt answers late
+  await tick();
+  await tick();
+  assert.equal(writes.length, 1, "H4: only the newer write landed");
+  assert.deepEqual(await store.read(), { kind: "anchor", head: { seq: 2, hash: H } });
+});
+
+test("L3: a decrypt that answers a non-string is decrypt_failed, not corrupt", async () => {
+  const good = testCipher();
+  const store = createAnchorStore({ ...good, decrypt: async () => 7 as never }, memFile(new Uint8Array([1])));
+  assert.deepEqual(await store.read(), { kind: "unavailable", reason: "decrypt_failed" });
 });

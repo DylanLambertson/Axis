@@ -121,6 +121,8 @@ async function ready(): Promise<void> {
     try {
       report.status = await cipher.status();
       if (report.status === "secure") report.roundTrip = (await cipher.decrypt(await cipher.encrypt("axis.anchor/1 probe"))) === "axis.anchor/1 probe";
+      // The key's kind only (Linux: "v11" a keyring key, "v10" Chromium's fixed one): three bytes, never more of the ciphertext.
+      report.keyPrefix = Buffer.from(await safeStorage.encryptStringAsync("axis.anchor/1 probe")).subarray(0, 3).toString("latin1");
     } catch {
       report.error = true;
     }
