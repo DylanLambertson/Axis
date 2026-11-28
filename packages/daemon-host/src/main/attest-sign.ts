@@ -21,6 +21,8 @@ export interface MainWindowIdentity {
   readonly workspaceId?: string;
   readonly trusted: boolean;
   readonly clientKind: "desktop";
+  /** The window's lifetime epoch at the connect (OS-3.2). */
+  readonly windowEpoch?: number;
 }
 
 /** A plugin view's identity: minted by main when it creates the view (PV-K1d); `actorId` equals `actor`, `hostWindowId` is fixed. */

@@ -324,6 +324,8 @@ jobs:
 
       - name: The acknowledged pty hand-over (OS-3h)
         run: node scripts/mutation/os-3h.mjs "$PWD"
+      - name: The renderer connect and the window lifetime (OS-3.2)
+        run: node scripts/mutation/os-3-2.mjs "$PWD"
 
   workflow-lint:
     name: Workflow lint

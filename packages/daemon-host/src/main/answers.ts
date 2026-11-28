@@ -14,10 +14,19 @@ import { isPathTrusted, trustedFolders } from "./trust-model.js";
  * is silence (the host refuses on its timeout). Events are closed names; no value from a message reaches them.
  */
 
-export interface TrustSource {
-  /** The raw Workspace Trust model (`content.trust.model.key`), `undefined` when absent. Renderer-writable: see main-answers.md 3.3. */
-  trustModel(): string | undefined;
-}
+export type TrustSource =
+  | {
+      /** The raw Workspace Trust model (`content.trust.model.key`), `undefined` when absent. Renderer-writable: see main-answers.md 3.3. */
+      trustModel(): string | undefined;
+    }
+  | {
+      /**
+       * The own shell (OS-3.2, own-shell-main-seam.md §5): there is no Workspace Trust, so main's half of T3 is "the window is a
+       * live app window". It is NOT an authorization: the host ANDs it with its own record (T1, the binding, T4), and the window it
+       * asks about is the one in the identity main signed, never a value a renderer sent.
+       */
+      windowLive(windowId: string): boolean;
+    };
 
 export interface SettingsSource {
   inspect(key: string): SettingInspect;
@@ -160,7 +169,9 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
   const trusted = (windowId: string, path: string): boolean => {
     try {
       if (options.windows.codeWindowOf(windowId) === undefined) return false;
-      return isPathTrusted(path, trustedFolders(options.trust.trustModel(), options.platform), options.platform);
+      const source = options.trust;
+      if ("windowLive" in source) return source.windowLive(windowId) === true;
+      return isPathTrusted(path, trustedFolders(source.trustModel(), options.platform), options.platform);
     } catch {
       return false;
     }

@@ -8,8 +8,8 @@
 // - The anchor store is read before the first spawn (a keychain prompt must not use up the daemon's anchor wait); the pty process
 //   starts first, then the daemon; each child is reported to the control hand-over so both get a fresh channel on every (re)start.
 // - Shutdown: the daemon first, then the pty process, bounded.
-// - The answers: anchor and settings; `native.confirm` is refused (no app window can be named until slice 3.2) and `trust.check`
-//   answers false. Tier 4 is refused until slice 3.2.
+// - The answers: anchor and settings; `trust.check` is "the identity's window is live" (OS-3.2); `native.confirm` is refused
+//   until slice 3.2b's dialog.
 import { dirname, isAbsolute, join } from "node:path";
 import {
   AckedHandover,
@@ -87,11 +87,27 @@ export interface SeamDeps<P> {
   /** `process.kill`, for the pty child's SIGKILL (utilityProcess.kill sends SIGTERM only). */
   readonly killPid: (pid: number, signal: "SIGKILL") => void;
   readonly log: SeamLog;
+  /**
+   * OS-3.2: main's app windows, for the answers (late-bound: the windows exist after the seam starts). `codeWindowOf` is the
+   * broker's table of connected windows; `live` is the registry. Without it no window can be named and `trust.check` is false.
+   */
+  readonly windows?: SeamWindows;
 }
+
+export interface SeamWindows {
+  codeWindowOf(windowId: string): number | undefined;
+  /** The identity's window is a registered, live app window. NOT an authorization: the daemon's own gate still decides. */
+  live(windowId: string): boolean;
+}
+
+/** The daemon failures after which main stops its pty process, which then serves nobody (a `pty_required` stop is recoverable). */
+const FINAL_DAEMON_FAILURES: ReadonlySet<string> = new Set(["lock_held", "crash_loop", "degraded"]);
 
 export interface MainSeam {
   readonly supervisor: DaemonSupervisor;
   readonly answers: MainAnswers;
+  /** The pty process's end state, for the renderer to SHOW (informational: no authority reads it). */
+  ptyStatus(): "ok" | "handover_failed" | "unavailable";
   /** Settles once the anchor store was read and the pty process started; the daemon is spawned right after. */
   readonly started: Promise<void>;
   /** The daemon first, then the pty process; bounded. Never rejects. */
@@ -251,9 +267,10 @@ export function startMainSeam<P>(deps: SeamDeps<P>): MainSeam | undefined {
     anchors: createAnchorStore(deps.cipher, createAnchorFile(anchorFilePath(config.dataDir))),
     // Slice 3.1: no app window can be named, so every native confirmation is refused at once (the queue's closed reason).
     dialog: { confirm: async () => false },
-    windows: { codeWindowOf: () => undefined },
-    // No trust model in the own shell (OS-3b): a trust question main cannot decide is `false`.
-    trust: { trustModel: () => undefined },
+    windows: { codeWindowOf: (w) => deps.windows?.codeWindowOf(w) },
+    // No Workspace Trust in the own shell: main's half of T3 is "the identity's window is live" (OS-3.2); the daemon's own record
+    // (T1, the binding, T4) still decides.
+    trust: deps.windows === undefined ? { trustModel: () => undefined } : { windowLive: (w) => deps.windows?.live(w) === true },
     // No settings store yet (OS-4): every setting is unset, so main answers `settings.result` with `null` and the daemon applies its own
     // defaults (`axis.git.runHooks` off; no `axis.cliAgents` entry, so a CLI run is refused).
     settings: { inspect: () => ({}) },
@@ -310,6 +327,7 @@ export function startMainSeam<P>(deps: SeamDeps<P>): MainSeam | undefined {
     },
     onEvent: (event, fields) => {
       const line = `axis daemon: ${event}${fields.code === undefined ? "" : ` code=${fields.code}`}${fields.reason === undefined ? "" : ` reason=${fields.reason}`}`;
+      if (event === "failed" && fields.reason !== undefined && FINAL_DAEMON_FAILURES.has(fields.reason)) void pty.shutdown().catch(() => undefined);
       if (event === "failed" || event === "fatal_reported") log.error(line);
       else if (event === "restart_scheduled" || event === "degraded" || event === "unanswered_request") log.warn(line);
       else log.trace(line);
@@ -330,6 +348,7 @@ export function startMainSeam<P>(deps: SeamDeps<P>): MainSeam | undefined {
   return {
     supervisor,
     answers,
+    ptyStatus: () => (pty.state() === "failed" ? "unavailable" : ptyHeld ? "handover_failed" : "ok"),
     started,
     shutdown: () => {
       stopping ??= started

@@ -3,17 +3,21 @@
 //   R1 an unregistered webContents passing; R2 a frame URL compared by prefix, origin or without the query and fragment;
 //   R3 a subframe passing; R4 a destroyed sender passing; R5 the checks reordered (a destroyed unregistered sender reported as
 //   anything but not_app_window); R6 a window id reused after close; R7 a closed window still found by id or webContents;
-//   R8 a throwing close listener stopping the others; R9 the size bound dropped; R10 a webContents registered twice.
+//   R8 a throwing close listener stopping the others; R9 the size bound dropped; R10 a webContents registered twice; R12 a sender
+//   from another document (or before any document committed) passing; R13 an epoch not ended, or a document kept after its end;
+//   R14 an ended epoch not returned, or epochs shared between windows; R15 a document set for an unknown window.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { APP_URL, WindowRegistry, type AppSender } from "../src/index.js";
 
-const ok = (webContentsId: number, over: Partial<AppSender> = {}): AppSender => ({ webContentsId, frameUrl: APP_URL, isMainFrame: true, destroyed: false, ...over });
+const DOC = "4:token-1";
+const ok = (webContentsId: number, over: Partial<AppSender> = {}): AppSender => ({ webContentsId, frameUrl: APP_URL, isMainFrame: true, destroyed: false, document: DOC, ...over });
 
 test("checkAppSender: the ordered window checks", () => {
   const r = new WindowRegistry();
   const w = r.add(7);
   assert.ok(w);
+  r.setDocument(w.id, DOC);
   assert.equal(r.checkAppSender(ok(7)), w.id);
   assert.equal(r.checkAppSender(ok(8)), "not_app_window", "R1");
   assert.equal(r.checkAppSender(ok(8, { destroyed: true, isMainFrame: false })), "not_app_window", "R5");
@@ -44,6 +48,7 @@ test("ids are never reused, and close prunes", () => {
   assert.equal(r.close(a.id), false);
   const c = r.add(1);
   assert.ok(c);
+  r.setDocument(c.id, DOC);
   assert.equal(c.id, 3, "R6");
   off();
   r.close(c.id);
@@ -62,4 +67,30 @@ test("bounds and duplicates", () => {
   const e = r.get(1);
   assert.ok(e);
   assert.equal(Object.isFrozen(e), true);
+});
+
+test("OS-3.2: the sender must come from the window's current document, and every epoch end forgets it", () => {
+  const r = new WindowRegistry();
+  const w = r.add(3)!;
+  assert.equal(r.checkAppSender(ok(3)), "stale_document", "R12: no document committed yet");
+  assert.equal(r.checkAppSender(ok(3, { document: undefined })), "stale_document", "R12: no document on either side");
+  r.setDocument(w.id, DOC);
+  assert.equal(r.checkAppSender(ok(3)), w.id);
+  assert.equal(r.checkAppSender(ok(3, { document: "4:token-0" })), "stale_document", "R12: an old document");
+  assert.equal(r.checkAppSender(ok(3, { document: undefined })), "stale_document", "R12: no document on the sender");
+  assert.equal(r.epochOf(w.id), 1);
+  assert.equal(r.endEpoch(w.id), 1, "R14: the ended epoch");
+  assert.equal(r.epochOf(w.id), 2, "R13");
+  assert.equal(r.checkAppSender(ok(3)), "stale_document", "R13: the document is forgotten until the next one commits");
+  r.setDocument(w.id, "4:token-2");
+  assert.equal(r.checkAppSender(ok(3, { document: "4:token-2" })), w.id);
+  assert.equal(r.checkAppSender(ok(3)), "stale_document", "R12: the old document after the reload");
+  const other = r.add(4)!;
+  assert.equal(r.epochOf(other.id), 1, "R14: per window");
+  assert.equal(r.epochOf(99), undefined);
+  assert.equal(r.endEpoch(99), undefined);
+  r.setDocument(99, DOC);
+  assert.equal(r.epochOf(99), undefined, "R15");
+  r.close(w.id);
+  assert.equal(r.epochOf(w.id), undefined, "gone with the window");
 });

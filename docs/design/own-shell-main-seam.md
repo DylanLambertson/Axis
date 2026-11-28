@@ -136,9 +136,10 @@ Built test-first on `feat/os-3-2-connect`. If it grows large it is reviewed in t
 **Sender first, on every channel.** Every `ipcMain` handler (`axis:connect`, `axis:projectAction`, `axis:terminalPort`, and `axis:openExternal` as already) runs the registry's sender check before it parses anything. A sender that fails gets **nothing back**: no reply at all.
 
 **The document, not just the window** (the plan review's condition 1).
-- The registry records, for each app window, the identity of its CURRENT main-frame document: the frame's process id and routing id, taken at `did-navigate` of the main frame.
+- The registry records, for each app window, the identity of its CURRENT main-frame document: the frame's process id and frame token, taken at `did-navigate` of the main frame. Measured on Electron 45: each reload gives the main frame a new token in the same process, and `did-navigate` fires before the new document's first IPC message arrives.
 - A request whose `senderFrame` is not that document's frame is refused as `stale_document` before parsing. Its window's epoch is not read for it.
-- So a connect from an old document that is still in flight after a reload began can never be attributed to the new epoch.
+- So a connect from an old document that is still in flight after a reload began can never be attributed to the new epoch. The connect smoke test proves it on Electron: the old document asks to connect from its `pagehide`, and main drops that request as `stale_document`.
+- A navigation that starts and is then abandoned commits no new document. At `did-stop-loading`, a window with no document records its main frame's document again: that document is still the live one. Its connections from the ended epoch were already revoked by `window.gone`, so it simply connects again.
 
 **Epochs**, as agreed with DC-3b:
 - Each window has an epoch, a safe integer from 1. `registry.epochOf(windowId)` reads it, and is undefined for an unknown or gone window.
@@ -150,7 +151,8 @@ Built test-first on `feat/os-3-2-connect`. If it grows large it is reviewed in t
 - `ConnectBroker` is adapted, not pasted: a `connectApp(windowId, nonce)` path skips the Code OSS sender check and workbench URLs (the registry did that), and keeps the nonce check, the per-window rate limit, the window bound and the identity minting.
 - `windowTrusted` goes: the identity carries `trusted: false`, as OS-3b decides.
 - One `MessageChannelMain` per connect. The daemon end goes in the signed `connect`; the renderer end goes to that sender only, as `axis:connectResult { nonce, pty }` with the port.
-- A refusal answers `{ nonce, error }` with a closed reason. A supervisor that stopped for good maps to `stopped_lock_held` and the like.
+- A refusal answers `{ nonce, error }` with a closed reason, except `bad_nonce` and `destroyed`, which get nothing. A supervisor that stopped for good maps to `stopped_lock_held` and the like, and `stopped_pty_unavailable` is new: the pty process failed for good, so the daemon was not started.
+- The answer goes to the sending frame (`senderFrame.postMessage`), never to whatever document the window holds by then. A reply that cannot be posted closes the renderer end.
 - `pty` is `"ok"`, `"handover_failed"` or `"unavailable"`: **informational, display only.** No daemon code and no authority decision reads it.
 
 **Per-window pruning on `closed`:** the registry entry and its document, the epoch, the rate bucket, the openExternal opener's slot, and the native queue's waiting dialog (aborted).
@@ -170,7 +172,7 @@ Built test-first on `feat/os-3-2-connect`. If it grows large it is reviewed in t
 
 Both run the sender check first: a bad sender gets nothing, and a good sender gets the refusal (condition 5).
 
-**When the daemon cannot run** (its supervisor ended `lock_held`, or any other final failure), main stops its own pty process, which has nobody to serve.
+**When the daemon cannot run** (its supervisor failed with `lock_held`, `crash_loop` or `degraded`), main stops its own pty process, which has nobody to serve. A `bad_config` failure keeps it, because one of its causes, `pty_required`, restarts the daemon once the pty process is back.
 
 **Tests**
 - Unit tests with fakes:
