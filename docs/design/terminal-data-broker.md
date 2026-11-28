@@ -1,10 +1,10 @@
 # The terminal data broker (DC-3b)
 
-- **Status:** Proposed. Security review, round 2.
+- **Status:** Proposed. Security review, round 3.
 - **Builds on:**
   - DC-3a (`terminals-contract.md`): the registry, `attach`, the grant in the pty process;
   - DC-3c (`terminal-trust-revocation.md`): the routing, the five-part capability whose fifth part this note provides, the lifecycle matrix;
-  - OS-3 (`own-shell-main-seam.md`): main's seam, the sender-first checks, the signed window epochs the host enforces, `window.gone`, the reply helper (section 5, merged as OS-3.2a), and the acknowledged pty hand-over (OS-3h, section 3a).
+  - OS-3 (`own-shell-main-seam.md`): main's seam, the sender-first checks, the signed window epochs the host enforces, `window.gone`, the reply helper (section 5, merged as OS-3.2a), and the acknowledged pty hand-over by generation (OS-3h, section 3a, merged).
 - **Closes:** the DC-3a/DC-3c residual "`conn` is a name the caller gives". After this note a data connection exists only when main minted it for one window epoch, the pty process confirmed it served it, and only that window epoch can attach with it.
 - **Not here:**
   - the terminal module in the shell (OS-16);
@@ -29,7 +29,7 @@
    - never in an audit row, a log line or an error;
    - never sent to any process but the daemon (the announcement) and the pty process (the port's name);
    - returned only to the one renderer document that asked.
-3. **The announcement, BEFORE any port moves.** Main reads `registry.epochOf(windowId)` (undefined: refused) and sends the daemon, on its control channel, `{ type: "terminal.conn", requestId, conn, windowId, windowEpoch }`, a new supervisor-to-daemon message with a strict schema. The daemon records an `announced` entry (section 4) and answers `{ type: "terminal.conn.result", requestId, ok }`.
+3. **The announcement, BEFORE any port moves.** Main reads `registry.epochOf(windowId)` (undefined: refused) and sends the daemon, on its control channel, `{ type: "terminal.conn", requestId, conn, windowId, windowEpoch, ptyInstance }` (section 4.5), a new supervisor-to-daemon message with a strict schema. The daemon records an `announced` entry (section 4) and answers `{ type: "terminal.conn.result", requestId, ok }`.
 4. **The hand-over, after the first acknowledgement.** Main creates a `MessageChannelMain` and posts one end to the pty process as the existing `{ type: "pty-data", conn }`, unchanged. It keeps the other end.
 5. **The adoption report.** The pty process answers every `pty-data` on its control channel: `{ t: "conn-served", conn }` when it served the name, `{ t: "conn-refused", conn, code }` when it closed the port (`reused`, `retired` or `exhausted`, section 5). The daemon moves the entry to `served`, or ends it, and answers main `{ type: "terminal.conn.ready", requestId, ok }`.
 6. **The answer, after the second acknowledgement.** Only on `ready` with `ok: true`, main answers the renderer through the reply helper on the existing `axis:terminalPortResult`: `{ nonce, conn }` with the kept end in the event's ports. The helper re-checks at post time that the frame still holds the sending document and that it is the window's current one, in the epoch the conn was announced for. If it does not post, main closes the kept end and sends `terminal.conn.drop`.
@@ -86,8 +86,22 @@ Otherwise `not_found`. A grant for an epoch that `window.gone` already ended is 
 - **Main's pending asks:** at most 4 per window and 64 in total, reserved before the announcement and released at settlement, so a renderer flood cannot pile up 5 s waiters.
 - **The pty process's lifetime name budget** (`DEFAULT_MAX_CONN_NAMES`, 65,536, `usedNames` in the service): every served or retired name spends one for the process's life, deliberately, so a late grant can never be claimed by a later port. It is kept: no name is ever evicted.
   - **Per-window lifetime quota:** main mints at most 1024 conns per window id over all its epochs, and the daemon counts the same in its window marks. Main never reuses a window id, so one window's churn exhausts its own quota and the asks of other windows keep working.
-  - **Exhausted:** a `conn-refused` with `exhausted` latches the daemon's `exhausted` state. Every later `terminal.conn` answers `ok: false, code: "exhausted"`, main answers the renderer `exhausted`, and existing data channels keep working. It is logged once, without a conn.
-  - **Recovery:** a new pty process starts a new budget. Main restarts the pty process only on the user's action (OS-16's control) or at the next app start, because a restart ends every live terminal; the shell says so.
+  - **Exhausted:** a `conn-refused` with `exhausted` latches the daemon's `exhausted` state FOR THAT PTY PROCESS INSTANCE (section 4.5). Every later `terminal.conn` for that instance answers `ok: false, code: "exhausted"`, main answers the renderer `exhausted`, and existing data channels keep working. It is logged once, without a conn.
+  - **Recovery:** only a new pty process has a new budget, and only its confirmed adoption clears the latch (section 4.5). A reload never recovers: the per-window quota counts the window id over all its epochs, and a pty restart does not reset it. The shell's recovery text names the actions that work: "Restart terminals" for an exhausted pty budget, and a new window (or an app restart) for a window that spent its own quota.
+
+### 4.5 The pty process instance and the latch
+
+A control channel replacement (OS-3h's `generation`) and a new pty process are different events: a channel-only retry keeps the same process, its `usedNames` and its budget. So the latch is keyed by the process, not the channel.
+- **The instance:** main numbers each pty process it forks, a safe integer from 1 rising for main's lifetime, and adds it to OS-3h's main-to-host `pty-control-confirmed { generation, ptyInstance }`. It arrives on `process.parentPort`, which only main writes (section 6); no renderer, plugin or pty message carries or changes it.
+- **The daemon** keeps the confirmed current instance. `terminal.conn` carries `ptyInstance` too, and is refused (`ok: false`) unless it equals the confirmed current one. Between a replacement and its confirmation there is no current instance and every `terminal.conn` is refused, so no announcement can race the clear.
+- **On a confirmed adoption with a NEW instance,** synchronously:
+  - the latch is cleared;
+  - every entry of the old instance is removed and its counts given back, without `drop-conn`: the old process and every endpoint it served are gone with it, and the new process has never seen those names, so they need no tombstone there;
+  - the new process starts with an empty `usedNames` and a full budget, and its `conns` list (section 5.1) is empty.
+- **On a confirmed adoption with the SAME instance** (a channel-only retry), the latch, the entries and the budget are kept, and section 5.1's reconciliation runs.
+- **Main** tags each ask with the instance current at its announcement. When the instance changes before `ready`, the ask settles with a closed refusal (`not_available`) and posts nothing; a hand-over posted to the old process ends with it. Main pushes nothing to renderers: the next ask after the confirmation is served.
+- **Who restarts:** main, only from its own native "Restart terminals" menu item with a native confirmation (it ends every live terminal), or at the next app start. No renderer message can restart the pty process or clear the latch.
+- Main's per-window quota and pending bounds are main's and are not touched by a pty restart.
 
 ### 4.4 The audit row
 
@@ -147,26 +161,30 @@ OS-3h's latest-wins `serveControl` replaces the pty control channel; the service
    - the cap test with 16 PENDING reservations;
    - the pty client's `dispose()` comment, and note 6.3's lines on a later direct kill and the non-Linux orphan, with the dispose test;
    - room in `compose.ts` (the wiring goes in `terminals/compose.ts`).
-2. **The pty process** (on OS-3h; new service options go in `service-types.ts`): `drop-conn` with retirement, `conn-served`, `conn-refused`, `conn-closed`, `conns`.
+2. **The pty process** (OS-3h is merged; new service options go in `service-types.ts`): `drop-conn` with retirement, `conn-served`, `conn-refused`, `conn-closed`, `conns`.
 3. **The daemon side:**
    - the `terminal.conn`, `terminal.conn.result`, `terminal.conn.ready` and `terminal.conn.drop` schemas beside OS-3h's control messages;
-   - the conn table, the current-epoch watermark, the retire routine, the bounds and the exhausted latch;
+   - the conn table, the current-epoch watermark, the retire routine, the bounds, and the exhausted latch keyed by the confirmed `ptyInstance` (`pty-control-confirmed` gains the field);
    - the `attach` admission of section 4.2;
    - `window.gone` retiring conns;
    - the `init` `broker` field through the parser, `onInit` and the entry;
    - `conn` out of the attach audit row and the allow-list.
 4. **Main's broker** (OS-3.2a is merged):
    - the `axis:terminalPort` handler body, replacing its `not_available` refusal: the bounds, the mint, the two waits with one settlement, the reply helper. The preload, its contract parser and the exact pin in `apps/desktop/test/preload-pin.test.mjs` are unchanged; a change to them would go in the same diff and be reviewed with OS-2's owner;
+   - the `ptyInstance` numbering and its field in `pty-control-confirmed`, and the native "Restart terminals" action;
    - the `init` field.
 
 ## 9. Must prove (each with a mutant)
 
+Every denial fixture has a success baseline in the same setup, so a refusal cannot pass vacuously.
+
 - **The binding:** `attach` refuses a conn of another window; of an older epoch of the same window; one never announced; one `announced` but not `served`; one after `terminal.conn.drop`, `window.gone`, a newer epoch or `conn-closed`; and an epoch-less identity. `terminal.conn` for an ended or older epoch, and for an existing or retired name, is refused without rebinding. Removing each check must let a grant through.
-- **Late hand-over (B1):** with the real pty service and transferable ports, `grant`, then `drop-conn`, then the delayed `pty-data`, then a data `attach` and write: no output and no write after the drop. Also drop before grant. A drop that treats an unknown name as a no-op must fail it.
+- **Late hand-over (B1):** with the real pty service and transferable ports, `grant`, then `drop-conn`, then the delayed `pty-data`, then a data `attach` and write: no output and no write after the drop. Also drop before grant. The test sends the control `grant` directly to the service: a daemon `attach` refused because its entry is only `announced` would never reach this schedule. A drop that treats an unknown name as a no-op must fail it.
 - **Lost `window.gone` (S2):** keep the old daemon connection and the old data peer alive, omit `window.gone`, then deliver a signed newer-epoch connect: old output, write and resize stop, the old identity's attach is refused, and the 32/512 counts are reclaimed. Also with a newer `terminal.conn` before the connect. A retire that only deletes the row must fail.
 - **On the real composed host:** `terminal.conn` entries and the data ports bound to `{ windowId, windowEpoch }` end at `window.gone`; a grant arriving after `window.gone` for its epoch is refused; an in-flight gated attach whose signal is aborted sends no grant.
-- **The name budget (S1):** churn closed ports through a small injected budget: the next ask answers `exhausted`, its daemon charge is reclaimed, no renderer receives a port, and another window's asks follow the latch as section 4.3 says. A window past its 1024 quota is refused while another window is served.
-- **Bounds:** the 33rd conn in one window; the 513th over 16 full windows; drop one and replace it; pending entries counted; no underflow. Main's 5th pending ask in one window and 65th in total are refused before any announcement.
+- **The name budget (S1):** churn closed ports through a small injected budget: the next ask answers `exhausted`, its daemon charge is reclaimed, no renderer receives a port, and another window's asks follow the latch as section 4.3 says. A window past its 1024 quota is refused while another window is served, and a reload of it stays refused.
+- **The latch's reset (round 2 M1):** exhaust a small budget, replace the pty process while the daemon keeps running, confirm the new instance, then broker and attach a fresh conn. A mutant that never clears the latch must fail it. A same-process control replacement (a new `generation`, the same `ptyInstance`) keeps the latch. A `terminal.conn` for the old instance, or before the new one is confirmed, is refused, and an ask pending across the replacement settles refused and posts nothing.
+- **Bounds:** the 33rd conn in one window; the 513th in a 17th, non-full window after 16 full ones; drop one and replace it; pending entries counted; no underflow. Main's 5th pending ask in one window, and the 65th in total arriving from a 17th window, are refused before any announcement. The global cases use a window under its own cap, so a per-window check cannot mask a global-cap mutant.
 - **Ownership:** A and B attach one terminal in both orders, a CLI run's terminal included: the last grant owns it, the earlier viewer cannot read, write or resize, and dropping the earlier conn leaves the new viewer working.
 - **Main's broker, Electron-free over MessageChannel fakes:**
   - the sender check runs before the payload is parsed;
@@ -179,6 +197,6 @@ OS-3h's latest-wins `serveControl` replaces the pty control channel; the service
   - the pty post or the renderer post throwing, and the control channel closing during the wait: every held end closed, counts reclaimed.
 - **The control messages:** `terminal.conn` and `terminal.conn.drop` sent through a renderer connection or a data port grant nothing; bad or extra keys, a bad epoch or `requestId` are refused with no conn in the answer.
 - **Reconciliation:** a `conn-closed` lost with a replaced control channel is recovered by `conns`; a restarted daemon retires every listed name.
-- **The attestation,** through the real entry with the four port parts and the routing installed: an `init` without `broker` is not served; a `broker` inside `config` is not honoured; a second `init` with a broker cannot upgrade an unserved first.
+- **The attestation,** through the real entry with the four port parts and the routing installed. First the positive case: a valid first `init` with a top-level `broker`, through the real parser, `onInit`, the entry and the composition, advertises `axis.terminals/1` and installs its handlers and policy rows. Dropping the field at the parser, at `onInit` or at the entry must fail it. Then, each on its own: an `init` without `broker` is not served; a `broker` inside `config` is not honoured; a second `init` with a broker cannot upgrade an unserved first.
 - **A data port is not a control port:** a `pty-data` channel cannot spawn, grant, drop or kill.
 - **Audit and the capability string:** the `terminal.attach` row through the host's merged allow-list carries no `conn`, with the emission and the allow-list rule each removed alone; no log line, audit row or error, after failures as well as successes, contains a minted conn.
