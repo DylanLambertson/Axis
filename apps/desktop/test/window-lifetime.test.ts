@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { APP_URL, WindowRegistry, type AppSender } from "@axis/desktop-main";
-import { trackWindowLifetime } from "../main/window-lifetime.js";
+import { liveInEpoch, trackWindowLifetime } from "../main/window-lifetime.js";
 
 function rig(gone: (id: number, epoch: number) => void = () => {}) {
   const registry = new WindowRegistry();
@@ -108,4 +108,23 @@ test("a throwing gone sender, or a mainFrame that throws, changes nothing", () =
   Object.defineProperty(r.contents, "mainFrame", { get: () => { throw new Error("destroyed"); } });
   r.fire("did-navigate");
   assert.equal(r.registry.documentOf(r.id), undefined);
+});
+
+// OS-3.2 review S2: trust.check's liveness is per lifetime. Mutants: L9 the epoch ignored; L10 a window with no committed document
+// live; L11 a window the broker does not know live.
+test("liveInEpoch: the identity's window, registered, with a document, in the signed epoch", () => {
+  const r = rig();
+  const known = (w: string): number | undefined => (w === `w${r.id}` ? r.id : undefined);
+  assert.equal(liveInEpoch(r.registry, known, `w${r.id}`, 1), false, "L10: no document yet");
+  r.fire("did-navigate");
+  assert.equal(liveInEpoch(r.registry, known, `w${r.id}`, 1), true);
+  assert.equal(liveInEpoch(r.registry, known, "w99", 1), false, "L11");
+  r.fire("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+  r.contents.mainFrame = { processId: 9, frameToken: "B" };
+  r.fire("did-navigate");
+  assert.equal(liveInEpoch(r.registry, known, `w${r.id}`, 1), false, "L9: the ended epoch is not live");
+  assert.equal(liveInEpoch(r.registry, known, `w${r.id}`, 2), true);
+  assert.equal(liveInEpoch(r.registry, known, `w${r.id}`, undefined), true, "no epoch: the window alone");
+  r.closeWindow();
+  assert.equal(liveInEpoch(r.registry, known, `w${r.id}`, 2), false);
 });

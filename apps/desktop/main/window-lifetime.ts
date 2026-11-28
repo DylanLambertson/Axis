@@ -8,10 +8,12 @@
 //   window's `closed` each END the epoch: the registry bumps it and forgets the document, and the daemon is sent `window.gone`
 //   with the epoch that ended. A same-document navigation ends nothing.
 // - `did-stop-loading` with no document recorded (a navigation that started and was then abandoned, so no new document
-//   committed): the main frame's document, which is then still the live one, is recorded for the new epoch. Its connections of the
-//   old epoch were already revoked by `window.gone`; it simply connects again.
+//   committed): the main frame's document, which is then still the live one, is recorded for the NEW epoch (the start already ended
+//   the old one). The daemon closed the old epoch's connections on that `window.gone` and refuses its identities at accept
+//   (daemon-host/src/window-epochs.ts), so the document simply connects again with the new epoch.
 // - `closed` ends the epoch, then removes the window from the registry (which runs every pruning listener).
 import { documentOf, type DocumentFrame, type WindowRegistry } from "@axis/desktop-main";
+import { windowIdOf } from "@axis/daemon-host/main";
 
 export interface LifetimeContents {
   on(event: string, listener: (...args: never[]) => void): unknown;
@@ -75,4 +77,15 @@ export function trackWindowLifetime(deps: WindowLifetimeDeps): void {
     end("closed");
     registry.close(id);
   });
+}
+
+/**
+ * `trust.check`'s main half (OS-3.2, review S2): the identity's window is a connected, registered app window with a committed
+ * document, in the very lifetime the identity was signed for. An ended epoch is never live. An identity with no epoch (the Code OSS
+ * shell's shape; the own shell's broker always signs one) is judged by the window alone. NOT an authorization.
+ */
+export function liveInEpoch(registry: WindowRegistry, codeWindowOf: (windowId: string) => number | undefined, windowId: string, windowEpoch: number | undefined): boolean {
+  const id = codeWindowOf(windowId);
+  if (id === undefined || windowIdOf(id) !== windowId || !registry.has(id) || registry.documentOf(id) === undefined) return false;
+  return windowEpoch === undefined || registry.epochOf(id) === windowEpoch;
 }

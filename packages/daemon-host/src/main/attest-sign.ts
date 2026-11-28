@@ -41,7 +41,7 @@ export interface MainPluginIdentity {
 }
 
 export interface MainAttestation {
-  readonly identity: Readonly<Record<string, string | boolean>>;
+  readonly identity: Readonly<Record<string, string | boolean | number>>;
   readonly issuedAt: number;
   readonly mac: string;
 }
@@ -67,8 +67,8 @@ export function base64url(bytes: Uint8Array): string {
 }
 
 /** The plain copy of the identity, with only the fields main may set and no `undefined` (it would not survive the wire). */
-function plainIdentity(identity: MainIdentity): Record<string, string | boolean> {
-  const out: Record<string, string | boolean> = {
+function plainIdentity(identity: MainIdentity): Record<string, string | boolean | number> {
+  const out: Record<string, string | boolean | number> = {
     connectionId: identity.connectionId,
     windowId: identity.windowId,
     actorId: identity.actorId,
@@ -78,12 +78,17 @@ function plainIdentity(identity: MainIdentity): Record<string, string | boolean>
   };
   if (identity.workspaceId !== undefined) out["workspaceId"] = identity.workspaceId;
   if (identity.clientKind === "plugin") out["hostWindowId"] = identity.hostWindowId;
-  for (const v of Object.values(out)) if (typeof v !== "string" && typeof v !== "boolean") throw new Error("unsignable identity");
+  // OS-3.2 (review S1): a desktop window's lifetime epoch is signed, so the daemon can bind and end connections by it.
+  if (identity.clientKind === "desktop" && identity.windowEpoch !== undefined) {
+    if (!Number.isSafeInteger(identity.windowEpoch) || identity.windowEpoch < 1) throw new Error("unsignable identity");
+    out["windowEpoch"] = identity.windowEpoch;
+  }
+  for (const [k, v] of Object.entries(out)) if (typeof v !== "string" && typeof v !== "boolean" && !(k === "windowEpoch" && typeof v === "number")) throw new Error("unsignable identity");
   return out;
 }
 
 /** `canonicalJson(["axis.attest/1", identity, issuedAt])` for a flat identity: keys sorted by UTF-16 code unit, no whitespace. */
-export function attestationText(identity: Readonly<Record<string, string | boolean>>, issuedAt: number): string {
+export function attestationText(identity: Readonly<Record<string, string | boolean | number>>, issuedAt: number): string {
   const body = Object.keys(identity)
     .sort()
     .map((k) => `${JSON.stringify(k)}:${JSON.stringify(identity[k])}`)

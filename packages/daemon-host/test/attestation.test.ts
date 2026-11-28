@@ -189,3 +189,20 @@ test("signing refuses an identity with undefined fields or a bad time", () => {
   const { workspaceId: _omit, ...without } = id;
   assert.doesNotThrow(() => signAttestation(key, without, 1));
 });
+
+// OS-3.2 review S1: main's signer (attest-sign.ts) carries the window's epoch, and the daemon's verifier hands it back. Mutants:
+// A1 the epoch dropped by the signer; A2 a bad epoch signed.
+test("S1: main signs the desktop window's epoch, and the daemon's verifier yields it", async () => {
+  const { signMainAttestation } = await import("../src/main/attest-sign.js");
+  const { createHmac } = await import("node:crypto");
+  const hmac = (k: Uint8Array, text: string): Uint8Array => new Uint8Array(createHmac("sha256", k).update(text, "utf8").digest());
+  const { clock, verifier } = setup();
+  const mainId = { connectionId: randomBytes(16).toString("base64url"), windowId: "w3", actorId: "local-user", actor: "user" as const, trusted: false, clientKind: "desktop" as const, windowEpoch: 7 };
+  const got = (await verifier.verify(signMainAttestation(hmac, key, mainId, clock.now()))) as (Identity & { windowEpoch?: number }) | undefined;
+  assert.ok(got, "verified");
+  assert.equal(got.windowEpoch, 7, "A1: the epoch reached the daemon");
+  const { windowEpoch: _e, ...noEpoch } = mainId;
+  const plain = (await verifier.verify(signMainAttestation(hmac, key, { ...noEpoch, connectionId: randomBytes(16).toString("base64url") }, clock.now()))) as (Identity & { windowEpoch?: number }) | undefined;
+  assert.equal(plain?.windowEpoch, undefined, "no epoch (the Code OSS shell) stays none");
+  for (const bad of [0, -1, 1.5, Number.NaN]) assert.throws(() => signMainAttestation(hmac, key, { ...mainId, windowEpoch: bad }, clock.now()), /unsignable/, `A2: ${bad}`);
+});

@@ -3,15 +3,19 @@
 //
 // Every handler runs the registry's sender check FIRST, before its payload is parsed: the app window, the exact app URL, the main
 // frame, not destroyed, and the window's CURRENT document (so a request from a document whose epoch ended, still in flight after a
-// reload began, is never attributed to the new epoch). A sender that fails gets NOTHING back. The answer goes to the sending frame
-// itself, never to whatever document the window holds by then.
+// reload began, is never attributed to the new epoch). A sender that fails gets NOTHING back.
+//
+// Every answer goes through `reply`, the ONLY way a handler answers (review S3): measured on Electron 45, a `WebFrameMain` follows
+// the FRAME, not the document, so after a commit the same object posts into the NEW document. `reply` therefore re-checks at post
+// time that the frame still holds the sending document and that it is still the window's current one; otherwise nothing is posted
+// (and a port it carried is closed). Mandatory before any asynchronous answer (3.2b, DC-3b).
 //
 // - `axis:connect`: then the nonce, then the broker (rate limit, identity with the window's epoch, the channel). The renderer end
 //   of the port goes back as `axis:connectResult { nonce, pty }`; `pty` is display only (no daemon code and no authority decision
 //   reads it). A refusal is `{ nonce, error }` with the broker's closed reason; a bad nonce gets nothing.
 // - `axis:projectAction` (until OS-3b) and `axis:terminalPort` (until DC-3b): `{ nonce, error: "not_available" }` for a good
 //   sender and a well-formed request; nothing for anything else.
-import { IPC_CHANNELS, IPC_REPLY_CHANNELS, parseConnect, parseProjectAction, parseTerminalPort, type WindowRegistry } from "@axis/desktop-main";
+import { IPC_CHANNELS, IPC_REPLY_CHANNELS, documentOf, parseConnect, parseProjectAction, parseTerminalPort, type WindowRegistry } from "@axis/desktop-main";
 import type { ConnectOutcome } from "@axis/daemon-host/main";
 import { senderOf, type SenderEvent } from "./hardening.js";
 
@@ -20,6 +24,16 @@ export type PtyStatus = "ok" | "handover_failed" | "unavailable";
 
 export interface ReplyFrame {
   postMessage(channel: string, message: unknown, transfer?: unknown[]): void;
+  readonly processId?: number;
+  readonly frameToken?: string;
+  readonly detached?: boolean;
+}
+
+/** The payload parsers (injectable for the sender-first tests; main passes none and gets preload-contract.ts's). */
+export interface RendererIpcParsers {
+  readonly connect: (payload: unknown) => string | undefined;
+  readonly projectAction: (payload: unknown) => { readonly nonce: string } | undefined;
+  readonly terminalPort: (payload: unknown) => { readonly nonce: string } | undefined;
 }
 
 export type RendererIpcEvent = SenderEvent & { readonly senderFrame: (NonNullable<SenderEvent["senderFrame"]> & ReplyFrame) | null | undefined };
@@ -32,6 +46,7 @@ export interface RendererIpcDeps<P, E extends RendererIpcEvent> {
   readonly broker: { connectApp(appWindowId: number, windowEpoch: number, nonce: unknown): ConnectOutcome<P>; windowClosed(appWindowId: number): void };
   readonly closePort: (port: P) => void;
   readonly ptyStatus: () => PtyStatus;
+  readonly parsers?: RendererIpcParsers;
   readonly onEvent?: (event: RendererIpcEventName, channel: string, reason?: string) => void;
 }
 
@@ -46,8 +61,15 @@ export function registerRendererIpc<P, E extends RendererIpcEvent>(deps: Rendere
       // an observer changes nothing
     }
   };
-  /** The sender check, first. The window id and the frame to answer, or undefined (and nothing is sent). */
-  const admit = (event: E, channel: string): { readonly id: number; readonly frame: ReplyFrame } | undefined => {
+  const parse: RendererIpcParsers = deps.parsers ?? { connect: parseConnect, projectAction: parseProjectAction, terminalPort: parseTerminalPort };
+  interface Admitted {
+    readonly id: number;
+    readonly frame: ReplyFrame;
+    /** The sending document, as the sender check matched it. */
+    readonly document: string;
+  }
+  /** The sender check, first. The window id, the frame and its document, or undefined (and nothing is sent). */
+  const admit = (event: E, channel: string): Admitted | undefined => {
     let id: number | string;
     try {
       id = deps.registry.checkAppSender(senderOf(event));
@@ -55,16 +77,22 @@ export function registerRendererIpc<P, E extends RendererIpcEvent>(deps: Rendere
       id = "bad_frame";
     }
     const frame = event.senderFrame;
-    if (typeof id !== "number" || frame === null || frame === undefined) {
+    const document = deps.registry.documentOf(typeof id === "number" ? id : -1);
+    if (typeof id !== "number" || frame === null || frame === undefined || document === undefined) {
       emit("dropped", channel, typeof id === "string" ? id : "no_frame");
       return undefined;
     }
-    return { id, frame };
+    return { id, frame, document };
   };
-  const send = (frame: ReplyFrame, channel: string, message: unknown, transfer?: unknown[]): boolean => {
+  /** The ONLY way to answer: posts only while the frame still holds the sending document and it is still the window's current one. */
+  const reply = (to: Admitted, channel: string, message: unknown, transfer?: unknown[]): boolean => {
     try {
-      if (transfer === undefined) frame.postMessage(channel, message);
-      else frame.postMessage(channel, message, transfer);
+      if (documentOf(to.frame as never) !== to.document || deps.registry.documentOf(to.id) !== to.document) {
+        emit("dropped", channel, "document_changed");
+        return false;
+      }
+      if (transfer === undefined) to.frame.postMessage(channel, message);
+      else to.frame.postMessage(channel, message, transfer);
       return true;
     } catch {
       return false;
@@ -76,7 +104,7 @@ export function registerRendererIpc<P, E extends RendererIpcEvent>(deps: Rendere
   deps.ipcMain.on(IPC_CHANNELS.connect, (event, ...args) => {
     const admitted = admit(event, IPC_CHANNELS.connect);
     if (admitted === undefined) return;
-    const nonce = parseConnect(args[0]);
+    const nonce = parse.connect(args[0]);
     const epoch = deps.registry.epochOf(admitted.id);
     if (nonce === undefined || args.length !== 1 || epoch === undefined) return emit("dropped", IPC_CHANNELS.connect, "bad_payload");
     const out = deps.broker.connectApp(admitted.id, epoch, nonce);
@@ -87,7 +115,7 @@ export function registerRendererIpc<P, E extends RendererIpcEvent>(deps: Rendere
       } catch {
         pty = "unavailable";
       }
-      if (!send(admitted.frame, IPC_REPLY_CHANNELS.connect, { nonce, pty }, [out.port])) {
+      if (!reply(admitted, IPC_REPLY_CHANNELS.connect, { nonce, pty }, [out.port])) {
         try {
           deps.closePort(out.port);
         } catch {
@@ -98,18 +126,18 @@ export function registerRendererIpc<P, E extends RendererIpcEvent>(deps: Rendere
       return emit("connected", IPC_CHANNELS.connect);
     }
     emit("refused", IPC_CHANNELS.connect, out.reason);
-    if (!SILENT.has(out.reason)) send(admitted.frame, IPC_REPLY_CHANNELS.connect, { nonce, error: out.reason });
+    if (!SILENT.has(out.reason)) reply(admitted, IPC_REPLY_CHANNELS.connect, { nonce, error: out.reason });
   });
 
-  const notAvailable = (channel: string, reply: string, parse: (payload: unknown) => { readonly nonce: string } | undefined) =>
+  const notAvailable = (channel: string, replyChannel: string, parsePayload: (payload: unknown) => { readonly nonce: string } | undefined) =>
     deps.ipcMain.on(channel, (event, ...args) => {
       const admitted = admit(event, channel);
       if (admitted === undefined) return;
-      const request = args.length === 1 ? parse(args[0]) : undefined;
+      const request = args.length === 1 ? parsePayload(args[0]) : undefined;
       if (request === undefined) return emit("dropped", channel, "bad_payload");
       emit("not_available", channel);
-      send(admitted.frame, reply, { nonce: request.nonce, error: "not_available" });
+      reply(admitted, replyChannel, { nonce: request.nonce, error: "not_available" });
     });
-  notAvailable(IPC_CHANNELS.projectAction, IPC_REPLY_CHANNELS.projectAction, parseProjectAction);
-  notAvailable(IPC_CHANNELS.terminalPort, IPC_REPLY_CHANNELS.terminalPort, parseTerminalPort);
+  notAvailable(IPC_CHANNELS.projectAction, IPC_REPLY_CHANNELS.projectAction, (p) => parse.projectAction(p));
+  notAvailable(IPC_CHANNELS.terminalPort, IPC_REPLY_CHANNELS.terminalPort, (p) => parse.terminalPort(p));
 }

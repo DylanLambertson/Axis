@@ -139,21 +139,22 @@ Built test-first on `feat/os-3-2-connect`. If it grows large it is reviewed in t
 - The registry records, for each app window, the identity of its CURRENT main-frame document: the frame's process id and frame token, taken at `did-navigate` of the main frame. Measured on Electron 45: each reload gives the main frame a new token in the same process, and `did-navigate` fires before the new document's first IPC message arrives.
 - A request whose `senderFrame` is not that document's frame is refused as `stale_document` before parsing. Its window's epoch is not read for it.
 - So a connect from an old document that is still in flight after a reload began can never be attributed to the new epoch. The connect smoke test proves it on Electron: the old document asks to connect from its `pagehide`, and main drops that request as `stale_document`.
-- A navigation that starts and is then abandoned commits no new document. At `did-stop-loading`, a window with no document records its main frame's document again: that document is still the live one. Its connections from the ended epoch were already revoked by `window.gone`, so it simply connects again.
+- A navigation that starts and is then abandoned commits no new document. Its start already ended the epoch (`window.gone`), so the daemon has closed that epoch's connections (below). At `did-stop-loading`, a window with no document records its main frame's document again for the NEW epoch: that document is still the live one, and it simply connects again with the new epoch. The connect smoke test proves it on Electron: the kept old-epoch port is closed and answers nothing, and the same document is served again.
 
 **Epochs**, as agreed with DC-3b:
 - Each window has an epoch, a safe integer from 1. `registry.epochOf(windowId)` reads it, and is undefined for an unknown or gone window.
 - On `destroyed`, `render-process-gone`, or a main-frame `did-start-navigation` that is not same-document (reloads included), main ends the epoch: it bumps it, forgets the current document, and sends the daemon `window.gone { windowId, epoch }` with the epoch that just ENDED. A same-document navigation keeps the document, which then fails the exact-URL check anyway.
-- The connect identity main signs (`MainWindowIdentity`) carries the current epoch. The daemon binds what it hands out to `{ windowId, epoch }` and refuses an epoch at or below the last `window.gone` it saw for that window.
-- `window.gone` and the identity schema gain the field strictly: the old shapes are refused.
+- The connect identity main signs (`MainWindowIdentity`) carries the current epoch as `windowEpoch`, inside the MAC (review S1: the signer copies it; a sign-then-verify test proves it reaches the daemon).
+- The host enforces it (`daemon-host/src/window-epochs.ts`, review S2). On `window.gone { windowId, epoch }` it records the window's ended high-water mark, then closes every live session of that window whose identity's epoch is at or below it (`Daemon.closeSessions`: in-flight calls are aborted, challenges withdrawn). At accept it refuses any identity signed with an epoch at or below the mark (`hello-rejected`). The marks are bounded (4096 windows, the oldest dropped first; main never reuses a window id).
+- `window.gone` requires its epoch: the old shape is refused. The identity's `windowEpoch` is OPTIONAL: the Code OSS shell signs none, and an identity without one is never matched by the epoch checks (that shell keeps its own handling). The own shell's broker always signs one.
 
 **The connect.**
 - `ConnectBroker` is adapted, not pasted: a `connectApp(windowId, nonce)` path skips the Code OSS sender check and workbench URLs (the registry did that), and keeps the nonce check, the per-window rate limit, the window bound and the identity minting.
 - `windowTrusted` goes: the identity carries `trusted: false`, as OS-3b decides.
 - One `MessageChannelMain` per connect. The daemon end goes in the signed `connect`; the renderer end goes to that sender only, as `axis:connectResult { nonce, pty }` with the port.
 - A refusal answers `{ nonce, error }` with a closed reason, except `bad_nonce` and `destroyed`, which get nothing. A supervisor that stopped for good maps to `stopped_lock_held` and the like, and `stopped_pty_unavailable` is new: the pty process failed for good, so the daemon was not started.
-- The answer goes to the sending frame (`senderFrame.postMessage`), never to whatever document the window holds by then. A reply that cannot be posted closes the renderer end.
-- `pty` is `"ok"`, `"handover_failed"` or `"unavailable"`: **informational, display only.** No daemon code and no authority decision reads it.
+- Every answer goes through one helper, the only way a handler answers (review S3). Measured on Electron 45, a `WebFrameMain` follows the FRAME, not the document: after a commit the same object posts into the new document. So at post time the helper re-checks that the frame still holds the sending document and that it is still the window's current one; otherwise nothing is posted. A reply that is not posted closes the renderer end, and that close reaches the daemon end. This is mandatory for any asynchronous answer (3.2b, DC-3b).
+- `pty` is `"ok"`, `"handover_failed"` or `"unavailable"` (a pty process that failed, or that main stopped): **informational, display only.** No daemon code and no authority decision reads it.
 
 **Per-window pruning on `closed`:** the registry entry and its document, the epoch, the rate bucket, the openExternal opener's slot, and the native queue's waiting dialog (aborted).
 
@@ -164,7 +165,7 @@ Built test-first on `feat/os-3-2-connect`. If it grows large it is reviewed in t
 - One dialog per window; it is modal on that window, a sheet on macOS.
 - The orphaned openExternal confirmation is aborted the same way on close.
 
-**`trust.check` is "the window is live"** (condition 3): true only for a registered, live app window. **It is not an authorization.** The daemon's own gate still requires T1, the repository and worktree binding, and T4. The window the daemon trusts is the one in the identity main signs, never a value a renderer sends.
+**`trust.check` is "the window is live in the asking identity's lifetime"** (condition 3): the daemon's gate sends the attested identity's `windowEpoch` with the question, and main answers true only for a connected, registered app window with a committed document whose CURRENT epoch is that one. An ended epoch is never live (review S2). **It is not an authorization.** The daemon's own gate still requires T1, the repository and worktree binding, and T4. The window the daemon asks about is the one in the identity main signed, never a value a renderer sends.
 
 **Closed refusals until their tickets:**
 - `axis:terminalPort` answers `{ nonce, error: "not_available" }` until DC-3b;
@@ -181,14 +182,15 @@ Both run the sender check first: a bad sender gets nothing, and a good sender ge
   - the refusals' exact shape;
   - `connectApp`'s nonce, rate limit and identity, the epoch included;
   - the epoch bump on each of the three events, and none on a same-document navigation;
-  - the stale-document refusal with fake frames that differ in routing id, dispatched after the navigation started;
+  - the stale-document refusal with fake frames that differ in frame token, dispatched after the navigation started;
   - the pruning, each item;
   - the dialog options exactly (Cancel the default and the cancel answer, the button order, no link);
   - a hostile summary (bidirectional, control, over-long) re-sanitised;
   - the abort on expiry and on close, and never a window destroy;
   - `trust.check` true only for a live window;
   - the `pty` field.
-- Schema tests: `window.gone` with its epoch and the identity's epoch, both strict, and the daemon's verifier.
+- Schema tests: `window.gone` with its required epoch, the identity's optional epoch (strict values), and a sign-then-verify test through main's real signer and the daemon's verifier.
+- The host's epoch enforcement on the real composed host: after `window.gone` the ended epoch's connection is closed, a connect signed with it is refused, the next epoch is served, and another window and an epoch-less identity are untouched.
 - Real Electron (smoke style, no window manager on CI):
   - a real renderer connects and speaks over its port;
   - after a reload the old document's connect is refused and the new one is served;
@@ -198,8 +200,6 @@ Both run the sender check first: a bad sender gets nothing, and a good sender ge
 - **The tier-4 end-to-end:** before launch, a seeding tool under `testing/` runs daemon-host's own composition offline to register and trust a fixture repository in a fresh data directory. It uses a throwaway key, never a real attestation key, and is never imported by main. The bundle test proves no `testing/` path reaches `main.cjs`. Then a real renderer starts a tier-4 operation that reaches `native.confirm`, so a false trust answer cannot make it pass.
 - **Mutants** for every handler order, epoch step, pruning item and dialog option, run by the CI mutation job.
 - macOS and Windows dialog behaviour (the sheet, focus return) stays unverified until OS-21's jobs.
-
-**Slice 3.2 and OS-3p must also prove**, from the OS-3h review: a real shell survives a confirmed hand-over and ends on a replacement; a SIGKILL teardown ends the shell's process group; a hand-over retry during a live terminal behaves as §3a says; and the hand-over state, the `handover_failed` and `pty_unavailable` end states included, is shown to the renderer.
 
 **Slice 3.2 and OS-3p must also prove**, from the OS-3h review: a real shell survives a confirmed hand-over and ends on a replacement; a SIGKILL teardown ends the shell's process group; a hand-over retry during a live terminal behaves as §3a says; and the hand-over state, the `handover_failed` and `pty_unavailable` end states included, is shown to the renderer.
 

@@ -5,12 +5,13 @@ import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, nativeTheme, p
 import { createHmac, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { ConnectBroker, axisDataRoots, createWindowGoneSender, windowIdOf } from "@axis/daemon-host/main";
+import { ConnectBroker, axisDataRoots, createWindowGoneSender } from "@axis/daemon-host/main";
 import { APP_PARTITION, APP_URL, WindowRegistry, type DesktopPlatform } from "@axis/desktop-main";
 import { createMainExternalOpener, hardenAppSession, installAppHardening, openAppWindow, prepareBeforeReady, registerOpenExternal, type AppSessionLike, type HardeningEvent } from "./hardening.js";
 import { mainWindowOptions } from "./window.js";
 import { SEAM_SHUTDOWN_BOUND_MS, startMainSeam, type MainSeam, type SeamWindows } from "./seam.js";
 import { registerRendererIpc } from "./renderer-ipc.js";
+import { liveInEpoch } from "./window-lifetime.js";
 import { claimSingleInstance } from "./instance.js";
 import { safeStorageCipher } from "./safe-storage.js";
 import { PAGE_PROBE, smokeLine, smokeReport } from "./smoke.js";
@@ -120,10 +121,7 @@ async function ready(): Promise<void> {
   let broker: ConnectBroker<MessagePortMain> | undefined;
   startSeam(dir, {
     codeWindowOf: (w) => broker?.codeWindowOf(w),
-    live: (w) => {
-      const id = broker?.codeWindowOf(w);
-      return id !== undefined && windowIdOf(id) === w && registry.has(id) && registry.documentOf(id) !== undefined;
-    },
+    live: (w, epoch) => liveInEpoch(registry, (x) => broker?.codeWindowOf(x), w, epoch),
   });
   // A packaged build starts no daemon (until the packaging ADR): every connect is answered not_ready.
   const supervisor = seam?.supervisor ?? { connect: () => false };

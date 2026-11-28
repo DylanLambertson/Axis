@@ -449,6 +449,7 @@ test("OS-3.2: a daemon that failed for good stops the pty process; a pty_require
   of(r, "axis-daemon").at(-1)!.child.emit("exit", 75);
   await until(() => r.lines.includes("axis daemon: failed reason=lock_held"), "lock_held");
   await until(() => r.log.some((l) => l === "kill axis-pty" || l === "post axis-pty shutdown" || l.startsWith("killPid")), `S24: ${JSON.stringify(r.log)}`);
+  await until(() => r.seam!.ptyStatus() === "unavailable", "review M2: a pty process main stopped is shown unavailable");
   await r.seam!.shutdown();
   const k = rig(t);
   await until(() => k.forks.length === 2, "both forked");

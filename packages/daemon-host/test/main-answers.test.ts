@@ -397,3 +397,14 @@ test("trust.check (own shell): true only when the identity's window is connected
     assert.equal(odd.replies[0]!["trusted"], false, `T4: ${JSON.stringify(answer)} is not true`);
   }
 });
+
+// OS-3.2 review S2: the trust check's window epoch reaches main's liveness source. Mutant T5: the epoch dropped.
+test("trust.check (own shell): the asking identity's window epoch is passed to the liveness source", () => {
+  const asked: Array<[string, number | undefined]> = [];
+  const r = rig(new Store({ kind: "absent" }), { trust: { windowLive: (w, e) => (asked.push([w, e]), e === 3) } });
+  r.ask({ ...check(), windowEpoch: 3 } as OutboundMessage);
+  r.ask({ ...check({ requestId: "t2" }), windowEpoch: 2 } as OutboundMessage);
+  r.ask(check({ requestId: "t3" }));
+  assert.deepEqual(asked, [["w1", 3], ["w1", 2], ["w1", undefined]], "T5");
+  assert.deepEqual(r.replies.map((x) => x["trusted"]), [true, false, false]);
+});

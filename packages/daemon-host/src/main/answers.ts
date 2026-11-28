@@ -25,7 +25,7 @@ export type TrustSource =
        * live app window". It is NOT an authorization: the host ANDs it with its own record (T1, the binding, T4), and the window it
        * asks about is the one in the identity main signed, never a value a renderer sent.
        */
-      windowLive(windowId: string): boolean;
+      windowLive(windowId: string, windowEpoch: number | undefined): boolean;
     };
 
 export interface SettingsSource {
@@ -166,11 +166,11 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
   // ---- trust and settings --------------------------------------------------------------------------------------
   // The Workspace Trust half of T3 (project-registration-and-trust.md §5.4) for the project path the host sends from its journal;
   // the host ANDs it with its own main-confirmed record, so the renderer-writable model alone never grants.
-  const trusted = (windowId: string, path: string): boolean => {
+  const trusted = (windowId: string, path: string, windowEpoch: number | undefined): boolean => {
     try {
       if (options.windows.codeWindowOf(windowId) === undefined) return false;
       const source = options.trust;
-      if ("windowLive" in source) return source.windowLive(windowId) === true;
+      if ("windowLive" in source) return source.windowLive(windowId, windowEpoch) === true;
       return isPathTrusted(path, trustedFolders(source.trustModel(), options.platform), options.platform);
     } catch {
       return false;
@@ -217,7 +217,7 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
             native.push({ challengeId: message.challengeId, proof: message.proof, windowId: message.windowId, summary: message.summary }, send);
             return;
           case "trust.check": {
-            const ok = trusted(message.windowId, message.projectPath);
+            const ok = trusted(message.windowId, message.projectPath, message.windowEpoch);
             if (!ok) emit({ event: "trust_refused" });
             send({ type: "trust.result", requestId: message.requestId, trusted: ok });
             return;

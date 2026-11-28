@@ -190,3 +190,59 @@ test("a closed window's broker state is pruned", () => {
   r.registry.close(r.id);
   assert.deepEqual(r.pruned, [r.id], "I9");
 });
+
+// Review S3: a WebFrameMain follows the frame, not the document. Mutants: I10 the reply posted without re-checking the frame's
+// document at post time; I11 posted although the window's current document changed; I12 the port left open when not posted.
+test("S3: no answer reaches a document other than the sender's; the port is closed instead", () => {
+  const f = frame();
+  const r = rig(() => {
+    f.frameToken = "doc2"; // the frame committed a new document while the request was handled
+    return { ok: true, port: "renderer-end", windowId: "w1" };
+  });
+  r.send(IPC_CHANNELS.connect, f, "n1");
+  assert.deepEqual(f.posted, [], "I10");
+  assert.deepEqual(r.closedPorts, ["renderer-end"], "I12");
+  let r2: ReturnType<typeof rig> | undefined;
+  const g = frame();
+  r2 = rig(() => {
+    r2!.registry.endEpoch(r2!.id); // the window's epoch ended while the request was handled
+    return { ok: true, port: "renderer-end", windowId: "w1" };
+  });
+  r2.send(IPC_CHANNELS.connect, g, "n1");
+  assert.deepEqual(g.posted, [], "I11");
+  assert.deepEqual(r2.closedPorts, ["renderer-end"]);
+});
+
+// Review M1: R1, the parser itself is never called for a bad sender (connect's parser reads only typeof, which a Proxy cannot see).
+test("R1: no parser runs for a bad sender, on any channel", () => {
+  for (const channel of [IPC_CHANNELS.connect, IPC_CHANNELS.projectAction, IPC_CHANNELS.terminalPort]) {
+    for (const [name, f, wc, destroyed] of BAD_SENDERS()) {
+      const called: string[] = [];
+      const registry = new WindowRegistry();
+      registry.setDocument(registry.add(7)!.id, "4:doc1");
+      const handlers = new Map<string, (event: unknown, ...args: unknown[]) => void>();
+      registerRendererIpc<string, never>({
+        ipcMain: { on: (c, h) => void handlers.set(c, h as never) },
+        registry,
+        broker: { connectApp: () => ({ ok: false, reason: "not_ready" }), windowClosed: () => {} },
+        closePort: () => {},
+        ptyStatus: () => "ok",
+        parsers: { connect: () => (called.push("connect"), "n1"), projectAction: () => (called.push("projectAction"), { nonce: "n1" }), terminalPort: () => (called.push("terminalPort"), { nonce: "n1" }) },
+      });
+      handlers.get(channel)!({ sender: { id: wc ?? 7, isDestroyed: () => destroyed === true }, senderFrame: f }, "n1");
+      assert.deepEqual(called, [], `R1: ${channel} ${name}`);
+    }
+  }
+});
+
+// Review M1: R11, the epoch and the window are the SENDER's, with two windows whose epochs differ.
+test("R11: each window's connect carries its own id and epoch", () => {
+  const r = rig();
+  const second = r.registry.add(8)!;
+  r.registry.endEpoch(second.id);
+  r.registry.endEpoch(second.id);
+  r.registry.setDocument(second.id, "5:doc9");
+  r.handlers.get(IPC_CHANNELS.connect)!({ sender: { id: 8, isDestroyed: () => false }, senderFrame: frame({ processId: 5, frameToken: "doc9" }) }, "n2");
+  r.send(IPC_CHANNELS.connect, frame(), "n1");
+  assert.deepEqual(r.calls.map((c) => [c.id, c.epoch]), [[second.id, 3], [r.id, 1]], "R11");
+});

@@ -96,8 +96,11 @@ export interface SeamDeps<P> {
 
 export interface SeamWindows {
   codeWindowOf(windowId: string): number | undefined;
-  /** The identity's window is a registered, live app window. NOT an authorization: the daemon's own gate still decides. */
-  live(windowId: string): boolean;
+  /**
+   * The identity's window is a registered, live app window, in the lifetime `windowEpoch` the identity was signed for (when it
+   * carries one). NOT an authorization: the daemon's own gate still decides.
+   */
+  live(windowId: string, windowEpoch: number | undefined): boolean;
 }
 
 /** The daemon failures after which main stops its pty process, which then serves nobody (a `pty_required` stop is recoverable). */
@@ -270,7 +273,7 @@ export function startMainSeam<P>(deps: SeamDeps<P>): MainSeam | undefined {
     windows: { codeWindowOf: (w) => deps.windows?.codeWindowOf(w) },
     // No Workspace Trust in the own shell: main's half of T3 is "the identity's window is live" (OS-3.2); the daemon's own record
     // (T1, the binding, T4) still decides.
-    trust: deps.windows === undefined ? { trustModel: () => undefined } : { windowLive: (w) => deps.windows?.live(w) === true },
+    trust: deps.windows === undefined ? { trustModel: () => undefined } : { windowLive: (w, epoch) => deps.windows?.live(w, epoch) === true },
     // No settings store yet (OS-4): every setting is unset, so main answers `settings.result` with `null` and the daemon applies its own
     // defaults (`axis.git.runHooks` off; no `axis.cliAgents` entry, so a CLI run is refused).
     settings: { inspect: () => ({}) },
@@ -348,7 +351,11 @@ export function startMainSeam<P>(deps: SeamDeps<P>): MainSeam | undefined {
   return {
     supervisor,
     answers,
-    ptyStatus: () => (pty.state() === "failed" ? "unavailable" : ptyHeld ? "handover_failed" : "ok"),
+    // A pty process main stopped (after a final daemon failure) or that failed for good is "unavailable" (review M2).
+    ptyStatus: () => {
+      const state = pty.state();
+      return state === "failed" || state === "stopping" || state === "stopped" ? "unavailable" : ptyHeld ? "handover_failed" : "ok";
+    },
     started,
     shutdown: () => {
       stopping ??= started

@@ -202,6 +202,8 @@ const trustCheckSchema = z.strictObject({
   workspaceId: scopeIdSchema.optional(),
   projectId: scopeIdSchema,
   projectPath: absolutePathSchema,
+  /** OS-3.2: the asking desktop identity's window epoch (absent for the Code OSS shell and plugin views). */
+  windowEpoch: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
 });
 
 const settingsGetSchema = z.strictObject({

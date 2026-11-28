@@ -280,6 +280,28 @@ export class Daemon {
     })();
   }
 
+  /**
+   * Close every live session whose attested identity matches (OS-3.2: the connections of a window lifetime that ended). Each
+   * close aborts that session's in-flight requests and withdraws its challenges, as a peer close does. Returns how many closed.
+   * A predicate that throws closes nothing for that session.
+   */
+  closeSessions(match: (identity: Identity) => boolean): number {
+    let n = 0;
+    for (const s of [...this.#sessions.values()]) {
+      let hit = false;
+      try {
+        hit = match(s.identity) === true;
+      } catch {
+        hit = false;
+      }
+      if (hit) {
+        s.close();
+        n++;
+      }
+    }
+    return n;
+  }
+
   #hook(which: keyof SessionLifecycle, identity: Identity): void {
     const lifecycle = this.#opts.lifecycle;
     if (lifecycle === undefined) return;

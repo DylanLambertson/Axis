@@ -6,6 +6,8 @@
 // - after a reload, the OLD document's connect (sent from its pagehide, so it reaches main after the reload began) is dropped as a
 //   stale document and never reaches the broker, and the new document is served;
 // - the terminal port and the project actions answer not_available;
+// - a navigation that starts and is abandoned before it commits ends the epoch: the daemon closes that epoch's connection (it
+//   answers nothing more), and the same live document connects again in the new epoch (review S2);
 // - a crashed renderer ends its epoch and main posts window.gone (with the ended epoch), and the reloaded document connects again.
 // Needs the Electron runtime and a display (CI: xvfb-run); not part of `npm test`.
 import { test } from "node:test";
@@ -53,7 +55,11 @@ test("a real renderer connects and speaks over its port; an old document is drop
     const r = JSON.parse(line.slice(MARKER.length));
     const log = `\n${JSON.stringify(r, null, 1)}`;
     assert.equal(r.daemonReady, true, `the daemon ran${log}`);
-    for (const k of ["first", "afterReload", "afterCrash"]) {
+    // Review S2: an abandoned navigation (started, stopped before commit): the old epoch's daemon connection is really closed.
+    assert.deepEqual(r.keptBefore, { kept: true, answered: true, closed: false }, `the kept port served before${log}`);
+    assert.equal(r.keptAfter.answered, false, `the ended epoch's connection answers nothing${log}`);
+    assert.equal(r.keptAfter.closed, true, `the daemon closed it${log}`);
+    for (const k of ["kept", "reRecorded", "first", "afterReload", "afterCrash"]) {
       assert.equal(r[k].reply, "welcome", `${k}: the daemon answered the hello over the brokered port${log}`);
       assert.equal(r[k].protocolVersion, 1, k);
       assert.equal(r[k].pty, "ok", `${k}: the pty status, display only`);
@@ -61,10 +67,10 @@ test("a real renderer connects and speaks over its port; an old document is drop
     assert.deepEqual(r.closedChannels, { terminalPort: "not_available", projectAction: "not_available" });
     const events = r.events;
     const connects = events.filter((e) => e.kind === "ipc" && e.channel === "axis:connect");
-    assert.deepEqual(connects.map((e) => e.event), ["connected", "dropped", "connected", "connected"], `one drop, between the first and second connect${log}`);
-    assert.equal(connects[1].reason, "stale_document", `the old document's connect, after the reload began${log}`);
+    assert.deepEqual(connects.map((e) => e.event), ["connected", "connected", "connected", "dropped", "connected", "connected"], `one drop, between the first and second connect${log}`);
+    assert.equal(connects[3].reason, "stale_document", `the old document's connect, after the reload began${log}`);
     const gone = events.filter((e) => e.kind === "window_gone" && e.posted === true).map((e) => e.epoch);
-    assert.ok(gone.length >= 3, `window.gone posted for the reload, the crash and the reload after it${log}`);
+    assert.ok(gone.length >= 4, `window.gone posted for the abandoned navigation, the reload, the crash and the reload after it${log}`);
     for (let i = 1; i < gone.length; i++) assert.ok(gone[i] > gone[i - 1], "each window.gone carries a later ended epoch");
     assert.equal(code, 0, `main quit cleanly${log}\n${err}`);
   } finally {

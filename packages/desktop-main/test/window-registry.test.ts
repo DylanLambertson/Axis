@@ -8,7 +8,7 @@
 //   R14 an ended epoch not returned, or epochs shared between windows; R15 a document set for an unknown window.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { APP_URL, WindowRegistry, type AppSender } from "../src/index.js";
+import { APP_URL, WindowRegistry, documentOf, type AppSender } from "../src/index.js";
 
 const DOC = "4:token-1";
 const ok = (webContentsId: number, over: Partial<AppSender> = {}): AppSender => ({ webContentsId, frameUrl: APP_URL, isMainFrame: true, destroyed: false, document: DOC, ...over });
@@ -93,4 +93,11 @@ test("OS-3.2: the sender must come from the window's current document, and every
   assert.equal(r.epochOf(99), undefined, "R15");
   r.close(w.id);
   assert.equal(r.epochOf(w.id), undefined, "gone with the window");
+});
+
+// Review M1: R3 at the registry's level, a detached frame (a document being replaced) is no document.
+test("documentOf: a detached, missing or malformed frame is no document", () => {
+  assert.equal(documentOf({ processId: 4, frameToken: "T" }), "4:T");
+  assert.equal(documentOf({ processId: 4, frameToken: "T", detached: true }), undefined, "R3");
+  for (const f of [null, undefined, { processId: 4, frameToken: "" }, { processId: 1.5, frameToken: "T" }, { processId: 4, frameToken: 7 as never }]) assert.equal(documentOf(f), undefined, JSON.stringify(f));
 });

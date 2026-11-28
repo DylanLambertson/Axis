@@ -9,7 +9,7 @@
 export const CONNECT_MARKER = "AXIS_DESKTOP_CONNECT";
 
 /** Evaluated in the page's main world: one connect and the protocol's hello over the port it brings. */
-export const pageConnect = (nonce: string): string => `new Promise((res) => {
+export const pageConnect = (nonce: string, keep = false): string => `new Promise((res) => {
   const n = ${JSON.stringify(nonce)};
   const t = setTimeout(() => res({ timeout: true }), 15000);
   addEventListener("message", (e) => {
@@ -21,7 +21,8 @@ export const pageConnect = (nonce: string): string => `new Promise((res) => {
       clearTimeout(t);
       const v = typeof m.data === "string" ? JSON.parse(m.data) : m.data;
       res({ reply: v && v.type, protocolVersion: v && v.protocolVersion, contracts: v && v.contracts, pty: d.data.pty });
-      port.close();
+      if (${keep}) { window.__axisKept = port; port.onmessage = (k) => { window.__axisKeptReplies = (window.__axisKeptReplies || 0) + 1; }; port.addEventListener("close", () => (window.__axisKeptClosed = true)); }
+      else port.close();
     };
     port.start();
     port.postMessage({ type: "hello", protocolVersions: [1], contracts: [{ id: "axis.projects", versions: [1] }] });
@@ -44,6 +45,15 @@ export const PAGE_CLOSED_CHANNELS = `new Promise((res) => {
   window.axis.projectAction("p1", "add");
 })`;
 
+/** Evaluated in the page: a request on the kept port, then whether it was answered (or the port closed) within 2 s. */
+export const PAGE_KEPT_PORT = `new Promise((res) => {
+  const p = window.__axisKept;
+  if (!p) { res({ kept: false }); return; }
+  const before = window.__axisKeptReplies || 0;
+  try { p.postMessage({ v: 1, id: "probe-1", contract: "axis.projects", contractVersion: 1, method: "list", payload: {} }); } catch {}
+  setTimeout(() => res({ kept: true, answered: (window.__axisKeptReplies || 0) > before, closed: window.__axisKeptClosed === true }), 2000);
+})`;
+
 /** Evaluated in the page: the document asks to connect again as it is unloaded (its request reaches main after the reload began). */
 export const PAGE_STALE_ON_PAGEHIDE = `addEventListener("pagehide", () => window.axis.connect("stale-1")); true`;
 
@@ -51,7 +61,8 @@ export interface ConnectProbeContents {
   executeJavaScript(code: string, userGesture?: boolean): Promise<unknown>;
   reload(): void;
   forcefullyCrashRenderer(): void;
-  once(event: "did-finish-load", listener: () => void): unknown;
+  stop(): void;
+  once(event: "did-finish-load" | "did-stop-loading" | "did-start-navigation", listener: () => void): unknown;
 }
 
 export interface ConnectProbeDeps {
@@ -73,6 +84,18 @@ export async function runConnectProbe(deps: ConnectProbeDeps): Promise<Record<st
   };
   const loaded = (): Promise<void> => new Promise<void>((resolve) => void contents.once("did-finish-load", () => resolve()));
   r.daemonReady = await until(deps.daemonReady, 60_000);
+  // Review S2: a navigation that starts and is abandoned before it commits. The live document keeps its page, its old-epoch
+  // connection must be closed by the daemon (window.gone), and it connects again in the new epoch.
+  r.kept = await contents.executeJavaScript(pageConnect("kept", true));
+  r.keptBefore = await contents.executeJavaScript(PAGE_KEPT_PORT);
+  const stopped = new Promise<void>((resolve) => void contents.once("did-stop-loading", () => resolve()));
+  // Stopped one turn later: stopping inside the did-start-navigation callback itself crashes Electron 45 (measured).
+  contents.once("did-start-navigation", () => void setTimeout(() => contents.stop(), 0));
+  contents.reload();
+  await stopped;
+  await wait(300);
+  r.keptAfter = await contents.executeJavaScript(PAGE_KEPT_PORT);
+  r.reRecorded = await contents.executeJavaScript(pageConnect("rerecorded"));
   r.first = await contents.executeJavaScript(pageConnect("first"));
   await contents.executeJavaScript(PAGE_STALE_ON_PAGEHIDE);
   const reloaded = loaded();
