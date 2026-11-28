@@ -62,13 +62,13 @@ test("a desktop session starts its window's lifetime, its close ends it, and mai
     await until(() => l.current("w5") !== undefined, "the accepted session");
     const epoch = l.current("w5") as string;
     // window.gone from main (the supervisor's side of the control channel) ends it although the session is still open.
-    fix.peer.send({ type: "window.gone", windowId: "w5" });
+    fix.peer.send({ type: "window.gone", windowId: "w5", epoch: 1 });
     await until(() => l.current("w5") === undefined, "window.gone");
     assert.equal(l.status("w5", epoch), "ended");
     // A malformed one is refused by the control schema and changes nothing.
     const second = await connect("w6");
     await until(() => l.current("w6") !== undefined, "w6 accepted");
-    fix.peer.send({ type: "window.gone", windowId: "p6" });
+    fix.peer.send({ type: "window.gone", windowId: "p6", epoch: 1 });
     fix.peer.send({ type: "window.gone", windowId: "w6", extra: 1 });
     await new Promise((r) => setTimeout(r, 20));
     assert.notEqual(l.current("w6"), undefined);

@@ -65,6 +65,8 @@ export interface TrustCheckRequest {
   readonly projectId: string;
   /** The journal's canonical project path: main checks it against the Workspace Trust model. */
   readonly projectPath: string;
+  /** OS-3.2: the asking desktop identity's window epoch; main answers false unless it is the window's current one. */
+  readonly windowEpoch?: number;
 }
 
 export interface ControlStats {

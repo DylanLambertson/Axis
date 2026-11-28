@@ -135,6 +135,8 @@ export const shutdownSchema = z.strictObject({ type: z.literal("shutdown") });
 export const windowGoneSchema = z.strictObject({
   type: z.literal("window.gone"),
   windowId: z.string().regex(/^w[0-9]{1,10}$/),
+  /** The lifetime epoch that just ENDED (OS-3.2): anything bound to this window at or below it is gone. */
+  epoch: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
 });
 
 /** Supervisor to host. */
@@ -200,6 +202,8 @@ const trustCheckSchema = z.strictObject({
   workspaceId: scopeIdSchema.optional(),
   projectId: scopeIdSchema,
   projectPath: absolutePathSchema,
+  /** OS-3.2: the asking desktop identity's window epoch (absent for the Code OSS shell and plugin views). */
+  windowEpoch: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
 });
 
 const settingsGetSchema = z.strictObject({

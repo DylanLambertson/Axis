@@ -18,6 +18,7 @@ import { composerWriteLock, createActiveRunForwarder, createAuditSeal, createRun
 import { hostCommandLimits, type CommandLimits } from "./bindings/agent-command.js";
 import type { HostConfig } from "./config.js";
 import { createAttestationVerifier } from "./control/attestation.js";
+import { createWindowEpochs, endWindowEpoch, epochGuardedVerifier } from "./window-epochs.js";
 import type { ControlClient } from "./control/client.js";
 import { createConnectLimiter } from "./control/connect-limiter.js";
 import { createConnectRouter } from "./control/connect-router.js";
@@ -184,6 +185,7 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
   // The host windows' lifetimes (PV-K2 K2-g4b, plugin-grant-contract.md section 8.4): fed by the daemon's session lifecycle and
   // main's `window.gone`; a plugin's run start is bound to the lifetime its host window was in when the challenge was issued.
   const windowLifetimes = createWindowLifetimes({ randomBytes: (n) => randomBytes(n) });
+  const windowEpochs = createWindowEpochs(); // OS-3.2: main's numbered desktop lifetimes, ended by window.gone (window-epochs.ts)
   options.observeWindowLifetimes?.(windowLifetimes);
 
   /** Undo, in reverse order, what composition created (everything below is idempotent). */
@@ -357,7 +359,8 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
     // Server-pushed events (E1): only on a writable host that serves the contract (a degraded host does not).
     const events = writable && services.served.includes(EVENTS_CONTRACT) ? new EventHub({ onInternalError: () => logger?.warn("request.failed", { reason: "events_refused" }) }) : undefined;
     const daemon = new Daemon({
-      identity: verifier,
+      identity: epochGuardedVerifier(verifier, windowEpochs),
+      admit: (identity) => !windowEpochs.ended(identity), // review 2 N1: again, synchronously at the registration
       audit: daemonAuditSink(audit, () => services.anchors.noteWrite()),
       policy: services.policy,
       ...(built.approvals === undefined ? {} : { approvals: built.approvals.gate }),
@@ -417,7 +420,7 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
       offPort?.();
     };
     cleanups.push(() => offConnect?.());
-    cleanups.push(control.onWindowGone((m) => (windowLifetimes.gone(m.windowId), terminals?.registry.windowGone(m.windowId))));
+    cleanups.push(control.onWindowGone((m) => (endWindowEpoch(windowEpochs, daemon, m.windowId, m.epoch), windowLifetimes.gone(m.windowId), terminals?.registry.windowGone(m.windowId))));
     cleanups.push(control.onTrustSet((m) => {
       try {
         services.trust.set({ windowId: m.windowId, ...(m.workspaceId === undefined ? {} : { workspaceId: m.workspaceId }) }, m.trusted);
