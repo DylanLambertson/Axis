@@ -3,6 +3,7 @@
 // with the person's index kept as DC-0 keeps it in each staging state.
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { gitRig, gitUnavailable, type GitClient, type GitRig } from "./git-rig.js";
 
@@ -86,4 +87,34 @@ test("a file edited after the build, selected or not, makes the commit stale", {
   assert.equal(res.error?.code, "E_CONFLICT", JSON.stringify(res.error));
   assert.equal(res.error?.details?.["reason"], "stale");
   assert.equal(r.head(), req.expectedParent);
+});
+
+test("a tree is committable only in its own workspace; two builds both stay registered until one lands; a moved HEAD refuses", { skip: SKIP ?? false }, async (t) => {
+  const { r, c } = await setup(t);
+  r.write("a.txt", TWO);
+  const worktree = (): string => readFileSync(`${r.repo}/a.txt`, "utf8");
+  const pick = async (i: number) => {
+    const h = await c.rpc("axis.review", "hunks", { workspaceId: r.workspaceId, fileId: fileId("a.txt") });
+    const { head, versionId, hunks } = h.result as { head: string; versionId: string; hunks: Array<{ id: string }> };
+    const b = await c.rpc("axis.review", "build", { workspaceId: r.workspaceId, head, selection: [{ fileId: fileId("a.txt"), versionId, hunkIds: [hunks[i]?.id] }] });
+    assert.equal(b.ok, true, JSON.stringify(b.error));
+    return { reviewedTreeHash: (b.result as { treeHash: string }).treeHash, expectedParent: head, expectedBranch: "axis/feat" };
+  };
+  const first = await pick(0);
+  const second = await pick(1);
+  assert.equal(worktree(), TWO);
+  const other = r.newWorkspace();
+  const cross = await c.rpc("axis.git", "commit", { workspaceId: other, message: "m", ...first }, randomUUID());
+  assert.equal(cross.ok, false, "a tree built for one workspace is nothing to another");
+  const landed = await commit(r, c, second);
+  assert.equal(landed.ok, true, JSON.stringify(landed.error));
+  assert.equal(r.git("show", "HEAD:a.txt"), SECOND_ONLY, "exactly hunk 2");
+  assert.equal(worktree(), TWO, "the commit wrote nothing to the worktree");
+  const late = await commit(r, c, first);
+  assert.equal(late.error?.details?.["reason"], "stale", "the first tree is against an old parent now");
+  const third = await pick(0);
+  r.git("commit", "-q", "--allow-empty", "-m", "moved");
+  const moved = await commit(r, c, third);
+  assert.equal(moved.ok, false, JSON.stringify(moved.result));
+  assert.equal(status(r), " M a.txt");
 });

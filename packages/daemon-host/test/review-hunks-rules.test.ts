@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { createReviewBuildHandler, createReviewHunksHandler, wireText } from "../src/handlers/review-hunks.js";
 import { fileIdOf, versionIdOf } from "../src/handlers/review-wire.js";
 import { ReviewedTrees } from "../src/index.js";
-import type { ReviewRound, RoundFile, RoundHunk } from "../src/ports/review.js";
+import { ReviewRefusal, type ReviewRound, type RoundFile, type RoundHunk } from "../src/ports/review.js";
 
 const HEAD = "a".repeat(40);
 const file = (path: string, over: Partial<RoundFile> = {}): RoundFile => ({
@@ -21,7 +21,7 @@ interface Seen {
   recorded: string[];
   audited: string[];
 }
-function rig(files: RoundFile[], over: { hunks?: (p: string) => RoundHunk[] | string; cut?: (p: string) => boolean; tree?: string; onBuild?: () => void; failAudit?: boolean; branch?: string | null } = {}) {
+function rig(files: RoundFile[], over: { hunks?: (p: string) => RoundHunk[] | string; cut?: (p: string) => boolean; tree?: string; onBuild?: () => void; failAudit?: boolean; branch?: string | null; replyCheck?: (c: unknown) => boolean; buildFails?: () => boolean } = {}) {
   const seen: Seen = { accepted: [], built: 0, recorded: [], audited: [] };
   const round: ReviewRound = {
     head: HEAD, branch: over.branch === undefined ? "axis/feat" : over.branch, files, skipped: [], skippedCount: 0,
@@ -33,8 +33,12 @@ function rig(files: RoundFile[], over: { hunks?: (p: string) => RoundHunk[] | st
       return typeof h === "string" ? { kind: "file-level", reason: h } : { kind: "hunks", hunks: h };
     },
     acceptHunk: (p, id, o) => void seen.accepted.push([p, id, o.acceptTruncated]),
-    build: async () => (seen.built++, over.onBuild?.(), { reviewedTree: over.tree ?? "c".repeat(40), head: HEAD, branch: "axis/feat", handle: {} as never }),
+    build: async () => {
+      if (over.buildFails?.() === true) throw new ReviewRefusal("E_CONFLICT", "path_conflict");
+      return built();
+    },
   };
+  const built = () => (seen.built++, over.onBuild?.(), { reviewedTree: over.tree ?? "c".repeat(40), head: HEAD, branch: "axis/feat", handle: {} as never });
   const trees = new ReviewedTrees();
   const deps = {
     review: { open: async () => round },
@@ -43,7 +47,7 @@ function rig(files: RoundFile[], over: { hunks?: (p: string) => RoundHunk[] | st
     audit: { append: (e: { fileId: string }) => { if (over.failAudit) throw new Error("down"); seen.audited.push(e.fileId); } },
     trees,
   };
-  return { seen, trees, hunksH: createReviewHunksHandler(deps), buildH: createReviewBuildHandler(deps, (ws, tree) => void seen.recorded.push(`${ws}:${tree}`)) };
+  return { seen, trees, hunksH: createReviewHunksHandler(deps), buildH: createReviewBuildHandler(deps, (ws, tree) => void seen.recorded.push(`${ws}:${tree}`), over.replyCheck) };
 }
 const identity = { connectionId: "c".repeat(22), windowId: "w", actorId: "u", actor: "user", trusted: true, clientKind: "desktop" } as const;
 const ctx = (signal = new AbortController().signal) => ({ identity, requestId: "r", correlationId: "c", signal }) as never;
@@ -145,4 +149,36 @@ test("text the core leaves unescaped is escaped for the wire, and only that", ()
   assert.equal(wireText("x\u0301"), "x\u0301", "a combining mark after a base is kept");
   assert.equal(wireText("\tplain \\\\ \\u{202e}"), "\tplain \\\\ \\u{202e}", "tab and the core's escapes unchanged");
   assert.equal(wireText("\u{1d173}"), "\\u{1d173}");
+});
+
+test("a reply the contract would refuse stops the build before anything is accepted, audited or built", async () => {
+  const a = file("a.txt");
+  const { seen, trees, buildH } = rig([a], { cut: () => true, replyCheck: () => false });
+  assert.deepEqual(await code(buildH(ctx(), req([{ ...ids(a), whole: true, acknowledged: true }]))), ["E_INTERNAL", undefined]);
+  assert.deepEqual([seen.accepted, seen.audited, seen.built, seen.recorded, trees.size], [[], [], 0, [], 0]);
+});
+
+test("an acknowledgement whose build was refused is audited, and does not stop the build that lands from writing its own event", async () => {
+  const a = file("a.txt");
+  let fail = true;
+  const { seen, trees, buildH } = rig([a], { cut: () => true, buildFails: () => fail });
+  const sel = req([{ ...ids(a), whole: true, acknowledged: true }]);
+  assert.deepEqual(await code(buildH(ctx(), sel)), ["E_CONFLICT", "path_conflict"]);
+  assert.deepEqual([seen.audited.length, trees.size, seen.recorded.length], [1, 0, 0], "the user's acknowledgement is recorded; no tree");
+  fail = false;
+  await buildH(ctx(), sel);
+  assert.deepEqual([seen.audited.length, trees.size], [2, 1], "the build that produced the tree writes its event");
+  await buildH(ctx(), sel);
+  assert.equal(seen.audited.length, 2, "once a tree came of it, the same acknowledgement is not audited again in the session");
+});
+
+test("every hunk selected with a cut hunk acknowledged is echoed whole AND acknowledged, so a replay builds", async () => {
+  const a = file("a.txt");
+  const { buildH } = rig([a], { hunks: () => [hunk(0), hunk(1, true)], cut: () => true });
+  const res = (await buildH(ctx(), req([{ ...ids(a), hunkIds: [hunk(0).id, hunk(1).id], acknowledgedHunkIds: [hunk(1).id] }]))) as { selection: unknown[] };
+  assert.deepEqual(res.selection, [{ ...ids(a), whole: true, acknowledged: true }]);
+  const again = (await buildH(ctx(), req(res.selection))) as { selection: unknown[] };
+  assert.deepEqual(again.selection, res.selection, "the echo replayed is accepted as it is");
+  const plain = rig([a], { hunks: () => [hunk(0), hunk(1)] });
+  assert.deepEqual(((await plain.buildH(ctx(), req([{ ...ids(a), hunkIds: [hunk(0).id, hunk(1).id], acknowledgedHunkIds: [hunk(0).id] }]))) as { selection: unknown[] }).selection, [{ ...ids(a), whole: true }], "no cut, no acknowledgement echoed");
 });

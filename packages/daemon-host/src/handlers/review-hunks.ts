@@ -168,7 +168,13 @@ interface Planned {
  */
 export type RecordAsUser = (workspaceId: string, treeHash: string) => void;
 
-export function createReviewBuildHandler(deps: ReviewHandlerDeps, recordAsUser: RecordAsUser): Handler {
+/**
+ * An extra check of a candidate reply, on top of the schema (tests only: with a valid request the schema cannot refuse the
+ * reply today, so this is how a test proves that a refused reply stops the build BEFORE any acceptance or audit).
+ */
+export type ReplyCheck = (candidate: unknown) => boolean;
+
+export function createReviewBuildHandler(deps: ReviewHandlerDeps, recordAsUser: RecordAsUser, replyCheck: ReplyCheck = () => true): Handler {
   const acks = deps.acks ?? new AckSessions();
   return async (context: HandlerContext, payload: never) => {
     if (context.signal.aborted) return cancelled();
@@ -234,9 +240,10 @@ export function createReviewBuildHandler(deps: ReviewHandlerDeps, recordAsUser: 
         }
         const ackIds = accepts.filter((a) => a.acceptTruncated).map((a) => a.hunkId);
         // Every hunk selected is the whole file in the core (mode and rename included), so it is reported as one.
+        // An acknowledged cut hunk makes the whole file acknowledged in the echo, so a client replaying it is not refused.
         const echo: SelectionItem =
           accepts.length === loaded.hunks.length
-            ? { fileId: item.fileId, versionId: item.versionId, whole: true }
+            ? { fileId: item.fileId, versionId: item.versionId, whole: true, ...(ackIds.length > 0 ? { acknowledged: true as const } : {}) }
             : { fileId: item.fileId, versionId: item.versionId, hunkIds: [...item.hunkIds], ...(ackIds.length > 0 ? { acknowledgedHunkIds: ackIds } : {}) };
         return { item, at, accepts, acknowledged: ackIds.length > 0, echo };
       });
@@ -247,8 +254,12 @@ export function createReviewBuildHandler(deps: ReviewHandlerDeps, recordAsUser: 
     if (context.signal.aborted) return cancelled();
 
     // The reply must be one the contract accepts BEFORE anything is accepted, audited or recorded.
-    const reply = (treeHash: string) => reviewBuildResponseSchema.safeParse({ head: round.head, branch: ownBranch, treeHash, selection: planned.map((p) => p.echo) });
-    if (!reply("0".repeat(round.head.length)).success) return fail("E_INTERNAL", "The review could not be completed.");
+    const reply = (treeHash: string) => {
+      const candidate = { head: round.head, branch: ownBranch, treeHash, selection: planned.map((p) => p.echo) };
+      const parsed = reviewBuildResponseSchema.safeParse(candidate);
+      return parsed.success && replyCheck(candidate) ? parsed : undefined;
+    };
+    if (reply("0".repeat(round.head.length)) === undefined) return fail("E_INTERNAL", "The review could not be completed.");
 
     try {
       for (const p of planned) {
@@ -260,8 +271,12 @@ export function createReviewBuildHandler(deps: ReviewHandlerDeps, recordAsUser: 
     } catch (e) {
       return refuse(e);
     }
-    // One audit event per first application of an acknowledgement in this session, by fileId only, before any tree exists.
+    // One audit event per acknowledgement applied, by fileId only, written BEFORE the tree is built (as `diff` does): it records
+    // the user's acknowledgement, and a build whose audit cannot be written fails closed. The session marks the event as
+    // recorded only once the tree is registered (below), so an acknowledgement whose build was then refused never stops the
+    // build that does produce a tree from writing its own event; it can only add an event, never lose one.
     const session = `build\u0000${workspaceId}\u0000${identity.connectionId}\u0000${round.head}`;
+    const audited: Planned[] = [];
     for (const p of planned) {
       if (!p.acknowledged || !acks.isFirst(session, p.at.fileId, p.at.versionId)) continue;
       try {
@@ -269,7 +284,7 @@ export function createReviewBuildHandler(deps: ReviewHandlerDeps, recordAsUser: 
       } catch {
         return fail("E_INTERNAL", "The review could not be recorded.");
       }
-      acks.commit(session, p.at.fileId, p.at.versionId);
+      audited.push(p);
     }
     let built;
     try {
@@ -282,7 +297,7 @@ export function createReviewBuildHandler(deps: ReviewHandlerDeps, recordAsUser: 
     if (built.branch !== ownBranch || built.head !== round.head) return fail("E_CONFLICT", "The workspace's own branch is not checked out.", "not_head");
     // The reply with the real tree is checked before the tree is registered: a tree no one can be shown is not recorded.
     const answer = reply(built.reviewedTree);
-    if (!answer.success) return fail("E_INTERNAL", "The review could not be completed.");
+    if (answer === undefined) return fail("E_INTERNAL", "The review could not be completed.");
     try {
       // Journal first (it needs the minted principal and a READY workspace); the lookup is filled only when it succeeded.
       recordAsUser(workspaceId, built.reviewedTree);
@@ -291,6 +306,7 @@ export function createReviewBuildHandler(deps: ReviewHandlerDeps, recordAsUser: 
       return fail("E_INTERNAL", "The review could not be recorded.");
     }
     deps.trees.record({ workspaceId, treeHash: built.reviewedTree, parent: built.head, branch: built.branch, handle: built.handle });
+    for (const p of audited) acks.commit(session, p.at.fileId, p.at.versionId);
     return answer.data;
   };
 }
