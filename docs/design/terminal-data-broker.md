@@ -1,6 +1,6 @@
 # The terminal data broker (DC-3b)
 
-- **Status:** Proposed. Security review, round 3.
+- **Status:** Proposed. Security review, round 4.
 - **Builds on:**
   - DC-3a (`terminals-contract.md`): the registry, `attach`, the grant in the pty process;
   - DC-3c (`terminal-trust-revocation.md`): the routing, the five-part capability whose fifth part this note provides, the lifecycle matrix;
@@ -29,7 +29,7 @@
    - never in an audit row, a log line or an error;
    - never sent to any process but the daemon (the announcement) and the pty process (the port's name);
    - returned only to the one renderer document that asked.
-3. **The announcement, BEFORE any port moves.** Main reads `registry.epochOf(windowId)` (undefined: refused) and sends the daemon, on its control channel, `{ type: "terminal.conn", requestId, conn, windowId, windowEpoch, ptyInstance }` (section 4.5), a new supervisor-to-daemon message with a strict schema. The daemon records an `announced` entry (section 4) and answers `{ type: "terminal.conn.result", requestId, ok }`.
+3. **The announcement, BEFORE any port moves.** Main reads `registry.epochOf(windowId)` (undefined: refused) and sends the daemon, on its control channel, `{ type: "terminal.conn", requestId, conn, windowId, windowEpoch, ptyInstance }` (section 4.4), a new supervisor-to-daemon message with a strict schema. The daemon records an `announced` entry (section 4) and answers `{ type: "terminal.conn.result", requestId, ok }`.
 4. **The hand-over, after the first acknowledgement.** Main creates a `MessageChannelMain` and posts one end to the pty process as the existing `{ type: "pty-data", conn }`, unchanged. It keeps the other end.
 5. **The adoption report.** The pty process answers every `pty-data` on its control channel: `{ t: "conn-served", conn }` when it served the name, `{ t: "conn-refused", conn, code }` when it closed the port (`reused`, `retired` or `exhausted`, section 5). The daemon moves the entry to `served`, or ends it, and answers main `{ type: "terminal.conn.ready", requestId, ok }`.
 6. **The answer, after the second acknowledgement.** Only on `ready` with `ok: true`, main answers the renderer through the reply helper on the existing `axis:terminalPortResult`: `{ nonce, conn }` with the kept end in the event's ports. The helper re-checks at post time that the frame still holds the sending document and that it is the window's current one, in the epoch the conn was announced for. If it does not post, main closes the kept end and sends `terminal.conn.drop`.
@@ -86,24 +86,41 @@ Otherwise `not_found`. A grant for an epoch that `window.gone` already ended is 
 - **Main's pending asks:** at most 4 per window and 64 in total, reserved before the announcement and released at settlement, so a renderer flood cannot pile up 5 s waiters.
 - **The pty process's lifetime name budget** (`DEFAULT_MAX_CONN_NAMES`, 65,536, `usedNames` in the service): every served or retired name spends one for the process's life, deliberately, so a late grant can never be claimed by a later port. It is kept: no name is ever evicted.
   - **Per-window lifetime quota:** main mints at most 1024 conns per window id over all its epochs, and the daemon counts the same in its window marks. Main never reuses a window id, so one window's churn exhausts its own quota and the asks of other windows keep working.
-  - **Exhausted:** a `conn-refused` with `exhausted` latches the daemon's `exhausted` state FOR THAT PTY PROCESS INSTANCE (section 4.5). Every later `terminal.conn` for that instance answers `ok: false, code: "exhausted"`, main answers the renderer `exhausted`, and existing data channels keep working. It is logged once, without a conn.
-  - **Recovery:** only a new pty process has a new budget, and only its confirmed adoption clears the latch (section 4.5). A reload never recovers: the per-window quota counts the window id over all its epochs, and a pty restart does not reset it. The shell's recovery text names the actions that work: "Restart terminals" for an exhausted pty budget, and a new window (or an app restart) for a window that spent its own quota.
+  - **Exhausted:** a `conn-refused` with `exhausted` latches the daemon's `exhausted` state FOR THAT PTY PROCESS INSTANCE (section 4.4). Every later `terminal.conn` for that instance answers `ok: false, code: "exhausted"`, main answers the renderer `exhausted`, and existing data channels keep working. It is logged once, without a conn.
+  - **Recovery:** only a new pty process has a new budget, and only the switch to it clears the latch, and only after the old process is known exited (section 4.4). A reload never recovers: the per-window quota counts the window id over all its epochs, and a pty restart does not reset it. The shell's recovery text names the actions that work: "Restart terminals" for an exhausted pty budget, and a new window (or an app restart) for a window that spent its own quota.
 
-### 4.5 The pty process instance and the latch
+### 4.4 The pty process instance and the latch
 
 A control channel replacement (OS-3h's `generation`) and a new pty process are different events: a channel-only retry keeps the same process, its `usedNames` and its budget. So the latch is keyed by the process, not the channel.
 - **The instance:** main numbers each pty process it forks, a safe integer from 1 rising for main's lifetime, and adds it to OS-3h's main-to-host `pty-control-confirmed { generation, ptyInstance }`. It arrives on `process.parentPort`, which only main writes (section 6); no renderer, plugin or pty message carries or changes it.
-- **The daemon** keeps the confirmed current instance. `terminal.conn` carries `ptyInstance` too, and is refused (`ok: false`) unless it equals the confirmed current one. Between a replacement and its confirmation there is no current instance and every `terminal.conn` is refused, so no announcement can race the clear.
-- **On a confirmed adoption with a NEW instance,** synchronously:
+- **The daemon** keeps the current instance, and every entry records the instance it was announced for. `terminal.conn` carries `ptyInstance` too, and is refused (`ok: false`) unless it equals the current one. Between a replacement and the switch below there is no current instance and every `terminal.conn` is refused, so no announcement can race the clear.
+- **The old process must be dead first,** for every new process: the user's restart, a crash restart and a restart after OS-3h's teardown alike. A new instance's adoption proves only that the new child and the daemon adopted a channel; it says nothing about the old child. Sending a kill, OS-3h's teardown, a settled shutdown (`PtySupervisor` reports `stopped` once the kill is sent, and catches a kill that fails) or a synthetic `onChild(false)` is NOT proof. So:
+  - main keeps the old child's exact handle and pid, asks it to stop, escalates to `SIGKILL` by that exact pid after the grace, and waits for that child's own `exit` event, at most 5 s;
+  - only on that `exit` does main send the daemon `{ type: "pty-instance-ended", ptyInstance }` (a new main-to-host message on `process.parentPort`, strict schema), and only after it does main fork the new process;
+  - **the daemon switches to a NEW instance only when it holds `pty-instance-ended` for the previous one AND `pty-control-confirmed` for the new one.** A confirmation of a new instance while the old one has not ended leaves the latch, the old entries and their counts untouched, and `terminal.conn` refused;
+  - if the old child's `exit` does not arrive in time, main does not fork, does not send `pty-instance-ended`, and tells the user "Terminals could not be restarted; quit and reopen Axis". The latch and the old charges stay, and terminal ports stay unavailable. An app restart ends the old process with main.
+- **On the switch to a NEW instance,** synchronously:
   - the latch is cleared;
-  - every entry of the old instance is removed and its counts given back, without `drop-conn`: the old process and every endpoint it served are gone with it, and the new process has never seen those names, so they need no tombstone there;
+  - every entry of the old instance is removed and its counts given back, without `drop-conn`: the old process is known exited, so every endpoint it served is dead, and the new process has never seen those names, so they need no tombstone there;
   - the new process starts with an empty `usedNames` and a full budget, and its `conns` list (section 5.1) is empty.
-- **On a confirmed adoption with the SAME instance** (a channel-only retry), the latch, the entries and the budget are kept, and section 5.1's reconciliation runs.
-- **Main** tags each ask with the instance current at its announcement. When the instance changes before `ready`, the ask settles with a closed refusal (`not_available`) and posts nothing; a hand-over posted to the old process ends with it. Main pushes nothing to renderers: the next ask after the confirmation is served.
-- **Who restarts:** main, only from its own native "Restart terminals" menu item with a native confirmation (it ends every live terminal), or at the next app start. No renderer message can restart the pty process or clear the latch.
+- **Reports after the switch:** the daemon reads pty reports (`conn-served`, `conn-refused`, `conn-closed`, `conns`) only from the current control channel. A late report from the old channel cannot change the new instance's counts or latch. A count is given back exactly once, when its entry is removed, so a late `conn-closed` for a removed entry is a no-op.
+- **On a confirmed adoption with the SAME instance** (a channel-only retry), the latch, the entries and the budget are kept, and section 5.1's reconciliation runs. That live process is not required to exit.
+- **Main** tags each ask with the instance current at its announcement. When the instance changes before `ready`, the ask settles with a closed refusal (`not_available`) and posts nothing; a hand-over posted to the old process ends with it. Main pushes nothing to renderers: the next ask after the switch is served.
+- **Who restarts:** main, only from its own native "Restart terminals" menu item with a native confirmation dialog (section 4.5), or at the next app start. No renderer message can restart the pty process or clear the latch.
 - Main's per-window quota and pending bounds are main's and are not touched by a pty restart.
 
-### 4.4 The audit row
+### 4.5 The "Restart terminals" action and its audit
+
+It ends every live terminal and run shell, so it is recorded with the user as actor. It is a main-side native menu action with a native confirmation dialog, **not** a daemon tier-4 challenge and not `native.confirm`; attach's tier 2 is unchanged.
+- **The audit writer is the daemon** (the host's one `AuditLog`). Main sends it, on `process.parentPort`, `{ type: "terminals.restart", requestId, step, outcome }`, a strict schema with closed values; the daemon writes `terminals.restart` with actor `user` (the main-origin native action) and the closed payload, through `TERMINALS_PAYLOAD_ALLOWLIST`:
+  - `step: "confirm"`, `outcome: "accepted"` or `"cancelled"`: after the dialog, BEFORE any stop;
+  - `step: "result"`, `outcome: "restarted"`, `"teardown_failed"` (the old `exit` never came) or `"start_failed"` (the new process was not adopted): after the switch, or after the failure;
+  - the payload also carries `oldInstance`, `newInstance` (when there is one) and `terminalsEnded`, a count. Never a `conn`, a name, a path, shell text, a terminal title or a raw error.
+- **The accepted row comes first.** The daemon acknowledges the `confirm` row (`{ type: "terminals.restart.result", requestId, ok }`) only after the audit log accepted it. Main stops nothing until that acknowledgement, within 2 s. Without it (no daemon, a full or failed audit log), main restarts nothing and tells the user "Terminals could not be restarted". A trace line is never a substitute for the row.
+- **The result row** is sent once the outcome is known; a daemon that is down by then misses it, and its next start finds an accepted row with no result, which reads as "outcome unknown".
+- Diagnostics distinguish a failed old teardown from a completed restart by these outcomes.
+
+### 4.6 The attach audit row
 
 `terminal.attach` carries `terminalId` and the ids only. **`conn` is removed from the payload AND from `TERMINALS_PAYLOAD_ALLOWLIST`**, each tested on its own: a capability does not go into the audit log. This retires DC-3a's attach row.
 
@@ -165,13 +182,16 @@ OS-3h's latest-wins `serveControl` replaces the pty control channel; the service
 3. **The daemon side:**
    - the `terminal.conn`, `terminal.conn.result`, `terminal.conn.ready` and `terminal.conn.drop` schemas beside OS-3h's control messages;
    - the conn table, the current-epoch watermark, the retire routine, the bounds, and the exhausted latch keyed by the confirmed `ptyInstance` (`pty-control-confirmed` gains the field);
+   - the instance switch on both `pty-instance-ended` and the new confirmation, and pty reports read only from the current control channel;
+   - the `terminals.restart` schema, its acknowledged accepted row and its allow-list entry;
    - the `attach` admission of section 4.2;
    - `window.gone` retiring conns;
    - the `init` `broker` field through the parser, `onInit` and the entry;
    - `conn` out of the attach audit row and the allow-list.
 4. **Main's broker** (OS-3.2a is merged):
    - the `axis:terminalPort` handler body, replacing its `not_available` refusal: the bounds, the mint, the two waits with one settlement, the reply helper. The preload, its contract parser and the exact pin in `apps/desktop/test/preload-pin.test.mjs` are unchanged; a change to them would go in the same diff and be reviewed with OS-2's owner;
-   - the `ptyInstance` numbering and its field in `pty-control-confirmed`, and the native "Restart terminals" action;
+   - the `ptyInstance` numbering and its field in `pty-control-confirmed`, `pty-instance-ended` only on the old child's own `exit`, and no fork before it;
+   - the native "Restart terminals" action with its dialog and the two `terminals.restart` messages;
    - the `init` field.
 
 ## 9. Must prove (each with a mutant)
@@ -183,7 +203,9 @@ Every denial fixture has a success baseline in the same setup, so a refusal cann
 - **Lost `window.gone` (S2):** keep the old daemon connection and the old data peer alive, omit `window.gone`, then deliver a signed newer-epoch connect: old output, write and resize stop, the old identity's attach is refused, and the 32/512 counts are reclaimed. Also with a newer `terminal.conn` before the connect. A retire that only deletes the row must fail.
 - **On the real composed host:** `terminal.conn` entries and the data ports bound to `{ windowId, windowEpoch }` end at `window.gone`; a grant arriving after `window.gone` for its epoch is refused; an in-flight gated attach whose signal is aborted sends no grant.
 - **The name budget (S1):** churn closed ports through a small injected budget: the next ask answers `exhausted`, its daemon charge is reclaimed, no renderer receives a port, and another window's asks follow the latch as section 4.3 says. A window past its 1024 quota is refused while another window is served, and a reload of it stays refused.
-- **The latch's reset (round 2 M1):** exhaust a small budget, replace the pty process while the daemon keeps running, confirm the new instance, then broker and attach a fresh conn. A mutant that never clears the latch must fail it. A same-process control replacement (a new `generation`, the same `ptyInstance`) keeps the latch. A `terminal.conn` for the old instance, or before the new one is confirmed, is refused, and an ask pending across the replacement settles refused and posts nothing.
+- **The latch's reset (round 2 M1, round 3 M1):** exhaust a small budget, replace the pty process while the daemon keeps running, observe the old child's `exit`, confirm the new instance, then broker and attach a fresh conn. A mutant that never clears the latch must fail it. A same-process control replacement (a new `generation`, the same `ptyInstance`) keeps the latch. A `terminal.conn` for the old instance, or before the switch, is refused, and an ask pending across the replacement settles refused and posts nothing.
+- **The old process still alive:** a delayed or failed old teardown (a kill that fails, an `exit` withheld) while the new child acknowledges normally: no switch, the latch stays, the old counts are not given back, the old data peer's entry stays charged, and no fresh conn is brokered; after the old `exit` arrives, fresh brokering succeeds. Past the 5 s bound, main forks nothing and reports `teardown_failed`. A mutant that treats a kill sent or a settled shutdown as the old process's death must fail. A late old `conn-closed` or `conn-refused exhausted` after the switch changes neither the new counts nor the latch.
+- **The restart audit:** accepted, cancelled, `restarted`, `teardown_failed` and `start_failed` each write their row with actor `user` and the closed payload, through the real `AuditLog` and its allow-list; no stop happens before the accepted row is acknowledged; without the acknowledgement nothing restarts. Removing the accepted-row emission must fail the test even though the supervisor still logs and the terminals still exit.
 - **Bounds:** the 33rd conn in one window; the 513th in a 17th, non-full window after 16 full ones; drop one and replace it; pending entries counted; no underflow. Main's 5th pending ask in one window, and the 65th in total arriving from a 17th window, are refused before any announcement. The global cases use a window under its own cap, so a per-window check cannot mask a global-cap mutant.
 - **Ownership:** A and B attach one terminal in both orders, a CLI run's terminal included: the last grant owns it, the earlier viewer cannot read, write or resize, and dropping the earlier conn leaves the new viewer working.
 - **Main's broker, Electron-free over MessageChannel fakes:**
