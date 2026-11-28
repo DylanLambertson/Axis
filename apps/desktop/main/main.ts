@@ -11,7 +11,7 @@ import { createMainExternalOpener, hardenAppSession, installAppHardening, openAp
 import { mainWindowOptions } from "./window.js";
 import { SEAM_SHUTDOWN_BOUND_MS, startMainSeam, type MainSeam, type SeamWindows } from "./seam.js";
 import { registerRendererIpc } from "./renderer-ipc.js";
-import { liveInEpoch } from "./window-lifetime.js";
+import { lifetimeEnder, liveInEpoch } from "./window-lifetime.js";
 import { createNativeDialog } from "./native-dialog.js";
 import { claimSingleInstance } from "./instance.js";
 import { safeStorageCipher } from "./safe-storage.js";
@@ -19,7 +19,7 @@ import { PAGE_PROBE, smokeLine, smokeReport } from "./smoke.js";
 
 const PLATFORM = process.platform as DesktopPlatform;
 const PACKAGED = app.isPackaged;
-/** The smoke hooks ("1": mount report; "boundary": the boundary probe; "connect": the connect probe; "anchor": the anchor cipher probe) run in an unpackaged build only. */
+/** The smoke hooks ("1": mount report; "boundary": the boundary probe; "connect" and "tier4": the connect probes; "anchor": the anchor cipher probe) run in an unpackaged build only. */
 const SMOKE = PACKAGED ? "" : (process.env.AXIS_DESKTOP_SMOKE ?? "");
 
 /** Closed events only (no URL, path or value); written in development builds. */
@@ -147,7 +147,7 @@ async function ready(): Promise<void> {
   startSeam(dir, {
     codeWindowOf: (w) => broker?.codeWindowOf(w),
     live: (w, epoch) => liveInEpoch(registry, (x) => broker?.codeWindowOf(x), w, epoch),
-  }, createNativeDialog<BrowserWindow>({ windowFor: liveWindow, showMessageBox: (win, options) => dialog.showMessageBox(win, options) }));
+  }, createNativeDialog<BrowserWindow>({ windowFor: liveWindow, showMessageBox: (win, options) => dialog.showMessageBox(win, options), onEvent: seamEvent }));
   // A packaged build starts no daemon (until the packaging ADR): every connect is answered not_ready.
   const supervisor = seam?.supervisor ?? { connect: () => false };
   broker = new ConnectBroker<MessagePortMain>({
@@ -186,11 +186,31 @@ async function ready(): Promise<void> {
     },
     options: mainWindowOptions(dir, nativeTheme.shouldUseDarkColors ? "dark" : "light", PACKAGED),
     registry,
-    gone: (windowId, epoch) => seamEvent({ kind: "window_gone", epoch, posted: gone?.windowGone(windowId, epoch) === true }),
+    // OS-3.2b: an ended lifetime (a reload, a dead renderer, the close) aborts that window's open dialogs first, so an answer
+    // given after the end is never applied; then the daemon hears window.gone.
+    gone: lifetimeEnder({
+      abort: [(windowId) => seam?.answers.windowClosed(windowId), (windowId) => opener.windowClosed(windowId)],
+      post: (windowId, epoch) => seamEvent({ kind: "window_gone", epoch, posted: gone?.windowGone(windowId, epoch) === true }),
+    }),
     onEvent: log,
   });
   windows.set(id, win);
   mainWindow = win;
+  if (SMOKE === "tier4") {
+    const { TIER4_MARKER, runTier4Probe } = await import("./tier4-probe.js");
+    const result = await runTier4Probe({
+      contents: win.webContents,
+      closeWindow: () => win.close(),
+      variant: process.env.AXIS_DESKTOP_TIER4 === "close" ? "close" : "reload",
+      backend: PLATFORM === "linux" ? safeStorage.getSelectedStorageBackend() : "os",
+      daemonReady: () => seam?.supervisor.state() === "running",
+      events: () => seamEvents,
+      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    });
+    process.stdout.write(`${TIER4_MARKER} ${JSON.stringify(result)}\n`);
+    app.quit();
+    return;
+  }
   if (SMOKE === "connect") {
     const { CONNECT_MARKER, runConnectProbe } = await import("./connect-probe.js");
     const result = await runConnectProbe({

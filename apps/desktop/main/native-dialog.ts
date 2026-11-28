@@ -36,6 +36,8 @@ export interface NativeDialogDeps<W> {
   /** The live app window for a registry id, or undefined when it is gone or destroyed. */
   readonly windowFor: (id: number) => W | undefined;
   readonly showMessageBox: (window: W, options: NativeConfirmOptions) => Promise<{ readonly response: number }>;
+  /** Closed events only (no summary, no window): the dialog was shown, and how it settled. */
+  readonly onEvent?: (event: { readonly kind: "native"; readonly event: "shown" | "settled"; readonly confirmed?: boolean; readonly aborted?: boolean }) => void;
 }
 
 export function createNativeDialog<W>(deps: NativeDialogDeps<W>): NativeDialogPort {
@@ -50,13 +52,24 @@ export function createNativeDialog<W>(deps: NativeDialogDeps<W>): NativeDialogPo
         win = undefined;
       }
       if (win === undefined) return false;
+      const emit = (e: Parameters<NonNullable<NativeDialogDeps<W>["onEvent"]>>[0]): void => {
+        try {
+          deps.onEvent?.(e);
+        } catch {
+          // an observer changes nothing
+        }
+      };
       let answer: { readonly response: number } | undefined;
+      emit({ kind: "native", event: "shown" });
       try {
         answer = await deps.showMessageBox(win, nativeConfirmOptions(summary, signal));
       } catch {
+        emit({ kind: "native", event: "settled", confirmed: false, aborted: signal.aborted });
         return false;
       }
-      return !signal.aborted && answer?.response === NATIVE_CONFIRM;
+      const confirmed = !signal.aborted && answer?.response === NATIVE_CONFIRM;
+      emit({ kind: "native", event: "settled", confirmed, aborted: signal.aborted });
+      return confirmed;
     },
   };
 }

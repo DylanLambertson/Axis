@@ -89,3 +89,22 @@ export function liveInEpoch(registry: WindowRegistry, codeWindowOf: (windowId: s
   if (id === undefined || windowIdOf(id) !== windowId || !registry.has(id) || registry.documentOf(id) === undefined) return false;
   return windowEpoch === undefined || registry.epochOf(id) === windowEpoch;
 }
+
+/**
+ * What main does when a window's lifetime ends (OS-3.2b): every hook that holds something for the ended document is told first
+ * (the native confirmation queue and the link confirmation abort that window's open dialog and refuse its waiting ones, so an
+ * answer given after the end is never applied), then the daemon is sent `window.gone`. A throwing hook stops neither the others
+ * nor the post.
+ */
+export function lifetimeEnder(deps: { readonly abort: ReadonlyArray<(id: number) => void>; readonly post: (id: number, endedEpoch: number) => void }): (id: number, endedEpoch: number) => void {
+  return (id, endedEpoch) => {
+    for (const hook of deps.abort) {
+      try {
+        hook(id);
+      } catch {
+        // one owner failing never keeps the others or the daemon from hearing of the end
+      }
+    }
+    deps.post(id, endedEpoch);
+  };
+}

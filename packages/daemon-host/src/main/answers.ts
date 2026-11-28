@@ -67,7 +67,10 @@ export interface MainAnswers {
   onRequest(message: OutboundMessage, reply: Reply): void;
   /** A main-started choice dialog in the shared native queue (one dialog at a time with `native.confirm`). */
   choose(choice: ChoiceRequest): void;
-  /** Main closed this code window (OS-3.2b): its open native dialog is aborted and answered false, its waiting ones refused. Never throws. */
+  /**
+   * This code window's lifetime ended (OS-3.2b: its epoch ended on a reload or a dead renderer, or it closed): its open native
+   * dialog is aborted and answered false, its waiting ones refused. Never throws.
+   */
   windowClosed(codeWindowId: number): void;
   /** Resolves when no anchor write is in flight (for tests and shutdown). */
   idle(): Promise<void>;
