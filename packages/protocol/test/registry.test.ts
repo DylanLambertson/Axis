@@ -53,6 +53,8 @@ const EXPECTED: readonly Row[] = [
   ["axis.git", "compareUrl", "read", 0, "none", 10_000],
   ["axis.review", "diff", "read", 1, "none", 30_000],
   ["axis.review", "content", "read", 1, "none", 30_000],
+  ["axis.review", "hunks", "read", 1, "none", 30_000],
+  ["axis.review", "build", "read", 1, "none", 30_000],
   ["axis.review", "complete", "write", 2, "required", 15_000],
   ["axis.runs", "start", "write", 2, "required", 30_000],
   ["axis.runs", "cancel", "write", 2, "required", 15_000],
@@ -118,6 +120,11 @@ const EXPECTED: readonly Row[] = [
   ["axis.plugins", "enable", "write", 4, "none", 30_000],
   ["axis.tasks", "startPreview", "read", 0, "none", 5_000],
   ["axis.tasks", "start", "write", 4, "required", 30_000],
+  // DC-3a/DC-3c: axis.terminals/1 (terminals-contract.md section 1)
+  ["axis.terminals", "open", "write", 2, "required", 30_000],
+  ["axis.terminals", "list", "read", 0, "none", 5_000],
+  ["axis.terminals", "close", "write", 2, "required", 15_000],
+  ["axis.terminals", "attach", "write", 2, "none", 5_000],
 ];
 
 function actualRows(): Row[] {
