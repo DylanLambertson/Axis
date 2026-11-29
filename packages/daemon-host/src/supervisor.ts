@@ -3,7 +3,7 @@ import { inboundMessageSchema, outboundMessageSchema, type InboundMessage } from
 import { base64url, signMainAttestation, type MainIdentity } from "./main/attest-sign.js";
 
 /** The project messages main starts (`sendProject`); nothing else goes that way. */
-const PROJECT_TYPES: ReadonlySet<string> = new Set(["projects.inspect", "projects.register", "projects.trust"]);
+const PROJECT_TYPES: ReadonlySet<string> = new Set(["projects.inspect", "projects.register", "projects.trust", "projects.describe"]);
 
 /**
  * The parent side of the daemon host (ticket X1, design `docs/design/daemon-host-entry.md`): spawn the fixed entry, send `init`,
@@ -162,7 +162,7 @@ export class DaemonSupervisor {
    * own dialog: docs/design/project-registration-and-trust.md §4.3). It is checked against the host's inbound schema first, so a
    * malformed message is never posted. `false` unless the host is `running`. Never throws.
    */
-  sendProject(message: Extract<InboundMessage, { type: "projects.inspect" | "projects.register" | "projects.trust" }>): boolean {
+  sendProject(message: Extract<InboundMessage, { type: "projects.inspect" | "projects.register" | "projects.trust" | "projects.describe" }>): boolean {
     const child = this.#child;
     if (this.#state !== "running" || child === undefined) return false;
     const parsed = inboundMessageSchema.safeParse(message);

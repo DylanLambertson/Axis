@@ -8,7 +8,7 @@ import { NativeQueue, type ChoiceRequest } from "../src/main/native-queue.js";
 
 type Sent = Record<string, unknown>;
 const FOLDER = "/home/u/src/repo";
-const inspected = (over: Record<string, unknown> = {}) => ({ ok: true, commonDir: `${FOLDER}/.git`, remoteKnown: true, remote: { name: "origin", url: "https://github.com/o/r.git" }, remotes: 1, ...over });
+const inspected = (over: Record<string, unknown> = {}) => ({ ok: true, commonDir: `${FOLDER}/.git`, gitDirId: "64768:131073", remoteKnown: true, remote: { name: "origin", url: "https://github.com/o/r.git" }, remotes: 1, ...over });
 
 function rig(o: { answers?: (m: Sent) => Record<string, unknown> | undefined; press?: number[] | ((d: ProjectDialog) => number); model?: boolean; folder?: string | undefined; send?: boolean; timeoutMs?: number } = {}) {
   const sent: Sent[] = [];
@@ -49,6 +49,7 @@ test("add: main inspects ITS window's folder, shows the dialog, and registers as
   assert.equal(await act(trusted, "add"), "added");
   assert.deepEqual(trusted.sent.map((m) => [m.type, m.path, m.trusted]), [["projects.inspect", FOLDER, undefined], ["projects.register", FOLDER, true]]);
   assert.equal(trusted.sent[1]?.commonDir, `${FOLDER}/.git`, "the inspected binding is what main registers");
+  assert.equal(trusted.sent[1]?.gitDirId, "64768:131073", "OS-3b: and the inspected .git identity (mutant: not echoed)");
   const d = trusted.shown[0] as ProjectDialog;
   assert.deepEqual(d.buttons, ["Cancel", "Add read-only", "Add and trust to run"], "Cancel first: the default and cancel id");
   assert.match(d.detail, /Folder: \/home\/u\/src\/repo/);
@@ -70,7 +71,7 @@ test("trust: only a registered, untrusted project whose folder the workbench tru
   const reg = (trusted: boolean) => (m: Sent) => (m.type === "projects.inspect" ? inspected({ registered: { projectId: "p-1", trusted } }) : undefined);
   const r = rig({ answers: reg(false), press: [1] });
   assert.equal(await act(r, "trust"), "trusted");
-  assert.deepEqual(r.sent[1], { type: "projects.trust", projectId: "p-1", path: FOLDER, commonDir: `${FOLDER}/.git`, trusted: true, requestId: r.sent[1]?.requestId });
+  assert.deepEqual(r.sent[1], { type: "projects.trust", projectId: "p-1", path: FOLDER, commonDir: `${FOLDER}/.git`, gitDirId: "64768:131073", trusted: true, requestId: r.sent[1]?.requestId });
   assert.deepEqual(r.shown[0]?.buttons, ["Cancel", "Trust to run"]);
   assert.equal(await act(rig({ answers: reg(false), model: false, press: [1] }), "trust"), "refused", "the model does not trust the folder now");
   assert.equal(await act(rig({ press: [1] }), "trust"), "refused", "not registered");
@@ -84,6 +85,7 @@ test("untrust needs no dialog and only lowers privilege", async () => {
   assert.equal(await act(r, "untrust"), "untrusted");
   assert.equal(r.shown.length, 0);
   assert.deepEqual([r.sent[1]?.type, r.sent[1]?.trusted, "commonDir" in (r.sent[1] ?? {})], ["projects.trust", false, false]);
+  assert.equal("gitDirId" in (r.sent[1] ?? {}), false, "a revoke carries no binding");
 });
 
 test("Cancel and expiry start a 60 s cooldown for that action and folder (mutant: no cooldown); it lifts after 60 s", async () => {
