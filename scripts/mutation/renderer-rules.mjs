@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 //
-// Mutation run for the renderer boundary rules (OS-20 part 1, review 1): each mutant weakens one part of one rule in
+// Mutation run for the renderer boundary rules (OS-20 part 1): each mutant weakens one part of one rule in
 // scripts/lint/*.mjs and must be killed by the boundary tests.
 //
 //   node scripts/mutation/renderer-rules.mjs "$PWD"
@@ -11,7 +11,7 @@ import { runMutants } from "./run.mjs";
 const root = process.argv[2];
 const L = `${root}/scripts/lint`;
 const F = { a: `${L}/renderer-ast.mjs`, r: `${L}/renderer-rules.mjs`, s: `${L}/renderer-sinks.mjs`, f: `${L}/reader-fields.mjs`, d: `${L}/daemon-call-rule.mjs`, t: `${root}/test/packages/renderer-boundary-tree.mjs` };
-const BOTH = ["test/packages/renderer-boundary.test.mjs", "test/packages/renderer-boundary-evasions.test.mjs", "test/packages/renderer-boundary-round2.test.mjs"];
+const BOTH = ["test/packages/renderer-boundary.test.mjs", "test/packages/renderer-boundary-evasions.test.mjs", "test/packages/renderer-boundary-carriers.test.mjs"];
 const T = Object.fromEntries(Object.keys(F).map((k) => [k, BOTH]));
 const M = [
   // The walk and the parse.
@@ -77,7 +77,7 @@ const M = [
   ["f", "R3c nested objects counted as text", "else if (!ts.isObjectLiteralExpression(n)) ts.forEachChild(n, visit);", "else ts.forEachChild(n, visit);"],
   ["f", "R3d any call is closed", 'if (name !== undefined && (CLOSED.has(name) || /^read[A-Z]/.test(name))) return "closed";', 'return "closed";'],
   ["f", "R3e checks not seen", "if (ts.isIfStatement(n) && refuses(n.thenStatement)) markChecked(n.expression, ctx.checked);", ""],
-  // Review 2.
+  // The global object as a value, ambient names, sloppy this, readers.
   ["a", "A6 ambient declarations bind", "    if (isAmbient(n)) return; // a type for a page global binds nothing\n", ""],
   ["a", "A7 globals not scope-aware", "    return isLocal(sf, id, cache.get(id.text));", "    return false;"],
   ["a", "A8 win shadowed like the rest", '    if (id.text === "win") return false;\n', ""],
@@ -100,7 +100,7 @@ const M = [
   ["f", "R3h member writes", 'flag(n, "a reader writes a member");', ""],
   ["d", "D7 replies need no reader", "if (requireReaders && !intoReader(p, sf, file)) violations.push", "if (false) violations.push"],
   ["d", "D8 core replies need no readReply", "&& !intoReadReply(n.parent)) violations.push", "&& false) violations.push"],
-  // Review 3.
+  // Type-only imports, readers R3 scans, the entry's window hand-off.
   ["a", "A11 type-only imports bind", "&& n.name?.text === name && !typeOnlyImport(n)) scopes.push(sf);", "&& n.name?.text === name) scopes.push(sf);"],
   ["a", "A12 import type { type X } not type-only", "if (ts.isImportSpecifier(n) && (n.isTypeOnly || n.parent?.parent?.isTypeOnly)) return true;", "if (ts.isImportSpecifier(n) && n.parent?.parent?.isTypeOnly) return true;"],
   ["r", "R1z window holders: any callee", "ts.isIdentifier(call.expression) && (WINDOW_HOLDERS[file] ?? []).includes(call.expression.text);", "(file in WINDOW_HOLDERS);"],
