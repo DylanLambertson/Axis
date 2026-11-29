@@ -280,3 +280,22 @@ ul { padding: 0; list-style: none; }
   .axis-palette { border: 2px solid CanvasText; }
   .axis-palette__item[aria-selected="true"] { outline: 2px solid Highlight; }
 }
+
+/* Home (OS-8 home v0): projects as flat bordered sections; long names wrap anywhere */
+.axis-home { display: flex; flex-direction: column; gap: var(--axis-space-4); max-width: 880px; overflow-wrap: anywhere; }
+.axis-home__approvals { color: var(--axis-text-secondary); }
+.axis-home__unavailable { color: var(--axis-text-secondary); font-style: italic; }
+.axis-home__project { border: 1px solid var(--axis-border); border-radius: var(--axis-radius-md); background: var(--axis-surface); padding: var(--axis-space-3) var(--axis-space-4); display: flex; flex-direction: column; gap: var(--axis-space-3); min-width: 0; }
+.axis-home__project-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--axis-space-2); }
+.axis-home__project-name { font-size: var(--axis-text-lg); font-weight: 600; min-width: 0; }
+.axis-home__attention, .axis-home__runs { display: flex; flex-wrap: wrap; gap: var(--axis-space-1) var(--axis-space-3); }
+.axis-home__attention-item, .axis-home__run { display: inline-flex; align-items: center; gap: 6px; }
+.axis-home__workspaces { display: flex; flex-direction: column; gap: var(--axis-space-2); }
+.axis-home__workspace { border-top: 1px solid var(--axis-border); padding-top: var(--axis-space-2); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.axis-home__workspace-head { display: flex; flex-wrap: wrap; gap: var(--axis-space-2); align-items: baseline; }
+.axis-home__workspace-name { font-weight: 500; }
+.axis-home__branch, .axis-home__meta { font-family: var(--axis-font-mono); font-size: var(--axis-text-sm); color: var(--axis-text-secondary); }
+.axis-home__meta { display: flex; flex-wrap: wrap; gap: var(--axis-space-3); }
+.axis-home__run-kind { font-size: var(--axis-text-xs); color: var(--axis-text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
+.axis-home__workers { display: flex; flex-wrap: wrap; gap: var(--axis-space-2) var(--axis-space-4); color: var(--axis-text-secondary); }
+.axis-home__worker { display: inline-flex; gap: 6px; align-items: baseline; }

@@ -7,7 +7,7 @@ import { contracts } from '@axis/protocol';
 import { CancellationTokenSource } from '../../src/base/cancellation.js';
 import { AxisDaemonApi } from '../../src/daemon/axisDaemonApi.js';
 import { AxisDaemonCallError } from '../../src/daemon/axisDaemonClient.js';
-import { AXIS_FAKE_SCENARIOS, AxisFakeDaemonClient, DEMO_SCENARIO, EMPTY_SCENARIO } from '../../src/testing/index.js';
+import { AXIS_FAKE_SCENARIOS, AxisFakeDaemonClient, DEMO_SCENARIO, EMPTY_SCENARIO, HOSTILE_TEXT_SCENARIO } from '../../src/testing/index.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../testing.js';
 
 /** The params the shell sends for each recorded call (the AxisDaemonApi and the home's reads). */
@@ -36,9 +36,9 @@ suite('Axis fake daemon (OS-5b)', () => {
 	ensureNoDisposablesAreLeakedInTestSuite();
 
 	test('every recorded reply of every scenario is what the protocol accepts, for the params the shell sends', () => {
-		assert.deepStrictEqual(Object.keys(AXIS_FAKE_SCENARIOS).sort(), ['demo', 'empty']);
+		assert.deepStrictEqual(Object.keys(AXIS_FAKE_SCENARIOS).sort(), ['capped', 'demo', 'empty', 'hostile']);
 		let checked = 0;
-		for (const [name, scenario] of Object.entries(AXIS_FAKE_SCENARIOS)) {
+		for (const [name, scenario] of Object.entries(AXIS_FAKE_SCENARIOS).filter(([n]) => n !== 'hostile')) {
 			for (const [key, reply] of Object.entries(scenario)) {
 				const [contract, method] = key.split(' ');
 				const spec = contracts[contract!]?.[method!];
@@ -52,13 +52,24 @@ suite('Axis fake daemon (OS-5b)', () => {
 				checked++;
 			}
 		}
-		assert.ok(checked >= 15, `${checked} replies checked`);
+		assert.ok(checked >= 20, `${checked} replies checked`);
 		// Each function-built reply also passes for the other project the demo knows.
 		for (const key of ['axis.worktrees/1 list', 'axis.attention/1 summary', 'axis.agents/1 list']) {
 			const [contract, method] = key.split(' ');
 			const reply = DEMO_SCENARIO[key] as (p: Record<string, unknown>) => unknown;
 			assert.ok(contracts[contract!]![method!]!.response.safeParse(reply({ ...PARAMS[key], projectId: 'proj-docs' })).success, key);
 		}
+	});
+
+	test('the hostile scenario is a daemon the protocol would refuse, and the shell still reads it cleaned', async () => {
+		const projects = HOSTILE_TEXT_SCENARIO['axis.projects/1 list'];
+		assert.ok(!contracts['axis.projects/1']!['list']!.response.safeParse(projects).success, 'the protocol refuses its bidi project name');
+		const api = new AxisDaemonApi(new AxisFakeDaemonClient(HOSTILE_TEXT_SCENARIO));
+		const names = (await api.listProjects()).map(p => p.name);
+		assert.ok(names.every(n => !/[\u202a-\u202e\u2066-\u2069]/.test(n)), 'no bidi control reaches the shell');
+		assert.ok(names[0]!.includes('<img src=x onerror=alert(1)>'), 'markup stays as text, for the home to show as text');
+		const workers = await api.listWorkers('proj-billing');
+		assert.ok(!/\u2066/.test(workers[0]!.name));
 	});
 
 	test('the shell reads the demo through its own readers: projects, the local row first, statuses, CLI runs, approvals', async () => {

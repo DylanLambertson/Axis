@@ -19,6 +19,23 @@ test("dist/app holds main, preload, the page, its stylesheet and script, and the
   }
 });
 
+test("the production renderer has no development entry, and the development bundle does (it is built from dev-main.tsx on the fake)", async () => {
+  const prod = Object.keys(meta.renderer.inputs);
+  assert.ok(prod.some((i) => i.endsWith("renderer/main.tsx")), "the production entry");
+  assert.deepEqual(prod.filter((i) => /dev-main/.test(i)), [], "no development entry in production");
+  const devOut = mkdtempSync(join(tmpdir(), "axis-desktop-dev-bundle-"));
+  try {
+    const dev = (await bundle(devOut, { dev: true })).renderer;
+    const inputs = Object.keys(dev.inputs);
+    assert.ok(inputs.some((i) => i.endsWith("renderer/dev-main.tsx")), "the development bundle is built from dev-main.tsx");
+    assert.ok(inputs.some((i) => /shell-core\/dist\/src\/testing\//.test(i)), "and carries the fake, so the production check above is not vacuous");
+    assert.match(readFileSync(join(devOut, "renderer", "renderer.js"), "utf8"), /Sample data from the development scenario/);
+  } finally {
+    rmSync(devOut, { recursive: true, force: true });
+  }
+  assert.doesNotMatch(readFileSync(join(out, "renderer", "renderer.js"), "utf8"), /Sample data from the development scenario|HOSTILE|onerror=alert/, "no development text in production");
+});
+
 test("the renderer bundle carries no test or development code: nothing of @axis/shell-core/testing (the fake daemon, OS-5b)", () => {
   const inputs = Object.keys(meta.renderer.inputs);
   assert.ok(inputs.some((i) => i.includes("packages/shell-core/dist/src/")), "shell-core is bundled, so the check is not vacuous");
