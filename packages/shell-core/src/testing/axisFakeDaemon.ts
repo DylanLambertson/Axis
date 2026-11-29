@@ -8,6 +8,7 @@
 import { CancellationToken } from '../base/cancellation.js';
 import { Emitter } from '../base/event.js';
 import { AxisDaemonCallError, type AxisCallErrorCode, type AxisDaemonStatus, type AxisReadContract, type IAxisDaemonClient } from '../daemon/axisDaemonClient.js';
+import { AXIS_SHELL_CONTRACTS } from '../daemon/axisDaemonReconnect.js';
 import type { AxisFakeScenario } from './axisFakeScenarios.js';
 
 export interface IAxisFakeCall {
@@ -20,6 +21,12 @@ export interface IAxisFakeOptions {
 	readonly status?: AxisDaemonStatus;
 	/** Every reply waits this long (a timer); a cancelled token ends the wait with `E_CANCELLED`. Default 0: answered at once. */
 	readonly latencyMs?: number;
+	/**
+	 * The contracts agreed at connect, as the daemon holds them: a request for any other is refused `E_VERSION_UNSUPPORTED`,
+	 * as the daemon's session does. Default: the shell's own list (`AXIS_SHELL_CONTRACTS`), so a read the shell forgot to ask
+	 * for at connect fails here too.
+	 */
+	readonly contracts?: readonly string[];
 }
 
 /** The contract's major version the scenarios are recorded for. */
@@ -33,10 +40,12 @@ export class AxisFakeDaemonClient implements IAxisDaemonClient {
 	private current: AxisDaemonStatus;
 	private readonly failures = new Map<string, AxisCallErrorCode>();
 	private readonly latencyMs: number;
+	private readonly agreed: ReadonlySet<string>;
 
 	constructor(private readonly scenario: AxisFakeScenario, options: IAxisFakeOptions = {}) {
 		this.current = options.status ?? { kind: 'ready' };
 		this.latencyMs = options.latencyMs ?? 0;
+		this.agreed = new Set(options.contracts ?? AXIS_SHELL_CONTRACTS.map(c => c.id));
 	}
 
 	get status(): AxisDaemonStatus {
@@ -64,6 +73,9 @@ export class AxisFakeDaemonClient implements IAxisDaemonClient {
 		const answer = (): unknown => {
 			if (this.current.kind !== 'ready' && this.current.kind !== 'degraded') {
 				throw new AxisDaemonCallError('unavailable');
+			}
+			if (!this.agreed.has(contract)) {
+				throw new AxisDaemonCallError('E_VERSION_UNSUPPORTED');
 			}
 			const failure = this.failures.get(key);
 			if (failure !== undefined) {
