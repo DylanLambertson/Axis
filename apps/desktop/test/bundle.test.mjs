@@ -175,3 +175,20 @@ test("the production main bundle holds no smoke mode or probe; the smoke bundle 
     rmSync(smokeOut, { recursive: true, force: true });
   }
 });
+
+test("npm run dev starts the development bundle on throwaway state: profile and data roots under one temporary root", async () => {
+  const { devLaunch } = await import("../scripts/dev.mjs");
+  const { axisDataRoots } = await import("@axis/daemon-host/main");
+  const pkg = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8"));
+  assert.equal(pkg.scripts.dev, "node scripts/dev.mjs", "the dev script goes through the launcher");
+  const root = join(tmpdir(), "axis-dev-example");
+  const { env, args, dirs } = devLaunch(root, { HOME: "/home/real", USERPROFILE: "C:\\Users\\real", XDG_DATA_HOME: "/home/real/.local/share", LOCALAPPDATA: "C:\\Users\\real\\AppData\\Local", DISPLAY: ":0" });
+  assert.equal(env.DISPLAY, ":0", "the rest of the environment is kept");
+  assert.ok(dirs.every((d) => d.startsWith(root)));
+  assert.deepEqual(args, [`--user-data-dir=${join(root, "profile")}`, join(appDir, "dist", "dev-app", "main.cjs")]);
+  for (const platform of ["linux", "darwin"]) {
+    const roots = axisDataRoots(platform, env, env.HOME);
+    assert.ok(roots.dataDir.startsWith(root) && roots.worktreeRoot.startsWith(root), `${platform}: ${roots.dataDir}`);
+  }
+  assert.equal(env.LOCALAPPDATA, join(root, "data"), "win32 data roots follow LOCALAPPDATA");
+});

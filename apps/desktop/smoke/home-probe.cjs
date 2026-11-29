@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // Mounted home checks (OS-8), run by home.test.mjs as Electron's main script. It loads the DEVELOPMENT bundle's page
-// (dist/dev-app/renderer/index.html: the product's own page and CSP, the fake daemon as its data) in a sandboxed window, once
+// (dist/dev-app/renderer/index.html: the product's own page and its meta CSP, the fake daemon as its data) in a sandboxed window, once
 // per scenario and theme, waits for the home to show what the scenario should, writes a screenshot, reads what the page
 // shows, collects any CSP or Trusted Types report from the console, and prints one line `AXIS_HOME_PROBE <json>`.
 
@@ -26,8 +26,9 @@ const READY = {
 
 async function shoot(win, scenario, theme, reports) {
   nativeTheme.themeSource = theme;
-  // The hostile names are as long as the readers allow (80 and 64 characters): in a narrow window they must wrap, so the
-  // main region's own overflow check below can fail.
+  // The page is loaded as a file, so only its meta CSP applies here, not the axis-app scheme's header CSP (main/hardening.ts).
+  // The hostile names are at the readers' length limits (80 and 64 characters; one longer, or with a control character,
+  // makes the reader refuse the whole reply): in a narrow window they must wrap, so the main region's overflow check can fail.
   win.setContentSize(scenario === "hostile" ? 420 : 1100, 900);
   await win.loadURL("about:blank");
   await win.loadFile(page, { hash: "/home", search: `scenario=${scenario}` });

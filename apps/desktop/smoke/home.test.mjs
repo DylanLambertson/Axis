@@ -86,7 +86,7 @@ test("demo, 999+, unavailable and stale each show what they must", async () => {
     assert.match(r[`demo-${theme}`].text, /billing-service[\s\S]*Local checkout[\s\S]*Quiet: may be waiting for input/);
     assert.match(r[`empty-${theme}`].text, /No projects yet/);
     assert.match(r[`capped-${theme}`].text, /999\+ approvals waiting[\s\S]*999\+ failed runs/);
-    assert.ok((r[`unavailable-${theme}`].text.match(/This could not be read from the service\./g) ?? []).length >= 3, "unavailable parts are said");
+    assert.ok((r[`unavailable-${theme}`].text.match(/could not be read from the service/g) ?? []).length >= 3, "unavailable parts are said");
     assert.match(r[`stale-${theme}`].text, /may be out of date[\s\S]*billing-service/, "stale is said before the rows");
   }
 });

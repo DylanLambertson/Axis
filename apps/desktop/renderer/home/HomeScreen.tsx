@@ -5,7 +5,7 @@
 // A part that could not be read says so, and a stale or shortened home says that first.
 
 import { useId, type ReactNode } from "react";
-import type { AxisHomeTone, AxisSection, IAxisHomeProject, IAxisHomeView, IAxisHomeWorkspace } from "@axis/shell-core";
+import type { AxisHomeTone, AxisSection, IAxisHomeProject, IAxisHomeUnavailableText, IAxisHomeView, IAxisHomeWorkspace } from "@axis/shell-core";
 import { Glyph, type GlyphKind } from "../components/Glyph.js";
 import { Notice } from "../components/Notice.js";
 
@@ -47,7 +47,7 @@ function Workspace({ workspace }: { readonly workspace: IAxisHomeWorkspace }) {
   );
 }
 
-function Project({ project, unavailableText }: { readonly project: IAxisHomeProject; readonly unavailableText: string }) {
+function Project({ project, unavailableText }: { readonly project: IAxisHomeProject; readonly unavailableText: IAxisHomeUnavailableText }) {
   // A generated id, not one built from the daemon's project id.
   const headingId = useId();
   return (
@@ -58,7 +58,7 @@ function Project({ project, unavailableText }: { readonly project: IAxisHomeProj
         </h2>
         <span className={project.trusted ? "axis-tag" : "axis-tag axis-tag--warn"}>{project.trustText}</span>
       </div>
-      {sectionOf(project.attention, unavailableText, (items) =>
+      {sectionOf(project.attention, unavailableText.attention, (items) =>
         items.length === 0 ? null : (
           <ul className="axis-home__attention" aria-label="Needs you">
             {items.map((item) => (
@@ -77,7 +77,7 @@ function Project({ project, unavailableText }: { readonly project: IAxisHomeProj
           ))}
         </ul>
       )}
-      {sectionOf(project.workers, unavailableText, (workers) =>
+      {sectionOf(project.workers, unavailableText.workers, (workers) =>
         workers.length === 0 ? null : (
           <ul className="axis-home__workers" aria-label="Workers">
             {workers.map((w) => (
@@ -99,9 +99,9 @@ export function HomeScreen({ view }: { readonly view: IAxisHomeView }) {
       {view.stale && <Notice notice={{ severity: "warning", text: view.staleText }} />}
       {view.truncatedProjects && <Notice notice={{ severity: "info", text: view.truncatedText }} />}
       <p className="axis-home__approvals">
-        {view.pendingApprovals.state === "ok" ? view.pendingApprovals.value : view.unavailableText}
+        {view.pendingApprovals.state === "ok" ? view.pendingApprovals.value : view.unavailableText.approvals}
       </p>
-      {view.composerRunsUnavailable && <Unavailable text={view.unavailableText} />}
+      {view.composerRunsUnavailable && <Unavailable text={view.unavailableText.composerRuns} />}
       {view.projects.map((p) => (
         <Project key={p.id} project={p} unavailableText={view.unavailableText} />
       ))}

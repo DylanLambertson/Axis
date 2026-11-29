@@ -296,6 +296,6 @@ ul { padding: 0; list-style: none; }
 .axis-home__workspace-name { font-weight: 500; }
 .axis-home__branch, .axis-home__meta { font-family: var(--axis-font-mono); font-size: var(--axis-text-sm); color: var(--axis-text-secondary); }
 .axis-home__meta { display: flex; flex-wrap: wrap; gap: var(--axis-space-3); }
-.axis-home__run-kind { font-size: var(--axis-text-xs); color: var(--axis-text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
+.axis-home__run-kind { flex: none; overflow-wrap: normal; font-size: var(--axis-text-xs); color: var(--axis-text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
 .axis-home__workers { display: flex; flex-wrap: wrap; gap: var(--axis-space-2) var(--axis-space-4); color: var(--axis-text-secondary); }
 .axis-home__worker { display: inline-flex; gap: 6px; align-items: baseline; }

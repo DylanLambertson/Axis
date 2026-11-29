@@ -4,12 +4,14 @@
 // said, and run rows are keyed by kind and id.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
-import { AxisDaemonApi, AxisSnapshotLoader, homeViewOf } from "@axis/shell-core";
+import { AxisDaemonApi, AxisSnapshotLoader, homeViewOf, screenStateOf, type AxisDaemonStatus } from "@axis/shell-core";
 import { AxisFakeDaemonClient, DEMO_SCENARIO, HOSTILE_TEXT_SCENARIO, type AxisFakeScenario } from "@axis/shell-core/testing";
 import { App } from "../renderer/App.js";
+import { RouteScreen } from "../renderer/frame/Screens.js";
 import { HomeScreen } from "../renderer/home/HomeScreen.js";
 
 async function markup(scenario: AxisFakeScenario, setup: (fake: AxisFakeDaemonClient) => void = () => {}): Promise<string> {
@@ -56,6 +58,15 @@ test("the production entry has no daemon client: the home route shows the discon
   assert.doesNotMatch(main, /client=|@axis\/shell-core\/testing/, "main.tsx passes no client and never imports the fake");
 });
 
+test("only the development entry imports the fake daemon: no other renderer source names @axis/shell-core/testing", () => {
+  const root = fileURLToPath(new URL("../../../renderer/", import.meta.url));
+  const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [join(dir, e.name)] : []));
+  const files = walk(root);
+  assert.ok(files.length > 10, "the walk found the renderer");
+  const importers = files.filter((f) => /@axis\/shell-core\/testing/.test(readFileSync(f, "utf8"))).map((f) => relative(root, f));
+  assert.deepEqual(importers, ["dev-main.tsx"]);
+});
+
 test("the demo: projects, the local checkout first, runs and workers; nothing unavailable", async () => {
   const html = await markup(DEMO_SCENARIO);
   assert.ok(html.indexOf("Local checkout") < html.indexOf("fix/proration-rounding"), "the local checkout first");
@@ -63,6 +74,32 @@ test("the demo: projects, the local checkout first, runs and workers; nothing un
     assert.ok(html.includes(text), text);
   }
   assert.doesNotMatch(html, /could not be read|out of date/);
+  assert.match(html, /<span class="axis-tag">Trusted to run<\/span>/, "the trusted cue");
+  assert.match(html, /<span class="axis-tag axis-tag--warn">Untrusted: read only<\/span>/, "the untrusted cue is the warning tag");
+});
+
+test("the home shows only in a usable screen state, even with a snapshot in hand", async () => {
+  const fake = new AxisFakeDaemonClient(DEMO_SCENARIO);
+  const snapshot = await new AxisSnapshotLoader(new AxisDaemonApi(fake)).load({ kind: "ready" });
+  fake.dispose();
+  const statuses: [AxisDaemonStatus, boolean][] = [[{ kind: "down" }, false], [{ kind: "connecting" }, false], [{ kind: "failed", reason: "crash_loop" } as AxisDaemonStatus, false], [{ kind: "ready" }, true], [{ kind: "degraded" }, true]];
+  for (const [status, shown] of statuses) {
+    const html = renderToStaticMarkup(<RouteScreen route="home" screen={screenStateOf({ status, snapshot, secureStorage: "unknown" })} snapshot={snapshot} />);
+    assert.equal(html.includes("axis-home"), shown, status.kind);
+  }
+});
+
+test("with a client, the App follows the client's status and shows no home before a usable read", () => {
+  const activity: [AxisDaemonStatus, RegExp][] = [[{ kind: "down" }, /Not connected/], [{ kind: "connecting" }, /Connecting/], [{ kind: "failed", reason: "crash_loop" } as AxisDaemonStatus, /Service stopped/], [{ kind: "ready" }, /Connecting/]];
+  for (const [status, text] of activity) {
+    const fake = new AxisFakeDaemonClient(DEMO_SCENARIO);
+    fake.setStatus(status);
+    const html = renderToStaticMarkup(<App initialHash="#/home" isMac={false} client={fake} status={{ kind: "ready" }} />);
+    fake.dispose();
+    assert.match(html, text, status.kind);
+    assert.doesNotMatch(html, /axis-home/, `${status.kind}: no home before the first read`);
+    if (status.kind !== "ready") assert.doesNotMatch(html, /Connected</, `${status.kind}: the client's status, not the status prop`);
+  }
 });
 
 test("unavailable parts, a stale home and more projects than shown are each said", async () => {
@@ -72,7 +109,11 @@ test("unavailable parts, a stale home and more projects than shown are each said
     fake.setFailure("axis.runs/1 list", "E_TIMEOUT");
     fake.setFailure("axis.approvals/1 pending", "E_TIMEOUT");
   });
-  assert.equal(unavailable.match(/This could not be read from the service\./g)?.length, 1 + 1 + 2 * 2, "approvals, composer runs, and attention and workers of both projects");
+  const said = (re: RegExp) => unavailable.match(re)?.length ?? 0;
+  assert.equal(said(/Approvals waiting could not be read from the service\./g), 1);
+  assert.equal(said(/Composer runs could not be read from the service: the workspaces below show their CLI runs only\./g), 1, "missing composer runs are said, not silently dropped");
+  assert.equal(said(/What needs you in this project could not be read from the service\./g), 2, "attention of both projects");
+  assert.equal(said(/This project&#x27;s workers could not be read from the service\./g), 2, "workers of both projects");
   const fake = new AxisFakeDaemonClient(DEMO_SCENARIO);
   const loader = new AxisSnapshotLoader(new AxisDaemonApi(fake));
   await loader.load(fake.status);
