@@ -158,3 +158,12 @@ test("the production main bundle holds no smoke mode or probe; the smoke bundle 
     rmSync(smokeOut, { recursive: true, force: true });
   }
 });
+
+test("modules (OS-7): no static edge from the renderer entry reaches a module's files, and only the module table loads one", async () => {
+  const { moduleEdges } = await import("../../../scripts/lint/module-rules.mjs");
+  const isModule = (p) => /(^|\/)packages\/module-[^/]+\//.test(p);
+  const edges = moduleEdges(meta.renderer, isModule, "renderer/modules.ts");
+  assert.ok(edges.reached > 50, `the walk followed the renderer's imports (${edges.reached} inputs)`);
+  assert.deepEqual(edges.eager, [], "no module code in the initial bundle");
+  assert.deepEqual(edges.dynamicFrom, [], "a module loaded from anywhere but the module table");
+});
