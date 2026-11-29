@@ -27,6 +27,19 @@ function ownedDir(adm: Admission, dir: BrokerDir): Promise<BrokerDir> {
   return owned(adm, dir, (close) => ({
     stat: () => dir.stat(),
     fdPath: () => dir.fdPath(),
+    // A durable rename in this directory needs its sync: passed through, as a lookup registered with the owner.
+    ...(dir.sync === undefined
+      ? {}
+      : {
+          sync: async () => {
+            const leave = adm.enter();
+            try {
+              await (dir.sync as () => Promise<void>)();
+            } finally {
+              leave();
+            }
+          },
+        }),
     childBase: () => dir.childBase(),
     // A child lookup goes through this directory's descriptor: registered as pending so settlement cannot close it under it.
     lstatChild: async (raw: Buffer) => {
@@ -70,6 +83,7 @@ export function admittedFs(adm: Admission, inner: BrokerFs = nodeBrokerFs): Brok
       return owned(adm, file, (close) => ({
         stat: () => file.stat(),
         read: (max: number) => file.read(max),
+        ...(file.sync === undefined ? {} : { sync: () => (file.sync as () => Promise<void>)() }),
         write: readOnly,
         truncate: readOnly,
         fdPath: () => file.fdPath(),

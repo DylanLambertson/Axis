@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { z } from "zod";
 import type { AuditEventInput, Redactor } from "@axis/audit";
-import { BrokerError, ToolBroker, createCommandRunner, nodeBrokerFs, type ApprovalRequest, type ToolContext, type ToolDefinition } from "../src/index.js";
+import { BrokerError, ToolBroker, createCommandRunner, nodeBrokerFs, type ApprovalRequest, type BrokerFs, type ToolContext, type ToolDefinition } from "../src/index.js";
 import { canSymlink, makeWorld } from "./helpers.js";
 
 export const worlds: Array<{ cleanup(): void }> = [];
@@ -21,13 +21,13 @@ export interface Rig {
   events: AuditEventInput[];
   requests: ApprovalRequest[];
 }
-export function rig(o: { approve?: (r: ApprovalRequest) => unknown | Promise<unknown>; redactor?: Redactor } = {}): Rig {
+export function rig(o: { approve?: (r: ApprovalRequest) => unknown | Promise<unknown>; redactor?: Redactor; fs?: BrokerFs } = {}): Rig {
   const w = makeWorld();
   worlds.push(w);
   const events: AuditEventInput[] = [];
   const requests: ApprovalRequest[] = [];
   const broker = new ToolBroker({
-    registry: w.registry, fs: nodeBrokerFs, audit: { append: (i) => { events.push(i); return {} as never; } },
+    registry: w.registry, fs: o.fs ?? nodeBrokerFs, audit: { append: (i) => { events.push(i); return {} as never; } },
     runner: createCommandRunner({ killGraceMs: 200 }), parentEnv: () => ({ PATH: process.env["PATH"] ?? "", HOME: w.base }),
     ...(o.approve === undefined ? {} : { approval: { request: async (r) => { requests.push(r); return o.approve?.(r); } } }),
     ...(o.redactor === undefined ? {} : { redactor: o.redactor }),
