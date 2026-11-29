@@ -244,7 +244,7 @@ opened descriptor itself:
     key, so no entry repeats, and the key is the entry's own, so none is skipped. Names added or removed between pages are
     seen or missed by their sort position: there is no snapshot.
 - **Inherited limits:** 16 requests in flight and 100 messages per second (burst 200) per connection, and 64 connections.
-  Files adds no shared file-system work limit in v1: the per-call bounds above cap each request.
+  Files also applies the daemon-wide 32-call admission and settlement limit in section 3.8.
 - **MethodSpecs**, all three: `sideEffect: "read"`, tier 0 (`list`, `stat`) or 1 (`read`), `idempotency: "none"` (so the
   pipeline never keeps a reply, and no content is replayed or stored), timeout 15 s.
 
