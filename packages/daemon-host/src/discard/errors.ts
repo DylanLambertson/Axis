@@ -40,7 +40,8 @@ export function closed(e: unknown): AxisError {
     if (typeof reason === "string" && Object.prototype.hasOwnProperty.call(CODES, reason)) return discardError(reason as DiscardReason);
     if (e.code === "E_INTERNAL" && e.detail["sqlite"] === SQLITE_CONSTRAINT) return discardError("journal_refused");
     if (e.code === "E_INVALID_ARGUMENT") return new AxisError("E_INVALID_ARGUMENT", "The discard request is not valid");
-    if (e.code === "E_NOT_FOUND") return discardError("operation_not_found");
+    // A bare not-found from the journal is its workspace check (every operation and file refusal carries its reason).
+    if (e.code === "E_NOT_FOUND") return discardError("workspace_not_ready");
     if (e.code === "E_UNAVAILABLE") return unavailable(); // a sealed audit writer at shutdown, among others
     return internal();
   }

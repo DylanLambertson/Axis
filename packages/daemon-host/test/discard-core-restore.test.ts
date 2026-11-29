@@ -116,3 +116,23 @@ test("a release that begins while the blob is being read answers release_pending
   journal = r.journal;
   assert.equal(await reason(r.core.readBlob(d.id, d.files[0] as string)), "release_pending");
 });
+
+test("a release that completes while the blob is being read answers backup_released", { skip }, async () => {
+  const base = await coreRig();
+  const d = await discarded(base, "written");
+  await base.store.close();
+  releaseLocks();
+  const { openBackupStore } = await import("../src/bindings/backup-store.js");
+  const { lockFor } = await import("./backup-store-lock.js");
+  const real = await openBackupStore(base.dir, { lock: lockFor(base.dir), uid: process.getuid?.(), platform: "linux" });
+  let journal: CoreRig["journal"] | undefined;
+  const store = { ...real, read: async (op: string, f: string) => {
+    const bytes = await real.read(op, f);
+    journal?.discards.releaseIntent(op);
+    journal?.discards.releaseDone(op);
+    return bytes;
+  } };
+  const r = await coreRig(base.dir, { workspace: base.workspace, store: store as typeof real });
+  journal = r.journal;
+  assert.equal(await reason(r.core.readBlob(d.id, d.files[0] as string)), "backup_released");
+});

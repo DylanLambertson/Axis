@@ -60,7 +60,7 @@ test("the audit allowlist keeps only section 10.4's keys: a path, a hunk id, con
   assert.equal(stored["workspaceId"], "w");
 });
 
-test("a sealed audit writer and a throwing one each roll the whole intent back: no journal row, a closed answer, blobs left for the sweep", { skip }, async () => {
+test("a sealed audit writer and a throwing one each roll the whole intent back: no journal row, a closed answer, no blob left", { skip }, async () => {
   for (const kind of ["sealed", "throwing"] as const) {
     const dir = newDir();
     const seal = createAuditSeal();
@@ -77,7 +77,7 @@ test("a sealed audit writer and a throwing one each roll the whole intent back: 
     const answer = await reason(r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a.ts", before: Buffer.from("x"), afterDigest: D("y") }] }));
     assert.equal(answer, kind === "sealed" ? "E_UNAVAILABLE" : "E_INTERNAL", kind);
     assert.equal(r.journal.discardReads.list(r.workspace).items.length, 0, `${kind}: nothing recorded`);
-    assert.equal(blobs(dir).length, 1, `${kind}: the blob is an orphan`);
+    assert.equal(blobs(dir).length, 0, `${kind}: the refused intent removed its blob`);
     await r.store.close();
     releaseLocks();
     const again = await coreRig(dir, { workspace: r.workspace });
@@ -104,4 +104,79 @@ test("a workspace not READY refuses before any effect", { skip }, async () => {
   assert.equal(await reason(r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("x"), afterDigest: D("y") }] })), "workspace_not_ready");
   assert.equal(await reason(r.core.beginDiscard({ workspaceId: "no-such", hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("x"), afterDigest: D("y") }] })), "workspace_not_ready");
   assert.deepEqual(blobs(r.dir), []);
+});
+
+test("every argument is checked before any blob: a bad digest, path or hunk count, a non-byte backup, a file over 1 MiB", { skip }, async () => {
+  const r = await coreRig();
+  const one = (over: Record<string, unknown>, top: Record<string, unknown> = {}): Promise<unknown> =>
+    r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a.ts", before: Buffer.from("x"), afterDigest: D("y"), ...over }], ...top } as never);
+  for (const [over, top] of [[{ afterDigest: "nope" }, {}], [{ path: "" }, {}], [{ path: "a\0b" }, {}], [{ before: "secret text" }, {}], [{ before: [1, 2] }, {}], [{ before: new Uint16Array(2) }, {}], [{}, { hunkCount: 0 }], [{}, { secretFindingCount: -1 }]] as const) {
+    assert.equal(await reason(one(over, top)), "not_allowed", JSON.stringify([over, top]));
+  }
+  assert.equal(await reason(r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("x"), afterDigest: D("y") }, { path: "a", before: Buffer.from("z"), afterDigest: D("y") }] })), "not_allowed", "one path twice");
+  assert.equal(await reason(r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("x"), afterDigest: D("y") }, { path: "b", before: new Uint8Array(1024 * 1024 + 1), afterDigest: D("y") }] })), "backup_quota", "a file over 1 MiB");
+  assert.deepEqual(blobs(r.dir), [], "nothing reached the store");
+});
+
+test("a refusal or failure after some blobs removes them: the store failing midway, a busy workspace, a workspace leaving READY", { skip }, async () => {
+  const dir = newDir();
+  const base = await coreRig(dir);
+  let fail = 0;
+  let onPut = (): void => undefined;
+  const store = { ...base.store, put: async (...a: Parameters<typeof base.store.put>) => {
+    if (fail > 0 && --fail === 0) throw Object.assign(new Error("EIO"), { name: "StoreRefusal" });
+    const p = await base.store.put(...a);
+    onPut();
+    return p;
+  } };
+  const r = await coreRig(dir, { workspace: base.workspace, store: store as typeof base.store });
+  const two = (): Promise<unknown> => r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("aaaa"), afterDigest: D("y") }, { path: "b", before: Buffer.from("bbbb"), afterDigest: D("y") }] });
+  fail = 2;
+  assert.equal(await reason(two()), "E_UNAVAILABLE");
+  assert.deepEqual(blobs(dir), [], "the first blob was removed");
+  const first = await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "z", before: Buffer.from("z"), afterDigest: D("z") }] });
+  assert.equal(await reason(two()), "operation_busy");
+  assert.equal(blobs(dir).length, 1, "only the open operation's blob");
+  r.core.settle(first.operationId, () => "after");
+  onPut = () => {
+    onPut = () => undefined; // once: the workspace leaves READY after the first blob
+    r.journal.transitionWorkspace(r.workspace, "REMOVING");
+  };
+  assert.equal(await reason(two()), "workspace_not_ready", "checked again in the transaction");
+  assert.equal(blobs(dir).length, 1);
+});
+
+test("a store that cannot read is unavailable, not a lost backup", { skip }, async () => {
+  const dir = newDir();
+  const base = await coreRig(dir);
+  const { operationId, fileIds } = await base.core.beginDiscard({ workspaceId: base.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("x"), afterDigest: D("y") }] });
+  const store = { ...base.store, read: () => Promise.reject(Object.assign(new Error("x"), { name: "StoreRefusal", reason: "unavailable" })) };
+  const r = await coreRig(dir, { workspace: base.workspace, store: store as typeof base.store });
+  assert.equal(await reason(r.core.readBlob(operationId, fileIds[0] as string)), "E_UNAVAILABLE");
+});
+
+test("the journal's side of the quota is checked again in the transaction: another call's commit during the blobs counts", { skip }, async () => {
+  const dir = newDir();
+  const base = await coreRig(dir);
+  let crowded = false;
+  const journal = new Proxy(base.journal, {
+    get(t, k) {
+      if (k !== "discardReads") {
+        const v = Reflect.get(t, k) as unknown;
+        return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v; // the journal's private fields need the real `this`
+      }
+      const reads = t.discardReads;
+      return new Proxy(reads, { get: (rt, rk) => (rk === "retained" ? (w: string) => (crowded ? { operations: 1_000, bytes: 0 } : rt.retained(w)) : Reflect.get(rt, rk).bind?.(rt) ?? Reflect.get(rt, rk)) });
+    },
+  });
+  const store = { ...base.store, put: async (...a: Parameters<typeof base.store.put>) => {
+    const p = await base.store.put(...a);
+    crowded = true; // another call's operations committed while this one wrote its blobs
+    return p;
+  } };
+  const { createDiscardCore } = await import("../src/discard/core.js");
+  const { withTransaction } = await import("@axis/audit");
+  const core = createDiscardCore({ journal, audit: { append: (e) => base.log.append(e) }, transact: (fn) => withTransaction(base.db, fn), store: store as typeof base.store });
+  assert.equal(await reason(core.beginDiscard({ workspaceId: base.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("x"), afterDigest: D("y") }] })), "backup_quota");
+  assert.deepEqual(blobs(dir), []);
 });
