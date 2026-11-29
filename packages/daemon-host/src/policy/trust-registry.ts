@@ -5,7 +5,7 @@ import type { TrustRegistry, TrustRevocation, TrustRevocationSource, TrustSubjec
 export const MAX_TRUST_ENTRIES = 4096;
 /** Revokes a listener may queue during one dispatch (review nit 1); past it the registry latches saturated. */
 export const MAX_QUEUED_REVOKES = 32;
-/** Nested revokes one outermost `set` may drain in total, over the whole chain (DC-3c code review 2 N1); past it: saturated. */
+/** Nested revokes one outermost `set` may drain in total, over the whole chain (DC-3c); past it: saturated. */
 export const MAX_DRAINED_REVOKES = 256;
 
 const ID = /^[A-Za-z0-9._:-]{1,64}$/;
@@ -75,7 +75,7 @@ export class InMemoryTrustRegistry implements TrustRegistry, TrustRevocationSour
   #events: TrustRevocation[] = [];
 
   /**
-   * Delivers `revocation`, then every revoke queued during a dispatch, ITERATIVELY at the outermost call (DC-3c code review 2 N1):
+   * Delivers `revocation`, then every revoke queued during a dispatch, ITERATIVELY at the outermost call (DC-3c, constant stack depth):
    * nothing recurses, so no chain can overflow the stack. Each dispatch takes a snapshot of the listeners; one disposed before its
    * turn is skipped; each throw is caught on its own. The queued revokes are recorded in order, each dispatched in its own turn; a
    * queued one may queue more, within MAX_QUEUED_REVOKES per dispatch and MAX_DRAINED_REVOKES over the whole chain. Past either

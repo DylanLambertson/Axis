@@ -27,7 +27,7 @@ The registry has no project identity and no event. This note adds both, as far a
 - **The registry's state is changed first,** so a listener that reads `isRevoked` sees the revoke.
 - **Re-entrancy (review 1 S1; the code review's nit 1): a grant is refused, a revoke is deferred.**
   - A GRANT asked for while listeners are being notified throws (`RangeError`) and records nothing, so it cannot overtake the revoke being delivered.
-  - A REVOKE asked for then is never dropped (dropping it would fail open). It is queued and, right after the current dispatch completes, recorded and dispatched in its own turn. The outermost `set` drains every queued revoke in a loop, never by recursion (code review 2 N1), so a chain runs at a constant stack depth; it is bounded at 32 per dispatch and 256 over the whole chain, and past either bound the registry latches saturated and delivers `all` once.
+  - A REVOKE asked for then is never dropped (dropping it would fail open). It is queued and, right after the current dispatch completes, recorded and dispatched in its own turn. The outermost `set` drains every queued revoke in a loop, never by recursion, so a chain runs at a constant stack depth; it is bounded at 32 per dispatch and 256 over the whole chain, and past either bound the registry latches saturated and delivers `all` once.
   - The queue holds at most 32. One more latches the registry saturated (every subject revoked) and delivers `all` right after the dispatch: fail closed.
   - No daemon listener calls `set`. The supervisor's `trust.set` arrives from the event loop, never inside a dispatch, so this path is reachable only by a bug.
 - **The listener list:**

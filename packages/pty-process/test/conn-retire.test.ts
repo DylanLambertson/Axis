@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // DC-3b (terminal-data-broker.md section 5): retirement is monotonic in the pty process. `drop-conn` retires a name whether or not
 // its port has arrived: a later `pty-data` under it is refused, a later grant naming it is ignored, and its served channel is closed.
-// The daemon's control channel and main's hand-over arrive on independent channels, so the drop can come first (review 1 B1). Every
+// The daemon's control channel and main's hand-over arrive on independent channels, so the drop can come first. Every
 // hand-over is answered on the control channel (`conn-served` or `conn-refused`), a served channel that closes on its own is reported
 // (`conn-closed`), and a new control channel first hears the open channels' names (`conns`). The late hand-over tests use a real
 // Node MessagePort for the data channel and send the control `grant` directly, so no daemon-side check can mask the schedule.
@@ -64,11 +64,11 @@ test("the schemas: drop-conn on the control channel only; the four reports are s
   assert.equal(connReply.safeParse({ t: "conns", live: ["a", "b"], extra: 1 }).success, false);
 });
 
-test("review 1 B1: grant, then drop, then the delayed pty-data: the late port is refused, gets no attach, no output and no write", async (t) => {
+test("late hand-over: grant, then drop, then the delayed pty-data: the late port is refused, gets no attach, no output and no write", async (t) => {
   await lateHandover(t, "grant-drop");
 });
 
-test("review 1 B1: drop before the grant, then the delayed pty-data: refused the same way", async (t) => {
+test("late hand-over: drop before the grant, then the delayed pty-data: refused the same way", async (t) => {
   await lateHandover(t, "drop-grant");
 });
 

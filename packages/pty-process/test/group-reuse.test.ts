@@ -115,7 +115,7 @@ test("an exit settled because the channel closed (not reported) leaves the group
   assert.equal(killed(s, 4242), true);
 });
 
-test("DC-3c code review 3 N3: an exit settled because the port was disposed (not reported) leaves the group ours: a later direct kill still signals it", async () => {
+test("DC-3c: an exit settled because the port was disposed (not reported) leaves the group ours: a later direct kill still signals it", async () => {
   const s = port(() => true); // the pid held, and the exit never reported: it may be our live leader
   const h = await spawned(s, 4242);
   s.procs.unkillable.add(4242); // survives the dispose-time kill

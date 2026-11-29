@@ -122,7 +122,7 @@ test("a throwing listener is caught on its own: the record stands, the others ru
   assert.equal(reg.isRevoked({ windowId: "w1" }), true);
 });
 
-test("PR review nit 1: a throwing error hook during a nested drain stops nothing: every recorded revoke is still delivered", () => {
+test("a throwing error hook during a nested drain stops nothing: every recorded revoke is still delivered", () => {
   const reg = new InMemoryTrustRegistry({
     onListenerError: () => {
       throw new Error("hook");
@@ -142,7 +142,7 @@ test("PR review nit 1: a throwing error hook during a nested drain stops nothing
   assert.ok(["w1", "w2", "w3"].every((windowId) => reg.isRevoked({ windowId })));
 });
 
-test("code review 2 N1: a chain of nested revokes drains iteratively at the outermost dispatch, at a constant stack depth", () => {
+test("a chain of nested revokes drains iteratively at the outermost dispatch, at a constant stack depth", () => {
   const reg = new InMemoryTrustRegistry();
   const heard: string[] = [];
   const depths = new Set<number>();
@@ -167,7 +167,7 @@ test("code review 2 N1: a chain of nested revokes drains iteratively at the oute
   assert.equal(depths.size, 1, "every dispatch ran at the same stack depth: nothing recursed");
 });
 
-test("code review 2 N1: past MAX_DRAINED_REVOKES over the whole chain the registry latches saturated and notifies all once", () => {
+test("past MAX_DRAINED_REVOKES over the whole chain the registry latches saturated and notifies all once", () => {
   const reg = new InMemoryTrustRegistry();
   let windows = 0;
   let alls = 0;

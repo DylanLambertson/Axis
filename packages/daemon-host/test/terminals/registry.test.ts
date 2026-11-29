@@ -225,7 +225,7 @@ test("a host-wide cap of 16 plain terminals, under the pty process's 64, so a fl
   assert.ok(MAX_PLAIN_TERMINALS < 64, "well under the pty process's own bound (DEFAULT_MAX_TERMINALS)");
 });
 
-test("code review 2 N2: the host-wide cap counts PENDING reservations: 16 unpublished, the 17th refused, a definitive failure frees one", () => {
+test("the host-wide cap counts PENDING reservations: 16 unpublished, the 17th refused, a definitive failure frees one", () => {
   const port = new FakeTerminalPort();
   const reg = new TerminalRegistry({ port });
   const ops: TerminalOp[] = [];

@@ -391,7 +391,7 @@ export function createPtyProcessPort(options: PtyProcessPortOptions): PtyProcess
         // DC-3a review S1: no `exit` can come any more (a replaced port, or a shutdown), so say so with an unknown exit, as a channel
         // close does: the owner ends its record and does not kill it again. This client itself does NOT refuse a later direct
         // `kill()`: an unknown exit leaves the group ours (the leader may still run), so such a kill signals the recorded id without a
-        // check (DC-3c code review 3 N1; terminal-trust-revocation.md 6.3). Only a pidfd taken at spawn would close that.
+        // check (DC-3c, terminal-trust-revocation.md 6.3). Only a pidfd taken at spawn would close that.
         for (const t of terms.values()) settleExit(t, { exitCode: null, signal: null });
       }
       subs.forEach((s) => s.dispose());
