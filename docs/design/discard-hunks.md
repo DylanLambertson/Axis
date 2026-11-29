@@ -241,7 +241,9 @@ what it recognises.
   exist to prevent.
 - Instead, OS-15 offers "discard and delete the undo copy" for a `secretInBackup` operation: the discard, then, after it
   succeeded, `releaseBackup` with its native confirmation (explicit consent). The second copy lives until that release.
-  If the release fails or is declined, the UI says the copy still exists and offers it again.
+  If the release is declined, the UI says the copy still exists. If it fails after its intent was recorded, the UI says
+  the copy MAY NO LONGER EXIST: the deletion may already have happened, and the release is completed at the next
+  settlement.
 
 ### 9.3 Responsiveness, capacity, failure
 
@@ -275,6 +277,14 @@ what it recognises.
   1. **Intent (journal, one transaction):** the operation's `release` state becomes `pending`, and the release's `start`
      audit row is written. The tier-4 approval is consumed here. From now on the operation is unresolved (section 10.1),
      and its backup counts as gone: restore refuses `backup_released`.
+
+     **Approval versus replay.**
+     - A crash BEFORE the intent commits consumes nothing and deletes nothing. The request key's outcome is unknown to
+       the pipeline, and a new release needs a new native approval (the challenge does not survive the daemon).
+     - A crash AFTER the intent commits: the release is completed by settlement from the recorded intent, without any new
+       approval. The same request key then answers from the pipeline (stored reply, or `outcome-unknown`).
+     - A NEW release call for that operation still needs its own native approval, because the method is tier 4. It deletes
+       nothing more, and answers `released: true` once settled.
   2. **Deletion (backup store, worker, one transaction):** the operation's blobs are deleted with `secure_delete=ON`, and
      in the same transaction the store's own `compaction_due` row is set. Deleting what is already gone is a no-op, so this
      step can be repeated.
@@ -470,9 +480,9 @@ reads; `discardHunks` with the core `discardPlan`.
 
 ## 13. Residuals
 
-Allocation, checked 2026-11-28 against main 04ad1baa (whose register holds RR-101 and RR-107) and the open branches:
-RR-102 to RR-104 and RR-113 are this note's; RR-105 and RR-106 DC-1a's; RR-108 and RR-109 PV-N2's; RR-110 DC-3b's; RR-111
-OS-3p's; RR-112 OS-7's. Each number is rechecked when the code registers it.
+Allocation, checked 2026-11-29 against main and the open branches: RR-102 to RR-104 and RR-113 are this note's; RR-105,
+RR-106 and RR-115 DC-1a's; RR-108 and RR-109 PV-N2's; RR-110 DC-3b's; RR-111 OS-3p's; RR-112 OS-7's; RR-114 OS-3b's. Each
+number is rechecked when the code registers it.
 
 - **RR-102:** xattrs and ACLs are not kept; undo is of bytes.
 - **RR-103:** late races and platform limits:
