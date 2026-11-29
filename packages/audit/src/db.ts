@@ -6,6 +6,22 @@ import { AxisError } from "./errors.js";
 
 export type { DatabaseSync };
 
+/**
+ * Native extension loading is disabled for the whole process, at run time. A static check pins spellings, not reachability:
+ * any database instance reaches its class through `.constructor`, so a check that names `DatabaseSync` alone cannot close
+ * it. Before this module opens anything, the two methods that load a native library are replaced on the prototype by
+ * throwing, non-writable, non-configurable stubs (no later definition, assignment or instance override replaces them; the
+ * rest of the prototype stays as Node made it). Only this file may import node:sqlite as a value
+ * (scripts/code-oss/sqlite-rules.mjs), so no other module can hold the originals first. Re-checked on every Node upgrade
+ * by packages/audit/test/native-load.test.ts.
+ */
+const refuseNative = Object.freeze(function refuseNative(): never {
+  throw new Error("native extension loading is disabled");
+});
+for (const name of ["loadExtension", "enableLoadExtension"]) {
+  Object.defineProperty(DatabaseSync.prototype, name, { value: refuseNative, writable: false, configurable: false, enumerable: false });
+}
+
 /** The file system calls the directory safety check makes; tests inject their own to simulate another owner. */
 export interface DirectoryFs {
   lstat(path: string): { readonly mode: number; readonly uid: number; isSymbolicLink(): boolean };
