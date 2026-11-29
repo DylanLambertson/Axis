@@ -157,13 +157,19 @@ export function registerRendererIpc<P, E extends RendererIpcEvent>(deps: Rendere
       } catch {
         answered = Promise.resolve(undefined);
       }
+      // A parsed request always gets an answer (its nonce passed the parser): a refusal or a failure of the actions is the closed
+      // `unavailable`, so the renderer never waits out its bound. Only a request that did not parse gets nothing (no trusted nonce).
+      const unavailable = (why: string): void => {
+        emit("dropped", IPC_CHANNELS.projectAction, why);
+        reply(admitted, IPC_REPLY_CHANNELS.projectAction, { nonce: request.nonce, outcome: "unavailable" });
+      };
       void answered.then(
         (result) => {
-          if (result === undefined) return emit("dropped", IPC_CHANNELS.projectAction, "refused");
+          if (result === undefined) return unavailable("refused");
           emit("project_action", IPC_CHANNELS.projectAction);
           reply(admitted, IPC_REPLY_CHANNELS.projectAction, result);
         },
-        () => emit("dropped", IPC_CHANNELS.projectAction, "failed"),
+        () => unavailable("failed"),
       );
     });
   notAvailable(IPC_CHANNELS.terminalPort, IPC_REPLY_CHANNELS.terminalPort, (p) => parse.terminalPort(p));

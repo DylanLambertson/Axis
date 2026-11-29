@@ -29,6 +29,7 @@ export * from "./frame/axisScreenState.js";
 export * from "./home/axisHomeModel.js";
 export * from "./projects/axisProjectActions.js";
 export * from "./projects/axisProjectActionsService.js";
+export * from "./projects/axisOwnProjectActions.js";
 export * from "./view/axisView.js";
 export * from "./view/axisViewState.js";
 export * from "./workspaces/axisDaemonNotice.js";

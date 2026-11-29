@@ -75,7 +75,7 @@ test("the home is text nodes only: hostile names shown as text, no element, hand
     assert.match(s.text, /<b onclick="x\(\)">Fixer<\/b>/);
     assert.deepEqual(s.handlers, [], "no handler attribute in the home");
     assert.deepEqual(s.urlAttributes, [], "no URL attribute in the home");
-    assert.deepEqual(s.elements.filter((e) => !["div", "p", "span", "ul", "li", "section", "h2"].includes(e)), [], `only the component's elements: ${s.elements}`);
+    assert.deepEqual(s.elements.filter((e) => !["div", "p", "span", "ul", "li", "section", "h2", "button"].includes(e)), [], `only the component's elements: ${s.elements}`);
     assert.equal(s.bidi, false, "no bidi control on the page");
   }
 });
@@ -89,4 +89,18 @@ test("demo, 999+, unavailable and stale each show what they must", async () => {
     assert.ok((r[`unavailable-${theme}`].text.match(/could not be read from the service/g) ?? []).length >= 3, "unavailable parts are said");
     assert.match(r[`stale-${theme}`].text, /may be out of date[\s\S]*billing-service/, "stale is said before the rows");
   }
+});
+
+test("the project actions: a click asks the (fake) main, shows and announces the closed outcome, and changes no row ahead of a read", async () => {
+  const r = await result();
+  assert.equal(r.trustClick.clicked, true, "Trust to run… was there and live");
+  assert.equal(r.trustClick.shown, true, "the outcome sentence appeared");
+  assert.match(r.trustClick.live, /The repository is trusted to run\./, "and was announced in the live region");
+  assert.match(r.trustClick.text, /docs-site[\s\S]*Untrusted: read only/, "the row still says what the daemon said (no optimistic state)");
+  assert.equal(r.addClick.clicked, true, "Add project was live on the empty home");
+  assert.equal(r.addClick.shown, true);
+  assert.equal(r.untrustClick.clicked, true, "Stop trusting was there and live");
+  assert.equal(r.untrustClick.shown, true);
+  assert.match(r.untrustClick.text, /billing-service[\s\S]*Trusted to run/, "the row still says what the daemon said");
+  assert.deepEqual(r.clickReports, [], "CSP and Trusted Types stay quiet");
 });

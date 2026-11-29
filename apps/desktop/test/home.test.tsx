@@ -32,7 +32,8 @@ test("hostile names are text: markup escaped, no element or attribute from them,
   assert.match(html, /data:text\/html,&lt;script&gt;alert\(1\)&lt;\/script&gt;d{40}/, "a data URL holding a script is plain text");
   // Every attribute value in the home is one the component wrote: classes, aria labels, generated ids.
   for (const [, name, value] of html.matchAll(/ ([a-z-]+)="([^"]*)"/g)) {
-    assert.ok(["class", "aria-label", "aria-labelledby", "aria-hidden", "id", "role"].includes(name!), `attribute ${name}`);
+    assert.ok(["class", "aria-label", "aria-labelledby", "aria-hidden", "id", "role", "tabindex"].includes(name!), `attribute ${name}`);
+    if (name === "tabindex") assert.equal(value, "-1", "the project heading takes focus after a project action, never a tab stop");
     assert.doesNotMatch(value!, /billing|Fixer|data:text/, `attribute ${name} carries no daemon text`);
   }
 });
