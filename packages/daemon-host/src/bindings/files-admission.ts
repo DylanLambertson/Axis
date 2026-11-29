@@ -74,21 +74,30 @@ export interface OwnedDir {
   readonly anchor: RootAnchor;
 }
 
+/** Anything a call owns and must close: a file handle, or a broker file, directory or enumeration it opened. */
+export interface Owned {
+  close(): Promise<void>;
+}
+
 /** One call's descriptors and their settlement (section 3.8). */
 export class Admission {
-  readonly #handles = new Set<FileHandle>();
-  readonly #closed = new Set<FileHandle>();
+  readonly #handles = new Set<Owned>();
+  readonly #closed = new Set<Owned>();
   #closing = false;
   #pending = 0;
   #idle: Array<() => void> = [];
   #settling: Promise<void> | undefined;
+  #peak = 0;
   readonly #release: () => void;
+  /** The project this call is charged to; admission refuses any other project (the per-project limit depends on it). */
+  readonly projectId: string;
   /** Close calls made, per handle: a test asserts each is exactly one. */
-  readonly closes = new Map<FileHandle, number>();
+  readonly closes = new Map<Owned, number>();
 
   /** `projectId` is the call's project (a workspace's own project), charged against the per-project limit. */
   constructor(limit: FilesCallLimit, projectId: string) {
     this.#release = limit.acquire(projectId);
+    this.projectId = projectId;
   }
 
   get live(): boolean {
@@ -96,6 +105,10 @@ export class Admission {
   }
   get open(): number {
     return this.#handles.size;
+  }
+  /** The most descriptors this call held at once (section 3.8: never more than 8). */
+  get peak(): number {
+    return this.#peak;
   }
   get pending(): number {
     return this.#pending;
@@ -115,7 +128,7 @@ export class Admission {
   }
 
   /** Adopts a handle the call opened. A handle that arrives after closing began is closed at once (a late open). */
-  async adopt(h: FileHandle): Promise<FileHandle> {
+  async adopt<T extends Owned>(h: T): Promise<T> {
     if (this.#closing) {
       await this.#closeOnce(h);
       throw new AdmissionRefusal("E_UNAVAILABLE", "anchor_closed");
@@ -125,6 +138,7 @@ export class Admission {
       throw new AdmissionRefusal("E_UNAVAILABLE", "budget");
     }
     this.#handles.add(h);
+    this.#peak = Math.max(this.#peak, this.#handles.size);
     return h;
   }
 
@@ -145,12 +159,12 @@ export class Admission {
   }
 
   /** Closes one adopted handle early (a transient read), exactly once, and gives its budget back. */
-  async settleOne(h: FileHandle): Promise<void> {
+  async settleOne(h: Owned): Promise<void> {
     this.#handles.delete(h);
     await this.#closeOnce(h);
   }
 
-  async #closeOnce(h: FileHandle): Promise<void> {
+  async #closeOnce(h: Owned): Promise<void> {
     if (this.#closed.has(h)) return;
     this.#closed.add(h);
     this.closes.set(h, (this.closes.get(h) ?? 0) + 1);
@@ -244,6 +258,8 @@ async function samePlace(path: string, dir: OwnedDir): Promise<void> {
 
 async function boundProject(deps: AdmissionDeps, projectId: string, adm: Admission): Promise<{ readonly row: NonNullable<ReturnType<AdmissionJournal["getProject"]>>; readonly dir: OwnedDir; check(): Promise<void> }> {
   if (deps.platform !== "linux" || process.platform !== "linux") throw unavailable();
+  // The call's slot must be charged to the project admitted, or one dead mount could escape the per-project limit.
+  if (adm.projectId !== projectId) throw unavailable();
   const row = deps.journal.getProject(projectId);
   if (row === undefined || row.commonDir === null || row.gitDirId === null) throw notFound();
   step(deps);
@@ -316,7 +332,6 @@ export async function admitWorkspace(deps: AdmissionDeps, workspaceId: string, a
   const commonDir = p.row.commonDir as string;
   step(deps);
   const common = await adm.openDir(commonDir).catch(own);
-  if (common.id !== p.row.gitDirId) throw notFound();
   step(deps);
   const wt = await adm.openDir(root).catch(own);
   const target = GITDIR.exec(await readSmall(wt.fd, ".git", adm).catch(own))?.[1];
@@ -343,8 +358,10 @@ export async function admitWorkspace(deps: AdmissionDeps, workspaceId: string, a
       });
       const c = await at(common.fd);
       if (c.path !== commonDir || c.id !== p.row.gitDirId) throw notFound();
+      // The descriptor's path ties it to its name; the name's own identity, looked up now, must be the descriptor's.
       const a = await at(admin.fd);
-      if (a.path !== adminPath || a.id !== admin.id) throw notFound();
+      const named = await lstat(adminPath, { bigint: true }).then(idOf, () => undefined);
+      if (a.path !== adminPath || named !== admin.id) throw notFound();
       await samePlace(root, wt);
       const text = (await readSmall(admin.fd, "commondir", adm).catch(own)).trim();
       if (posix.resolve(adminPath, text) !== commonDir) throw notFound();

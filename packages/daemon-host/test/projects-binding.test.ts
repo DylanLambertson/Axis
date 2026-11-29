@@ -128,3 +128,12 @@ test("the default filesystem reads inodes as bigints (no digit lost on a large i
   const s = await nodeBindingFs.lstat(repo(t));
   assert.equal(typeof s.ino, "bigint");
 });
+
+test("a binding read removes its abort listener when it settles, so one long-lived signal collects none", async () => {
+  const { EventEmitter } = await import("node:events");
+  const getEventListeners = (t: EventTarget, n: string): unknown[] => (EventEmitter as unknown as { getEventListeners(t: EventTarget, n: string): unknown[] }).getEventListeners(t, n);
+  const ac = new AbortController();
+  const quick: BindingFs = { realpath: async (p) => p, lstat: async () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); } };
+  for (let i = 0; i < 20; i++) await readRepositoryBinding("/gone/repo", { fs: quick, signal: ac.signal, uid: 1, platform: "linux" });
+  assert.equal(getEventListeners(ac.signal, "abort").length, 0);
+});
