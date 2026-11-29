@@ -12,11 +12,14 @@
 // - a missing test file, a spawn error, a timeout or a signal is an ERROR, never counted as "killed". The tests run with
 //   --test-force-exit, so a mutant that fails its tests but leaves a handle open (a hung socket) still ends and counts as
 //   killed by its failing tests, not by the clock.
+// - before any mutant, each distinct test list runs once on the unmutated files and must pass: a list that fails on its own
+//   (a missing export condition, a broken import) is an ERROR, never a kill. `nodeArgs` go before `--test` (e.g.
+//   `--conditions=test` for a test that reaches a test-only export).
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
 /** Runs `mutants` and exits 0 only when every plain mutant is killed and every equivalent survives. */
-export function runMutants({ root, files, tests, mutants, timeoutMs = 300_000 }) {
+export function runMutants({ root, files, tests, mutants, timeoutMs = 300_000, nodeArgs = [] }) {
   for (const [k, list] of Object.entries(tests)) {
     for (const t of list) {
       const path = t.startsWith("/") ? t : `${root}/${t}`;
@@ -24,6 +27,14 @@ export function runMutants({ root, files, tests, mutants, timeoutMs = 300_000 })
         console.log(`ERROR   test file for ${k} is missing: ${t}`);
         process.exit(2);
       }
+    }
+  }
+  const runTests = (list) => spawnSync(process.execPath, [...nodeArgs, "--test", "--test-force-exit", "--test-timeout=60000", ...list], { cwd: root, encoding: "utf8", timeout: timeoutMs });
+  for (const list of new Set(Object.values(tests).map((l) => JSON.stringify(l)))) {
+    const r = runTests(JSON.parse(list));
+    if (r.status !== 0) {
+      console.log(`ERROR   the unmutated tests fail: ${list}`);
+      process.exit(2);
     }
   }
   const orig = Object.fromEntries(Object.entries(files).map(([k, f]) => [k, readFileSync(f, "utf8")]));
@@ -37,7 +48,7 @@ export function runMutants({ root, files, tests, mutants, timeoutMs = 300_000 })
         continue;
       }
       writeFileSync(files[f], orig[f].replace(from, to));
-      const r = spawnSync(process.execPath, ["--test", "--test-force-exit", "--test-timeout=60000", ...tests[f]], { cwd: root, encoding: "utf8", timeout: timeoutMs });
+      const r = runTests(tests[f]);
       writeFileSync(files[f], orig[f]);
       if (r.error !== undefined || r.signal !== null || r.status === null) {
         console.log(`ERROR   ${name} (${r.error?.code ?? r.signal ?? "no exit status"})`);
@@ -54,7 +65,9 @@ export function runMutants({ root, files, tests, mutants, timeoutMs = 300_000 })
           tally.equivalent++;
         }
       } else if (killed) {
-        console.log(`killed  ${name}`);
+        // Which test failed, so a kill by a flaky timing is visible as one.
+        const by = /^\s*✖ (.+?)(?: \(\d[\d.]*m?s\))?$/m.exec(r.stdout ?? "")?.[1];
+        console.log(`killed  ${name}${by === undefined ? "" : `  [by: ${by}]`}`);
         tally.killed++;
       } else {
         console.log(`SURVIVED ${name}`);

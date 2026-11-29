@@ -106,7 +106,7 @@ test("a name that is an Object.prototype key round-trips (the per-name state is 
 });
 
 test("a put the daemon never sent (8 already outstanding) is certain: refused as busy, with no reconciling get", async () => {
-  const r = rig({ budgetMs: { meta: 60_000 }, maxOutstanding: 64 }, 1_500);
+  const r = rig({ budgetMs: { meta: 60_000 }, maxOutstanding: 64, maxRunning: 64, maxQueued: 64 }, 1_500);
   r.main.workMs = (op) => (op === "meta" ? Infinity : 0);
   const held = Array.from({ length: 8 }, (_, i) => r.backend.meta(`m${i}`));
   for (const p of held) p.catch(() => undefined);
