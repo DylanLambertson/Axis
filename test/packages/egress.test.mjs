@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isEgressFile, unsafeForms } from "../../scripts/code-oss/stage-ast.mjs";
 import { checkStagedFile } from "../../scripts/code-oss/stage-verify.mjs";
-import { PROVIDERS_IMPORTERS, violation } from "./imports.test.mjs";
+import { PROVIDERS_IMPORTERS, violation } from "./imports-rules.mjs";
 
 const packagesDir = fileURLToPath(new URL("../../packages/", import.meta.url));
 const hostDir = join(packagesDir, "daemon-host");
