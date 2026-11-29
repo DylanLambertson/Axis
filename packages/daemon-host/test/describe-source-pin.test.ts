@@ -14,6 +14,7 @@ const ALLOWED = new Set([
   "packages/daemon-host/src/control/client.ts", // the host's inbound router
   "packages/daemon-host/src/projects/control.ts", // the handler
   "packages/daemon-host/src/supervisor.ts", // sendProject, the only sender
+  "packages/daemon-host/src/main/own-project-actions.ts", // OS-3b part B: builds it; its `send` is sendProject (pinned below)
 ]);
 
 function sources(dir: string, out: string[] = []): string[] {
@@ -31,4 +32,8 @@ test("only the supervisor's sendProject (and the host's own schema, router and h
   assert.ok(files.length > 100, `the walk found the sources (${files.length})`);
   const naming = files.map((f) => relative(REPO, f)).filter((f) => /["'`]projects\.describe["'`]/.test(readFileSync(join(REPO, f), "utf8")));
   assert.deepEqual(naming.sort(), [...ALLOWED].sort());
+  // The own shell's project actions post only through the supervisor's sendProject.
+  const main = readFileSync(join(REPO, "apps/desktop/main/main.ts"), "utf8");
+  assert.ok(main.includes("send: (message) => live.supervisor.sendProject(message),"), "main's project actions send through sendProject");
+  assert.equal((main.match(/createOwnProjectActions\(/g) ?? []).length, 1, "one set of project actions");
 });
