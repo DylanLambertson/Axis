@@ -72,6 +72,8 @@ async function digestOf(file: BrokerFile, max: number): Promise<string | undefin
  *    write there (the temporary file has to be in the destination too), so nothing is gained.
  */
 export async function swapContained(deps: ContainDeps, worktreeId: string, path: string, data: Uint8Array, o: SwapOptions): Promise<SwapResult> {
+  // The compare-and-swap is the composer's path-based writer; an anchored root (DC-1a) is never given to it.
+  if (deps.anchor !== undefined) throw invalid("invalid-call", "the compare-and-swap does not take an anchored root");
   const max = checkLimit(o.maxBytes);
   if (!(data instanceof Uint8Array) || data.length > max) throw denied("too-large", "the content is larger than the limit");
   const base = o.base;
