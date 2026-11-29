@@ -11,11 +11,11 @@ import { join } from "node:path";
 import { ALLOWED, scanDaemonCalls } from "../../scripts/lint/daemon-call-rule.mjs";
 import { PORT_MODULES, READER_CHECKED_FIELDS, READER_TEXT_FIELDS, scanPortReach, scanReaderFields, scanSinks } from "../../scripts/lint/renderer-rules.mjs";
 import { CORE, DAEMON_LAYER, FILES, MIN_FILES, MUST_SCAN, ROOTS, collect, read } from "./renderer-boundary-tree.mjs";
-import { RENDERER_PACKAGES } from "./renderer-packages.mjs";
+import { MODULE_PACKAGES, RENDERER_PACKAGES } from "./renderer-packages.mjs";
 
 test("the walk covers every renderer package and the app's renderer, and fails loudly rather than pass vacuously", () => {
   assert.deepEqual([...ROOTS], ["packages/shell-core/src", "packages/shell-sdk/src", "packages/ui/src", "packages/ui-editor/src", "apps/desktop/renderer"]);
-  assert.equal(ROOTS.length, RENDERER_PACKAGES.size + 1, "derived from RENDERER_PACKAGES");
+  assert.equal(ROOTS.length, RENDERER_PACKAGES.size + MODULE_PACKAGES.size + 1, "derived from RENDERER_PACKAGES and MODULE_PACKAGES");
   assert.ok(FILES.length >= MIN_FILES, `${FILES.length} files`);
   for (const f of MUST_SCAN) assert.ok(FILES.includes(f), `${f} is scanned`);
   for (const root of ROOTS) assert.ok(FILES.some((f) => f.startsWith(`${root}/`)), `${root} has sources`);

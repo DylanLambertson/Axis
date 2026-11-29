@@ -13,7 +13,8 @@ export const NAV_ROUTES = [
 export type NavRouteId = (typeof NAV_ROUTES)[number]["id"];
 export type RouteId = NavRouteId | "states";
 
-const ROUTES: ReadonlySet<string> = new Set<string>([...NAV_ROUTES.map((r) => r.id), "states"]);
+/** Every route id the frame has (the module ids' reserved names cover each: apps/desktop/test/module-ids.test.tsx). */
+export const ROUTES: ReadonlySet<string> = new Set<string>([...NAV_ROUTES.map((r) => r.id), "states"]);
 
 /** The route a hash names; anything else (empty, unknown, extra segments, a query) is home. */
 export function routeOf(hash: string): RouteId {

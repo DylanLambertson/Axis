@@ -6,10 +6,10 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { RENDERER_APP_DIRS, RENDERER_PACKAGES } from "./renderer-packages.mjs";
+import { MODULE_PACKAGES, RENDERER_APP_DIRS, RENDERER_PACKAGES } from "./renderer-packages.mjs";
 
 export const REPO = fileURLToPath(new URL("../../", import.meta.url));
-export const ROOTS = Object.freeze([...[...RENDERER_PACKAGES].sort().map((p) => `packages/${p}/src`), ...RENDERER_APP_DIRS]);
+export const ROOTS = Object.freeze([...[...RENDERER_PACKAGES, ...MODULE_PACKAGES].sort().map((p) => `packages/${p}/src`), ...RENDERER_APP_DIRS]);
 export const CORE = "packages/shell-core/src/daemon/axisDaemonReconnect.ts";
 export const DAEMON_LAYER = "packages/shell-core/src/daemon/";
 /** The tree had 59 renderer-side files when this pin was written; fewer means a root moved or the walk broke. */
