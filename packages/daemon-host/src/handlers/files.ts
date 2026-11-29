@@ -77,8 +77,9 @@ export interface FilesHandlerDeps {
 function begin(context: HandlerContext): PortContext {
   if (context.signal.aborted) return fail("E_CANCELLED");
   const { identity } = context;
-  // A handler cannot raise E_POLICY_DENIED: any other actor gets the same not-found as an unknown target.
-  if (identity.actor !== "user") return fail("E_NOT_FOUND", "not_found");
+  // The user's own desktop connection only (a web tunnel is the user actor too, with client kind web). A handler cannot raise
+  // E_POLICY_DENIED: any other caller gets the same not-found as an unknown target.
+  if (identity.actor !== "user" || identity.clientKind !== "desktop") return fail("E_NOT_FOUND", "not_found");
   return { caller: { actor: identity.actor, connectionId: identity.connectionId, windowId: identity.windowId }, signal: context.signal };
 }
 /** A reply the response schema refuses is a bug here, never sent. */

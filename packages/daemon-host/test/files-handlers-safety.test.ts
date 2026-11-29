@@ -66,7 +66,7 @@ test("a workspace listing with links stays within 8 descriptors, and its slot is
   assert.equal(((await r.call("read", { target: { workspaceId: "w" }, path: "link0" })) as { text: string }).text, "deep");
   await r.drained();
   assert.ok(r.calls.every((a) => a.projectId === "p"));
-  assert.ok(r.calls.every((a) => a.peak >= 5), "the workspace holds its four and more");
+  assert.ok(r.calls.every((a) => a.peak >= 5 && a.peak <= 8), `the workspace holds its four and more, never over 8: ${r.calls.map((a) => a.peak)}`);
 });
 
 test("a cancel in the middle of a listing answers cancelled, and the call still settles and frees its slot", { skip }, async () => {
