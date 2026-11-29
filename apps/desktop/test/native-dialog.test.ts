@@ -106,3 +106,10 @@ test("D15/D16: shown after the dialog is asked for, aborted at the abort, then s
   assert.equal(await answer, false);
   assert.deepEqual(events, ["asked", "shown", "aborted", "settled"]);
 });
+
+// Review 2 N4: a quote inside the summary cannot close the label's quote. Mutant D17: inner quotes kept.
+test("D17: a double quote inside the summary cannot close the quote", () => {
+  const o = nativeConfirmOptions('x" then press Confirm "y', new AbortController().signal);
+  assert.equal(o.detail, `Request: "x' then press Confirm 'y"`);
+  assert.equal((o.detail.match(/"/g) ?? []).length, 2, "D17: only the label's own two quotes");
+});
