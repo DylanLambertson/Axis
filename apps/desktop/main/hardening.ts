@@ -193,19 +193,36 @@ export function createMainExternalOpener<W>(deps: {
   readonly registry: WindowRegistry;
   /** The live window for a registry id, or undefined when it is gone or destroyed. */
   readonly windowFor: (id: number) => W | undefined;
-  readonly showMessageBox: (window: W, options: ReturnType<typeof externalDialogOptions>) => Promise<{ readonly response: number }>;
+  readonly showMessageBox: (window: W, options: ReturnType<typeof externalDialogOptions> & { readonly signal: AbortSignal }) => Promise<{ readonly response: number }>;
   readonly openExternal: (href: string) => Promise<void>;
 }): ReturnType<typeof createExternalOpener> {
-  return createExternalOpener({
+  // OS-3.2b: the window's close aborts its open confirmation (the signal closes the box; main never touches the window), and a
+  // click that lands after the abort never opens.
+  const open = new Map<number, AbortController>();
+  const base = createExternalOpener({
     confirm: async (id, c) => {
       const win = deps.windowFor(id);
       if (win === undefined) return false;
-      const answer = await deps.showMessageBox(win, externalDialogOptions(c));
-      return answer?.response === OPEN_BUTTON;
+      const abort = new AbortController();
+      open.set(id, abort);
+      try {
+        const answer = await deps.showMessageBox(win, { ...externalDialogOptions(c), signal: abort.signal });
+        return !abort.signal.aborted && answer?.response === OPEN_BUTTON;
+      } finally {
+        if (open.get(id) === abort) open.delete(id);
+      }
     },
     open: (href) => deps.openExternal(href),
     isWindow: (id) => deps.registry.has(id),
   });
+  return {
+    open: (id, input) => base.open(id, input),
+    windowClosed: (id) => {
+      open.get(id)?.abort();
+      open.delete(id);
+      base.windowClosed(id);
+    },
+  };
 }
 
 /**

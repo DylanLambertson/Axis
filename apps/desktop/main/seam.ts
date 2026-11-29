@@ -8,8 +8,8 @@
 // - The anchor store is read before the first spawn (a keychain prompt must not use up the daemon's anchor wait); the pty process
 //   starts first, then the daemon; each child is reported to the control hand-over so both get a fresh channel on every (re)start.
 // - Shutdown: the daemon first, then the pty process, bounded.
-// - The answers: anchor and settings; `trust.check` is "the identity's window is live" (OS-3.2); `native.confirm` is refused
-//   until slice 3.2b's dialog.
+// - The answers: anchor and settings; `trust.check` is "the identity's window is live" (OS-3.2); `native.confirm` is main's
+//   modal dialog on that window (OS-3.2b, native-dialog.ts).
 import { dirname, isAbsolute, join } from "node:path";
 import {
   AckedHandover,
@@ -30,6 +30,7 @@ import {
   type AnchorCipher,
   type DaemonChild,
   type MainAnswers,
+  type NativeDialogPort,
   type PtyForkedChild,
   type SupervisedConfig,
   type SupervisorTimers,
@@ -92,10 +93,13 @@ export interface SeamDeps<P> {
    * broker's table of connected windows; `live` is the registry. Without it no window can be named and `trust.check` is false.
    */
   readonly windows?: SeamWindows;
+  /** OS-3.2b: the native dialog (native-dialog.ts). Without it every `native.confirm` is refused at once. */
+  readonly dialog?: NativeDialogPort;
 }
 
 export interface SeamWindows {
-  codeWindowOf(windowId: string): number | undefined;
+  /** The connected app window for `windowId`, in `windowEpoch` when given (undefined once that lifetime ended). */
+  codeWindowOf(windowId: string, windowEpoch?: number): number | undefined;
   /**
    * The identity's window is a registered, live app window, in the lifetime `windowEpoch` the identity was signed for (when it
    * carries one). NOT an authorization: the daemon's own gate still decides.
@@ -268,9 +272,9 @@ export function startMainSeam<P>(deps: SeamDeps<P>): MainSeam | undefined {
   const answers = createMainAnswers({
     // `<base>/anchor/audit-anchor.v1`, next to (never inside) the daemon's data directory, encrypted with safeStorage.
     anchors: createAnchorStore(deps.cipher, createAnchorFile(anchorFilePath(config.dataDir))),
-    // Slice 3.1: no app window can be named, so every native confirmation is refused at once (the queue's closed reason).
-    dialog: { confirm: async () => false },
-    windows: { codeWindowOf: (w) => deps.windows?.codeWindowOf(w) },
+    // OS-3.2b: main's modal dialog on the named app window; without one, every confirmation is refused at once.
+    dialog: deps.dialog ?? { confirm: async () => false },
+    windows: { codeWindowOf: (w, epoch) => deps.windows?.codeWindowOf(w, epoch) },
     // No Workspace Trust in the own shell: main's half of T3 is "the identity's window is live" (OS-3.2); the daemon's own record
     // (T1, the binding, T4) still decides.
     trust: deps.windows === undefined ? { trustModel: () => undefined } : { windowLive: (w, epoch) => deps.windows?.live(w, epoch) === true },

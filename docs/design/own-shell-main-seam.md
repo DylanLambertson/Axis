@@ -161,9 +161,17 @@ Built test-first on `feat/os-3-2-connect`. If it grows large it is reviewed in t
 
 **`native.confirm`** (3.2b).
 - `dialog.showMessageBox(win, { type: "warning", message: <fixed>, detail, buttons: ["Cancel", "Confirm"], defaultId: 0, cancelId: 0, noLink: true, signal })`.
-- `detail` is the daemon's summary, **re-sanitised by main** whatever the daemon claims (condition 2): control, bidirectional and format characters removed, whitespace collapsed, and truncated to 192 characters.
+- `detail` is the daemon's summary, **re-sanitised by main** whatever the daemon claims (condition 2, `desktop-main/src/dialog-text.ts`):
+  - every whitespace character, the line and paragraph separators included, becomes one space;
+  - every other control, format (bidirectional controls, zero-width characters, the byte order mark), surrogate, private-use and unassigned code point is removed;
+  - spaces collapse, the ends are trimmed, and the text is cut to 192 code points, never inside a surrogate pair;
+  - an empty result is a fixed "(no details)".
+  The function is pure and idempotent, with a table test and a seeded property test.
+- Nothing else in the request reaches the dialog: the buttons, the default, the title and the window are main's own.
+- Confirmed only for the Confirm button while the signal is live. A Confirm that lands after the expiry or after the window closed is a refusal, and each challenge is answered exactly once.
 - The signal aborts on the challenge's expiry and on the window's close. Main never destroys a dialog's window from outside (GTK).
-- One dialog per window; it is modal on that window, a sheet on macOS.
+- One dialog at a time across ALL windows (the queue's existing rule, stricter than one per window). It is modal on its window, a sheet on macOS.
+- A window's close (`NativeQueue.windowClosed`) aborts its open dialog and refuses its waiting requests at once, so the next window's dialog opens without waiting for the expiry.
 - The orphaned openExternal confirmation is aborted the same way on close.
 
 **`trust.check` is "the window is live in the asking identity's lifetime"** (condition 3): the daemon's gate sends the attested identity's `windowEpoch` with the question, and main answers true only for a connected, registered app window with a committed document whose CURRENT epoch is that one. An ended epoch is never live (review S2). **It is not an authorization.** The daemon's own gate still requires T1, the repository and worktree binding, and T4. The window the daemon asks about is the one in the identity main signed, never a value a renderer sends.
@@ -198,15 +206,25 @@ Both run the sender check first: a bad sender gets nothing, and a good sender ge
   - `forcefullyCrashRenderer()` sends `window.gone`;
   - `terminalPort` and `projectAction` are refused;
   - a `native.confirm` dialog is open when main closes the window, which cancels it ("closing the window cancels it").
-- **The tier-4 end-to-end:** before launch, a seeding tool under `testing/` runs daemon-host's own composition offline to register and trust a fixture repository in a fresh data directory. It uses a throwaway key, never a real attestation key, and is never imported by main. The bundle test proves no `testing/` path reaches `main.cjs`. Then a real renderer starts a tier-4 operation that reaches `native.confirm`, so a false trust answer cannot make it pass.
+- **Not proven in 3.2, a named OS-3b must-prove item:** that a false trust answer cannot make a tier-4 call pass. In the own shell, no renderer-reachable tier-4 operation asks main `trust.check` until a window is bound to a workspace, and binding is OS-3b's `open` action. OS-3b must prove that `axis.tasks/1.start` with `trust.check` false is refused before any dialog, and with `trust.check` true reaches `native.confirm`.
+- **The tier-4 end-to-end (E1, E2)** (`smoke/tier4.test.mjs`): a real renderer calls `axis.messages/1.enableCliEndpoint` (tier 4, user and desktop only, no project needed, so no seeding tool and no data written before launch). The daemon answers `E_APPROVAL_REQUIRED`, issues its challenge and sends `native.confirm`; main's dialog opens on the window. E2: the window reloads while the dialog is open, the dialog is aborted and answered false, and the new document's tier-1 `disableCliEndpoint` answers `{ enabled: false, changed: false }`: the switch was never turned on. E1: main closes the window, the dialog is aborted and answered false, and main quits cleanly. Each run has its own XDG data root, HOME and profile. It proves the real path from a renderer to the dialog and its refusal, not the trust dependence (above).
+  - **Why a keyring job.** Without an unlocked secret service, Linux's safeStorage selects `basic_text`, the audit anchor refuses it, and the daemon runs degraded and serves no tier 4. So E1, E2 and the anchor's secure case run only in the advisory **Desktop app smoke (keyring)** job (`docs/ci.md`): D-Bus and the GNOME keyring installed, and a throwaway login keyring unlocked with a password for the session (an empty password creates none, and the anchor refuses the fixed key Electron then uses). The required smoke job stays install-free and runs only the anchor's refusal case. The tests FAIL when the backend is `basic_text` (with `AXIS_SMOKE_KEYRING=unlocked` set), so the job can never pass empty. They also run locally under a rootless `dbus-run-session` with gnome-keyring.
+  - **E1 and E2 cannot pass vacuously** (review B1). Each asserts that the dialog's `aborted` event, emitted the moment its signal aborts, comes from the lifetime end itself: in E2, right before `window.gone` and before the new document connects; in E1, before main's shutdown begins (whose dispose would abort it anyway). A smoke-level mutation run (`scripts/mutation/os-3-2b-smoke.mjs`, in the keyring job) removes each abort hook from the built smoke bundle and requires the smoke to fail. The `shown` event means Electron accepted the dialog request, not that a native window was drawn.
+  - **A late dialog never opens over a new document** (review S1): `native.confirm` carries the request's window epoch, and main resolves its window only while that epoch is current. A request in flight at a reload is refused, never shown.
+  - **The smoke modes live only in the smoke bundle** (`scripts/bundle.mjs --smoke`): the production main holds no probe code and no smoke switch read from the environment, and the bundle test proves it.
+  - **Rejected: a test anchor in main** (an in-memory cipher in unpackaged smoke builds). It is a main-side hook that weakens the anchor check; the bundle test would have to police it forever.
+  - **Not yet proven by a required check:** until the keyring job is seen green on CI (and then OS-21 on packaged builds), the native dialog's end-to-end is proven only by unit tests and the queue-level seam test. The required checks do not include it.
+  - Found on the way and fixed first (its own PR, `main-answers.md` §3.1). The anchor reads through Electron's async safeStorage API. On Linux it trusts only a keyring key: a probe encrypt must start `v11`, because the async API reports itself available even when it falls back to Chromium's fixed `v10` key. It refuses any other record, and every anchor operation is bounded (120 s for the first, 30 s after). So the keyring job unlocks a throwaway login keyring with a PASSWORD (an empty one creates none, and gives `v10`), and it also runs the anchor test in a session whose keyring is not unlocked, which must be refused. Its steps, like the anchor smoke, refuse to run against the user's own session bus or keyring files.
 - **Mutants** for every handler order, epoch step, pruning item and dialog option, run by the CI mutation job.
-- macOS and Windows dialog behaviour (the sheet, focus return) stays unverified until OS-21's jobs.
+- **OS-21 must prove** (measured on Linux only so far): on macOS and Windows, the dialog's abort through its signal, the sheet per window on macOS, focus returning to the window after the dialog, and Cancel as the default.
 
 **3.2b must still prove** (from the 3.2a re-check):
 - the native dialog is aborted when its window's EPOCH ends (a reload, a dead renderer), not only when the window closes, and a dialog answered after its epoch ended is never applied;
 - every asynchronous answer goes through the reply helper, refusals included, with a test where the document changes during the wait;
 - the tier-4 end-to-end: a real renderer's tier-4 call reaches `native.confirm` and its refusal (the trust-dependent case, a false `trust.check` including an ended epoch's, is OS-3b's);
 - the openExternal confirmation is aborted on close.
+  `axis:openExternal` is an invoke, so its answer goes back through Electron's own reply, not the reply helper. Measured on Electron 45: an invoke's reply is bound to the invoking document. An old document's answer released while the new document's invoke of the same channel is pending reaches neither; the new one gets only its own. The connect smoke proves it on the app: the old document's link request is held in main's dialog across a committed reload, and the new document's own call gets its own answer, seeing nothing of the old one. Since the link dialog is also aborted at the epoch end, its answer is a decline that lands nowhere.
+  Done in 3.2b: every lifetime end (a reload, a dead renderer, the close) first aborts that window's open native and link dialogs (`lifetimeEnder` in window-lifetime.ts), then sends `window.gone`; an answer given after the end is never applied (the queue settles each challenge once).
 
 **DC-3b must still prove:** the terminal grant re-checks the document at post time; `terminal.conn` and the data ports are bound to `{ windowId, windowEpoch }` and closed by `window.gone` on the real composed host; a grant arriving after `window.gone` for its epoch is refused; an in-flight gated call stops at its side effect once its signal is aborted.
 
@@ -257,6 +275,6 @@ The contract is agreed with the N0c work before slice 3.3 is coded, and it depen
 | The terminal data broker (`axis:terminalPort`) | DC-3b |
 | Project actions, the folder picker, trust without Code OSS | OS-3b |
 | The packaging fuses and the launch test (G-28) | OS-21 |
-| Stripping the smoke hooks from packaged builds | OS-21 |
+| Stripping the smoke hooks from packaged builds | Done in OS-3.2b (smoke-only bundle) |
 | Monaco's Trusted Types policy for its workers | OS-18 |
 | The openExternal rate limit and loopback flagging | after OS-3 |
