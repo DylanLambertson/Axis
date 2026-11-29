@@ -38,7 +38,9 @@ test("on: only the pty entry holds the loader, with the manifest's list (EMPTY w
   const text = readFileSync(join(on.out, "pty-entry.cjs"), "utf8");
   assert.ok(text.includes(UNAVAILABLE));
   assert.match(text, /var define_AXIS_NATIVE_LIST_default = \{ native: \[\], runtime: \[\] \};/, "the unpromoted platform bundles an empty list, which the loader refuses");
-  assert.match(text, /createNativeLoader\(\{ list: define_AXIS_NATIVE_LIST_default, root: /);
+  // The whole wiring, pinned: the loader for the copy beside the entry's own file, with the bundled list.
+  assert.match(text, /spawn: terminalSpawn\(!0, \(\) => entryLoader\(define_AXIS_NATIVE_LIST_default, __dirname, stderr\)\),/);
+  assert.match(text, /function entryLoader\(list2, dir, stderr2\) \{\n\s+return createNativeLoader\(\{ list: list2, root: \(0, import_node_path\d+\.join\)\(dir, "native", "node-pty"\), platform: process\.platform, arch: process\.arch, uid: process\.getuid\?\.\(\) \?\? -1, requireFrom: import_node_module\.createRequire, stderr: stderr2 \}\);/);
   for (const { meta } of [off, on]) {
     for (const [name, m] of Object.entries(meta)) {
       // No bundle, the pty entry included, holds node-pty's own code: it is loaded at run time from the staged copy only.

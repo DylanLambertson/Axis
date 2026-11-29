@@ -145,13 +145,17 @@ test("the bundled list: exactly one promoted entry at the table's path gives the
 test("every promoted Linux hash has its committed attestation (the record and the manifest kept in step)", (t) => {
   const m = readManifest(MANIFEST);
   const real = join(here, "..", "native", "attestations");
+  // Vacuous while linux-x64 is unpromoted (nothing to match); the promotion commit adds the attestation this then checks.
   assert.deepEqual(attestationGaps(m, real), [], "the repository's own manifest and attestations");
   const h = "e".repeat(64);
   const promoted = { ...m, native: { ...m.native, "linux-x64": [{ path: "build/Release/pty.node", sha256: h }] } };
   const dir = tmp(t);
   assert.deepEqual(attestationGaps(promoted, dir), [`linux-x64: no attestation for ${h}`]);
-  writeFileSync(join(dir, `linux-x64-${h}.json`), JSON.stringify({ kind: "axis.native-build/1", platform: "linux-x64", file: "build/Release/pty.node", sha256: "0".repeat(64) }));
-  assert.deepEqual(attestationGaps(promoted, dir), [`linux-x64: the attestation does not match ${h}`]);
+  const good = { kind: "axis.native-build/1", platform: "linux-x64", file: "build/Release/pty.node", sha256: h };
+  for (const [field, value] of [["sha256", "0".repeat(64)], ["kind", "other"], ["platform", "darwin-arm64"], ["file", "build/Debug/pty.node"]]) {
+    writeFileSync(join(dir, `linux-x64-${h}.json`), JSON.stringify({ ...good, [field]: value }));
+    assert.deepEqual(attestationGaps(promoted, dir), [`linux-x64: the attestation does not match ${h}`], `another ${field}`);
+  }
   writeFileSync(join(dir, `linux-x64-${h}.json`), JSON.stringify({ kind: "axis.native-build/1", platform: "linux-x64", file: "build/Release/pty.node", sha256: h }));
   assert.deepEqual(attestationGaps(promoted, dir), []);
 });

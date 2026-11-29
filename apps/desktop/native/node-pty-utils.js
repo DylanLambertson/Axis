@@ -6,6 +6,8 @@
 // search and no fallback. Its callers in 1.1.0: index.js and unixTerminal.js ask for "pty"; windowsPtyAgent.js,
 // windowsTerminal.js and conpty_console_list_agent.js ask for "conpty", "conpty_console_list" or "winpty" (Windows is refused in
 // v1, §8). Every other name, and every platform not in the table, throws one closed message.
+// It runs only inside the staged copy (a CommonJS package): apps/desktop is "type": "module", so this file cannot be required in
+// place, and the tests copy it into a package tree first.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.loadNativeModule = exports.assign = void 0;
 

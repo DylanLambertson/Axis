@@ -68,7 +68,7 @@
     },
     {
       "path": "lib/utils.js",
-      "sha256": "7c52374dfd8181e679693656558df8155f0b77bbb04bc4d3691ecb0328cbb37a",
+      "sha256": "a90e1f2ea398139b5e2a1b0d8296888ebd0815b2441d3d96b65f779f5d290fc3",
       "replacedBy": "apps/desktop/native/node-pty-utils.js",
       "upstreamSha256": "f75ad341c13fbf1a9a6605d7ee42dff5bbc5d43b7b381e413fb97eb1b8300beb"
     },

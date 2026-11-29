@@ -5,10 +5,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, linkSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { createNativeLoader, UNAVAILABLE, type NativeList, type NativeLoaderDeps } from "../pty/native-loader.js";
+import { createNativeLoader, entryLoader, UNAVAILABLE, type NativeList, type NativeLoaderDeps } from "../pty/native-loader.js";
 import { refusedSpawn, terminalSpawn } from "../pty/pty-spawn.js";
 
 const sha = (s: string | Buffer): string => createHash("sha256").update(s).digest("hex");
@@ -126,10 +126,23 @@ test("the root: absolute, its own realpath, owned by this uid, not writable by g
   const { root, base } = tree(t);
   refusedAndCached(rig("native/node-pty"), "a relative root");
   for (const odd of [`${root}/`, `${base}/native/../native/node-pty`, `${base}//native/node-pty`]) refusedAndCached(rig(odd), `a root not in its canonical form: ${odd}`);
-  // A root inside an asar archive (a directory named like one here, which plain fs reads as usual): refused.
-  mkdirSync(join(base, "app.asar"), { mode: 0o700 });
-  cpSync(join(base, "native"), join(base, "app.asar", "native"), { recursive: true });
-  refusedAndCached(rig(join(base, "app.asar", "native", "node-pty")), "a root inside app.asar (the same tree, which loads elsewhere)");
+  // A root inside an asar archive (directories named like one here, which plain fs reads as usual): any path part ending in
+  // .asar refuses, the root's own name included; an .asar.unpacked directory is plain files and loads.
+  const copyTo = (dir: string): string => {
+    mkdirSync(dirname(join(base, dir)), { recursive: true, mode: 0o700 });
+    cpSync(root, join(base, dir), { recursive: true });
+    return join(base, dir);
+  };
+  assert.equal(typeof rig(copyTo("u/foo.asar.unpacked/native/node-pty")).load(), "function", "an .asar.unpacked path loads");
+  for (const dir of ["app.asar/native/node-pty", "a.asar/x/native/node-pty", "v/x.asar"]) refusedAndCached(rig(copyTo(dir)), `a root inside an archive: ${dir}`);
+  // An ancestor owned by another (non-root) user refuses: the owner is injected through lstat.
+  const asOwner = (path: string, owner: number) => (p: string): Stats => {
+    const st = lstatSync(p);
+    return p === path ? (new Proxy(st, { get: (o, k) => (k === "uid" ? owner : Reflect.get(o, k, o)) }) as Stats) : st;
+  };
+  assert.equal(typeof rig(root, { lstat: asOwner(join(base, "native"), UID) }).load(), "function", "the injected lstat alone loads");
+  assert.equal(typeof rig(root, { lstat: asOwner(join(base, "native"), 0) }).load(), "function", "a root-owned ancestor loads");
+  refusedAndCached(rig(root, { lstat: asOwner(join(base, "native"), UID + 4242) }), "an ancestor owned by another user");
 
   symlinkSync(root, join(base, "linked"));
   refusedAndCached(rig(join(base, "linked")), "a symlinked root");
@@ -191,6 +204,7 @@ test("links, other owners' modes, hard links and unreadable files refuse; a mism
     ["a symlinked middle directory", (r: string, b: string) => { mkdirSync(join(b, "elsewhere/Release"), { recursive: true, mode: 0o700 }); writeFileSync(join(b, "elsewhere/Release/pty.node"), FILES["build/Release/pty.node"]!); rmSync(join(r, "build"), { recursive: true }); symlinkSync(join(b, "elsewhere"), join(r, "build")); }],
     ["an other-writable file", (r: string) => chmodSync(join(r, "lib/index.js"), 0o646)],
     ["a group-writable directory", (r: string) => chmodSync(join(r, "lib"), 0o770)],
+    ["a sticky group-writable directory inside the tree (sticky is accepted above the root only)", (r: string) => chmodSync(join(r, "lib"), 0o1770)],
     ["a hard link to a file outside", (r: string, b: string) => linkSync(join(r, "lib/index.js"), join(b, "outside.js"))],
     ["an unreadable file (EACCES)", (r: string) => chmodSync(join(r, "lib/index.js"), 0o000)],
     ["a changed native file", (r: string) => writeFileSync(join(r, "build/Release/pty.node"), "other native bytes")],
@@ -245,4 +259,17 @@ test("the entry's spawn: off is exactly today's refusal and never builds the loa
   assert.deepEqual([made, loads], [1, 2], "one loader; each spawn asks it (the loader caches its own failure)");
   const win = terminalSpawn(true, () => ({ load: () => assert.fail("never on win32") }), "win32");
   assert.throws(() => win(req), /unsupported platform/);
+});
+
+test("the entry's loader: the staged copy beside the entry's own file, required through the real createRequire", (t) => {
+  if (`${process.platform}-${process.arch}` !== "linux-x64") return t.skip("the table's one platform");
+  const { root, base } = tree(t);
+  const lines: string[] = [];
+  const log = (l: string): void => void lines.push(l);
+  const spawn = entryLoader(listOf(), base, log).load() as unknown as () => number;
+  assert.equal(spawn(), 0, "the fixture package's own spawn, through the real require");
+  assert.deepEqual(lines, []);
+  assert.throws(() => entryLoader(listOf(), join(base, "elsewhere"), log).load(), (e: unknown) => e instanceof Error && e.message === UNAVAILABLE);
+  assert.deepEqual(lines, [UNAVAILABLE]);
+  void root;
 });

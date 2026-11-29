@@ -18,6 +18,7 @@
 // and a same-user swap between the hash and the load are not defended against. Nothing here reads the attestations.
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, type Stats } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
 import type { NodePtySpawn } from "@axis/pty-process";
 
@@ -39,6 +40,8 @@ export interface NativeLoaderDeps {
   /** `createRequire` (the entry passes node:module's). */
   readonly requireFrom: (packageJson: string) => (id: string) => unknown;
   readonly stderr: (line: string) => void;
+  /** lstat (tests inject an owner here; default node:fs's). */
+  readonly lstat?: (path: string) => Stats;
 }
 
 /** The one native path a platform may load (the same table as the staged lib/utils.js and the build's list). */
@@ -61,11 +64,12 @@ function privateEntry(st: Stats, uid: number): void {
 }
 
 /** A listed file's bytes, hashed from the opened descriptor of the inode lstat saw. */
-function hashListed(path: string, uid: number): string {
-  const seen = lstatSync(path);
+function hashListed(path: string, uid: number, lstat: (path: string) => Stats): string {
+  const seen = lstat(path);
   if (!seen.isFile()) refuse();
   privateEntry(seen, uid);
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  // O_NONBLOCK: a same-user swap to a FIFO between the check and the open cannot hang the pty process (fstat then refuses it).
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const st = fstatSync(fd);
     if (!st.isFile() || st.ino !== seen.ino || st.dev !== seen.dev || st.nlink !== 1 || st.size === 0 || st.size > MAX_FILE) refuse();
@@ -78,6 +82,7 @@ function hashListed(path: string, uid: number): string {
 }
 
 function verifyAndLoad(d: NativeLoaderDeps): NodePtySpawn {
+  const lstat = d.lstat ?? lstatSync;
   const key = `${d.platform}-${d.arch}`;
   const want = Object.hasOwn(LOADABLE, key) ? LOADABLE[key] : undefined;
   if (want === undefined || d.list.native.length !== 1 || d.list.native[0]?.path !== want || d.list.runtime.length === 0) refuse();
@@ -92,7 +97,7 @@ function verifyAndLoad(d: NativeLoaderDeps): NodePtySpawn {
   // Every directory above the root, up to "/": owned by this uid or root, and not writable by group or other unless it is
   // sticky (like /tmp: nobody but an entry's owner can rename or remove it), so no other user can swap the tree's path.
   for (let dir = dirname(d.root); ; dir = dirname(dir)) {
-    const st = lstatSync(dir);
+    const st = lstat(dir);
     if (!st.isDirectory() || (st.uid !== d.uid && st.uid !== 0) || ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0)) refuse();
     if (dir === dirname(dir)) break;
   }
@@ -104,7 +109,7 @@ function verifyAndLoad(d: NativeLoaderDeps): NodePtySpawn {
   }
   const found = new Set<string>();
   const walk = (rel: string): void => {
-    const st = lstatSync(rel === "" ? d.root : join(d.root, rel));
+    const st = lstat(rel === "" ? d.root : join(d.root, rel));
     if (st.isDirectory()) {
       if (!dirs.has(rel)) refuse();
       privateEntry(st, d.uid);
@@ -117,7 +122,7 @@ function verifyAndLoad(d: NativeLoaderDeps): NodePtySpawn {
   };
   walk("");
   for (const p of expected.keys()) if (!found.has(p)) refuse();
-  for (const [rel, sha] of expected) if (hashListed(join(d.root, rel), d.uid) !== sha) refuse();
+  for (const [rel, sha] of expected) if (hashListed(join(d.root, rel), d.uid, lstat) !== sha) refuse();
   const mod = d.requireFrom(join(d.root, "package.json"))("./lib/index.js") as { spawn?: unknown } | undefined;
   if (typeof mod?.spawn !== "function") refuse();
   return mod!.spawn as NodePtySpawn;
@@ -140,4 +145,9 @@ export function createNativeLoader(deps: NativeLoaderDeps): { load(): NodePtySpa
       }
     },
   };
+}
+
+/** The pty entry's loader: the staged copy beside the entry's own file (`dir`), required through node:module's createRequire. */
+export function entryLoader(list: NativeList, dir: string, stderr: (line: string) => void): { load(): NodePtySpawn } {
+  return createNativeLoader({ list, root: join(dir, "native", "node-pty"), platform: process.platform, arch: process.arch, uid: process.getuid?.() ?? -1, requireFrom: createRequire, stderr });
 }

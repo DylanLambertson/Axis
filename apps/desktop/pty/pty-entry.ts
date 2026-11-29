@@ -5,10 +5,8 @@
 // On, node-pty is loaded at the first spawn, only from the staged copy beside this file and only after the loader verified it
 // against the list bundled at build time (`__AXIS_NATIVE_LIST__`, from the manifest). The daemon needs only this process's
 // control hand-over to reach ready.
-import { createRequire } from "node:module";
-import { join } from "node:path";
 import { runPtyEntry } from "@axis/pty-process";
-import { createNativeLoader, type NativeList } from "./native-loader.js";
+import { entryLoader, type NativeList } from "./native-loader.js";
 import { refusedSpawn, terminalSpawn } from "./pty-spawn.js";
 
 declare const __AXIS_NATIVE_TERMINAL__: boolean;
@@ -23,9 +21,7 @@ runPtyEntry({
   execArgv: process.execArgv,
   platform: process.platform,
   spawn: __AXIS_NATIVE_TERMINAL__
-    ? terminalSpawn(true, () =>
-        createNativeLoader({ list: __AXIS_NATIVE_LIST__, root: join(__dirname, "native", "node-pty"), platform: process.platform, arch: process.arch, uid: process.getuid?.() ?? -1, requireFrom: createRequire, stderr }),
-      )
+    ? terminalSpawn(true, () => entryLoader(__AXIS_NATIVE_LIST__, __dirname, stderr))
     : refusedSpawn,
   stderr,
 });
