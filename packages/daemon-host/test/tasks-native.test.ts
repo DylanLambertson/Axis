@@ -174,3 +174,80 @@ test("the refusal decides on the state UNDER the lock: a delete or an archive la
   await assert.rejects(Promise.resolve().then(() => b.withLock(async (d: string) => (digested++, d))), (e: unknown) => (e as { code?: string; details?: { reason?: string } }).code === "E_NOT_FOUND" && (e as { details?: { reason?: string } }).details?.reason === "not_found");
   assert.equal(digested, 0, "no digest, so no challenge, for either");
 });
+
+// RR-117's two recorded behaviours, pinned: a hook refusal does not consume an approval, and a replay of a SUCCEEDED Start from
+// another connection is refused here once its worker is unusable (the hook cannot see the idempotency key).
+test("a confirmed Start refused here (its worker archived) keeps its approval: once the worker is usable again it starts", async (t) => {
+  const { r, user, start, starts, taskId, journal } = await setup(t);
+  const p = start.preview({ taskId, worker: "w1" });
+  const payload = { taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest };
+  const key = newKey();
+  const ch = await challenge(r, user, "start", payload, key);
+  await confirm(r, user, ch);
+  journal.agents.archive("w1");
+  const refusedRetry = await user.call(C, "start", { ...payload, approval: { challengeId: ch.c.challengeId } }, key);
+  assert.deepEqual([refusedRetry.error?.code, (refusedRetry.error?.details as { reason?: string } | undefined)?.reason], ["E_CONFLICT", "worker_unavailable"]);
+  assert.equal(starts.length, 0);
+  journal.agents.restore("w1");
+  const later = await user.call(C, "start", { ...payload, approval: { challengeId: ch.c.challengeId } }, key);
+  assert.equal(later.ok, true, `the same approval starts the run: ${JSON.stringify(later.error)}`);
+  assert.equal(starts.length, 1);
+});
+
+test("a replay, from another connection, of a Start that succeeded is refused here once its worker was archived", async (t) => {
+  const { r, user, start, starts, taskId, journal } = await setup(t);
+  const p = start.preview({ taskId, worker: "w1" });
+  const payload = { taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest };
+  const key = newKey();
+  const ch = await challenge(r, user, "start", payload, key);
+  await confirm(r, user, ch);
+  assert.equal((await user.call(C, "start", { ...payload, approval: { challengeId: ch.c.challengeId } }, key)).ok, true);
+  assert.equal(starts.length, 1);
+  journal.agents.archive("w1");
+  const other = await r.connect("user#conn-2#win-1");
+  const before = r.nativeConfirms().length;
+  const replay = await other.call(C, "start", payload, key);
+  assert.deepEqual([replay.error?.code, (replay.error?.details as { reason?: string } | undefined)?.reason], ["E_CONFLICT", "worker_unavailable"], "recorded in RR-117: not the stored result");
+  assert.equal(r.nativeConfirms().length, before, "and no dialog");
+  assert.equal(starts.length, 1, "nothing started twice");
+});
+
+test("a store that cannot answer is not 'not found': E_INTERNAL, no dialog, nothing digested", async (t) => {
+  const { r, user, start, taskId, journal } = await setup(t);
+  const p = start.preview({ taskId, worker: "w1" });
+  const previews: string[] = [];
+  const hooks = createTasksContentHooks({ journal, onPreview: (target) => void previews.push(target) });
+  const get = journal.tasks.get.bind(journal.tasks);
+  journal.tasks.get = () => {
+    throw new Error("SQLITE_BUSY");
+  };
+  try {
+    const lock = await hooks.start({} as never, { taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest } as never);
+    await assert.rejects(Promise.resolve().then(() => lock.withLock(async (d: string) => d)), (e: unknown) => !(e instanceof Error && "code" in e && (e as { code: string }).code === "E_NOT_FOUND"), "never read as not found");
+    const before = r.nativeConfirms().length;
+    const out = await user.call(C, "start", { taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest }, newKey());
+    assert.equal(out.error?.code, "E_INTERNAL", JSON.stringify(out.error));
+    assert.equal(r.nativeConfirms().length, before, "no dialog");
+    assert.deepEqual(previews, [], "nothing digested or previewed");
+  } finally {
+    journal.tasks.get = get;
+  }
+});
+
+test("a refused call is never digested: no preview is recorded for it", async (t) => {
+  const { start, taskId, journal } = await setup(t);
+  const previews: string[] = [];
+  const hooks = createTasksContentHooks({ journal, onPreview: (target) => void previews.push(target) });
+  const p = start.preview({ taskId, worker: "w1" });
+  for (const payload of [{ taskId, worker: "w-none", seq: p.seq, promptDigest: p.promptDigest }, { taskId: "t-unknown", worker: "w1", seq: 1, promptDigest: p.promptDigest }]) {
+    const lock = await hooks.start({} as never, payload as never);
+    await assert.rejects(Promise.resolve().then(() => lock.withLock(async (d: string) => d)));
+  }
+  const lock = await hooks.delete({} as never, { taskId: "t-unknown" } as never);
+  await assert.rejects(Promise.resolve().then(() => lock.withLock(async (d: string) => d)));
+  assert.deepEqual(previews, []);
+  // The positive control: a call that can succeed is previewed.
+  const ok = await hooks.start({} as never, { taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest } as never);
+  await ok.withLock(async (d: string) => d);
+  assert.equal(previews.length, 1);
+});
