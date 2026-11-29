@@ -144,6 +144,53 @@ test("@axis/daemon-host exports exactly its root, ./main, ./entry, ./signal-guar
   assert.equal(pkg.exports["./entry"].default, "./dist/src/entry.js");
 });
 
+// OS-3p: the native backend's package reaches NO bundle until its loader lands (P4), and then only the pty entry's.
+test("no bundle reaches node-pty yet", () => {
+  for (const [name, m] of Object.entries(meta)) {
+    assert.deepEqual(Object.keys(m.inputs).filter((i) => /node_modules\/node-pty\//.test(i)), [], `the ${name} bundle reaches node-pty`);
+    // Nor as an external import (which would leave no input behind).
+    const imports = Object.values(m.outputs).flatMap((o) => o.imports.map((i) => i.path));
+    assert.deepEqual(imports.filter((i) => /(^|\/)node-pty(\/|$)/.test(i)), [], `the ${name} bundle imports node-pty`);
+  }
+  // Nor by a specifier built at run time (a string-built require, createRequire(...)("node-pty")): the emitted text itself.
+  for (const f of bundleTexts()) assert.equal(nodePtyMention(readFileSync(f, "utf8")), false, `${f} names node-pty`);
+});
+
+/** Every emitted JavaScript file of the app bundle. */
+function bundleTexts(root = out) {
+  const files = [];
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(join(d, e.name));
+      else if (/\.(c|m)?js$/.test(e.name)) files.push(join(d, e.name));
+    }
+  };
+  walk(root);
+  return files;
+}
+/** The specifier as a string in the emitted text (quoted, or split in two); a path in a comment is not a load. */
+const nodePtyMention = (text) => /["'`]node-pty(\/[^"'`]*)?["'`]|["'`]node["'`]\s*\+\s*["'`]-pty["'`]/.test(text);
+test("the node-pty scan catches a dynamic require and a split specifier (it is not vacuous)", () => {
+  assert.equal(nodePtyMention('createRequire(__filename)("node-pty")'), true);
+  assert.equal(nodePtyMention("require(\"node\" + \"-pty\")"), true);
+  assert.equal(nodePtyMention("require(\"@axis/pty-process\")"), false);
+  assert.equal(nodePtyMention("// ../../packages/pty-process/dist/src/node-pty.js"), false, "a source path comment");
+  assert.equal(nodePtyMention("require('node-pty/lib/index.js')"), true);
+  assert.ok(bundleTexts().length > 3, "the scan reads the emitted files");
+  // The renderer is an ES module with code splitting (D2): a dynamic-import chunk under renderer/chunks/ is walked and caught
+  // too (none is emitted today, so a planted one proves the walk).
+  const planted = mkdtempSync(join(tmpdir(), "axis-bundle-chunks-"));
+  try {
+    mkdirSync(join(planted, "renderer", "chunks"), { recursive: true });
+    writeFileSync(join(planted, "renderer", "chunks", "module-abc123.js"), 'export const x = () => import("node-pty");');
+    const found = bundleTexts(planted);
+    assert.deepEqual(found.map((f) => f.slice(planted.length)), ["/renderer/chunks/module-abc123.js"]);
+    assert.equal(nodePtyMention(readFileSync(found[0], "utf8")), true);
+  } finally {
+    rmSync(planted, { recursive: true, force: true });
+  }
+});
+
 test("the forked files reach only their guard, and load their entry bundle by import()", () => {
   for (const name of ["daemon", "pty"]) {
     const inputs = Object.keys(meta[name].inputs).filter((i) => !i.startsWith("<"));
