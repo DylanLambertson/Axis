@@ -67,6 +67,10 @@ export async function runAction(a: ActionInput): Promise<Outcome> {
         ...(req.idempotencyKey !== undefined ? { idempotencyKey: req.idempotencyKey } : {}),
         signal,
         ...(confirmed !== undefined ? { approved: readOnly(confirmed) } : {}),
+        // This request's own flag (types.ts): a handler that failed after its effect may have happened keeps the key unknown.
+        effectPossible: () => {
+          if (sideEffecting) a.state.effectPossible = true;
+        },
       },
       data,
     );

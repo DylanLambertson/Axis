@@ -189,6 +189,8 @@ const nativeConfirmSchema = z.strictObject({
   proof: proofSchema,
   windowId: scopeIdSchema,
   summary: displayTextSchema(192),
+  /** OS-3.2b: the challenge's desktop identity's window epoch (absent for the Code OSS shell, plugin views and run approvals). */
+  windowEpoch: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
 });
 
 /**

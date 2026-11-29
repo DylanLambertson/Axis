@@ -43,7 +43,8 @@ export interface MainAnswersOptions {
   readonly anchors: AnchorStore;
   readonly dialog: NativeDialogPort;
   /** The broker's window table: an identity's window id to a live code window. */
-  readonly windows: { codeWindowOf(windowId: string): number | undefined };
+  /** The broker's window table: an identity's window id (in `windowEpoch`, when given) to a live code window. */
+  readonly windows: { codeWindowOf(windowId: string, windowEpoch?: number): number | undefined };
   readonly trust: TrustSource;
   readonly settings: SettingsSource;
   readonly platform: "darwin" | "linux" | "win32";
@@ -67,6 +68,11 @@ export interface MainAnswers {
   onRequest(message: OutboundMessage, reply: Reply): void;
   /** A main-started choice dialog in the shared native queue (one dialog at a time with `native.confirm`). */
   choose(choice: ChoiceRequest): void;
+  /**
+   * This code window's lifetime ended (OS-3.2b: its epoch ended on a reload or a dead renderer, or it closed): its open native
+   * dialog is aborted and answered false, its waiting ones refused. Never throws.
+   */
+  windowClosed(codeWindowId: number): void;
   /** Resolves when no anchor write is in flight (for tests and shutdown). */
   idle(): Promise<void>;
   dispose(): void;
@@ -83,7 +89,7 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
   let disposed = false;
   const native = new NativeQueue({
     dialog: options.dialog,
-    codeWindowOf: (w) => options.windows.codeWindowOf(w),
+    codeWindowOf: (w, epoch) => options.windows.codeWindowOf(w, epoch),
     now: options.now,
     ...(options.nativeTtlMs === undefined ? {} : { ttlMs: options.nativeTtlMs }),
     ...(options.nativeMaxWaiting === undefined ? {} : { maxWaiting: options.nativeMaxWaiting }),
@@ -214,7 +220,7 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
             put({ seq: message.seq, hash: message.hash }, send);
             return;
           case "native.confirm":
-            native.push({ challengeId: message.challengeId, proof: message.proof, windowId: message.windowId, summary: message.summary }, send);
+            native.push({ challengeId: message.challengeId, proof: message.proof, windowId: message.windowId, summary: message.summary, ...(message.windowEpoch === undefined ? {} : { windowEpoch: message.windowEpoch }) }, send);
             return;
           case "trust.check": {
             const ok = trusted(message.windowId, message.projectPath, message.windowEpoch);
@@ -241,6 +247,13 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
       }
     },
     choose: (choice) => native.pushChoice(choice),
+    windowClosed: (codeWindowId) => {
+      try {
+        native.windowClosed(codeWindowId);
+      } catch {
+        // pruning never throws into main's window events
+      }
+    },
     idle: async (): Promise<void> => {
       while (writing !== undefined) await writing;
     },

@@ -408,3 +408,79 @@ test("trust.check (own shell): the asking identity's window epoch is passed to t
   assert.deepEqual(asked, [["w1", 3], ["w1", 2], ["w1", undefined]], "T5");
   assert.deepEqual(r.replies.map((x) => x["trusted"]), [true, false, false]);
 });
+
+// OS-3.2b: a closed window (main's registry). Mutants: Q1 the open dialog not aborted on its window's close; Q2 its waiting
+// entries left until they reach the front; Q3 another window's entry refused; Q4 a late answer after the close applied, or a
+// challenge answered twice; Q5 the next dialog held back.
+test("native.confirm: closing a window aborts its open dialog, refuses its waiting entries, and the next window's dialog opens", async () => {
+  const r = rig(new Store({ kind: "absent" }));
+  r.ask(confirm("a".repeat(22), "w1"));
+  r.ask(confirm("b".repeat(22), "w2"));
+  r.ask(confirm("c".repeat(22), "w1"));
+  await flush();
+  assert.equal(r.shown.length, 1);
+  r.answers.windowClosed(1);
+  await flush();
+  assert.equal(r.shown[0]!.signal.aborted, true, "Q1");
+  assert.deepEqual(r.replies.map((x) => [x["challengeId"], x["confirmed"]]).sort(), [["a".repeat(22), false], ["c".repeat(22), false]], "Q1/Q2");
+  assert.equal(r.shown.length, 2, "Q5: w2's dialog opens at once");
+  assert.equal(r.shown[1]!.codeWindowId, 2, "Q3");
+  r.shown[0]!.answer(true); // a late Confirm on the closed window's dialog
+  await flush();
+  assert.equal(r.replies.filter((x) => x["challengeId"] === "a".repeat(22)).length, 1, "Q4: exactly once");
+  r.shown[1]!.answer(true);
+  r.shown[1]!.answer(true); // a double click
+  await flush();
+  assert.deepEqual(r.replies.filter((x) => x["challengeId"] === "b".repeat(22)).map((x) => x["confirmed"]), [true], "Q4: settled once");
+  assert.deepEqual(r.events.filter((e) => e.event === "native_refused").map((e) => (e as { reason: string }).reason), ["no_window", "no_window"]);
+  r.answers.windowClosed(7);
+  r.answers.windowClosed(Number.NaN);
+  assert.equal(r.replies.length, 3, "closing an unrelated window answers nothing");
+});
+
+test("native.confirm (D13): a Confirm after the expiry never confirms, and nothing is answered twice", async () => {
+  const r = rig(new Store({ kind: "absent" }));
+  r.ask(confirm("e".repeat(22), "w1"));
+  await flush();
+  r.tick(60_000);
+  r.fireTimers();
+  r.shown[0]!.answer(true);
+  r.shown[0]!.answer(true);
+  await flush();
+  assert.deepEqual(r.replies.map((x) => x["confirmed"]), [false]);
+});
+
+// OS-3.2b review S1: a confirmation made in an ended window lifetime is never shown. Mutants: Q6 the epoch not passed to the
+// window lookup; Q7 a stale request shown.
+test("native.confirm: the request's window epoch reaches the lookup; a stale one is refused without a dialog", async () => {
+  const asked: Array<[string, number | undefined]> = [];
+  const r = rig(new Store({ kind: "absent" }), { windows: { codeWindowOf: (w, e) => (asked.push([w, e]), w === "w1" && (e === undefined || e === 5) ? 1 : undefined) } });
+  r.ask({ ...confirm("s".repeat(22), "w1"), windowEpoch: 4 } as OutboundMessage);
+  await flush();
+  assert.equal(r.shown.length, 0, "Q7: never shown over a later document");
+  assert.deepEqual(r.replies.map((x) => [x["challengeId"], x["confirmed"]]), [["s".repeat(22), false]]);
+  assert.deepEqual(asked.at(-1), ["w1", 4], "Q6");
+  r.ask({ ...confirm("t".repeat(22), "w1"), windowEpoch: 5 } as OutboundMessage);
+  await flush();
+  assert.equal(r.shown.length, 1, "the current lifetime's request is shown");
+});
+
+// OS-3.2b review S3. Mutants: Q8 closing a window aborts ANOTHER window's open dialog; Q9 a waiting request whose window no
+// longer resolves is kept until it reaches the front.
+test("native.confirm: closing one window leaves another's open dialog alone, and refuses a waiting request whose window is gone", async () => {
+  const live = new Set(["w1", "w2"]);
+  const r = rig(new Store({ kind: "absent" }), { windows: { codeWindowOf: (w) => (live.has(w) ? (w === "w1" ? 1 : 2) : undefined) } });
+  r.ask(confirm("a".repeat(22), "w2"));
+  r.ask(confirm("b".repeat(22), "w1"));
+  await flush();
+  assert.equal(r.shown.length, 1);
+  assert.equal(r.shown[0]!.codeWindowId, 2);
+  live.delete("w1"); // w1's lifetime ended: its waiting request no longer resolves
+  r.answers.windowClosed(1);
+  await flush();
+  assert.equal(r.shown[0]!.signal.aborted, false, "Q8: w2's dialog stays open");
+  assert.deepEqual(r.replies.map((x) => [x["challengeId"], x["confirmed"]]), [["b".repeat(22), false]], "Q9: refused at once, while w2's dialog is still open");
+  r.shown[0]!.answer(true);
+  await flush();
+  assert.deepEqual(r.replies.at(-1)?.["confirmed"], true);
+});
