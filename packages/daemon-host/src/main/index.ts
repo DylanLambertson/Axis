@@ -15,5 +15,8 @@ export * from "./pty-handover.js";
 export * from "./pty-handover-acked.js";
 export * from "./pty-launch.js";
 export * from "./pty-supervisor.js";
+export * from "./secret-answers.js";
+export * from "./secret-files.js";
+export * from "./secret-store.js";
 export * from "./settings-scope.js";
 export * from "./window-lifecycle.js";
