@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 import { IndexLockRecords } from "./index-lock-store.js";
+import { DiscardRecords } from "./discard-store.js";
+import { DiscardReads } from "./discard-reads.js";
 import { randomUUID } from "node:crypto";
 import { AuditLog, AxisError, InstanceLock, type AuditActor, runMigrations, withTransaction, type DatabaseSync } from "@axis/audit";
 import { z } from "zod";
@@ -84,6 +86,8 @@ export class Journal {
   readonly cliEndpoint: CliEndpointSwitchRecords; // the CLI messaging endpoint switch (schema v20, PV-M7 slice 2)
   readonly pluginIssues: PluginIssueRecords; // the plugin challenge counter (schema v17, PV-K1e-a2)
   readonly indexLocks: IndexLockRecords; // the index locks Axis holds, for the startup sweep (schema v21, DC-0b)
+  readonly discards: DiscardRecords; // discard and restore operations, their files and releases (schema v22, DC-4c)
+  readonly discardReads: DiscardReads; // their summaries, details, cursors and history pruning (schema v22, DC-4c)
 
   private constructor(db: DatabaseSync, options: JournalOptions) {
     this.#db = db;
@@ -101,6 +105,8 @@ export class Journal {
     this.cliEndpoint = new CliEndpointSwitchRecords(db, this.#audit, () => this.#ts());
     this.pluginIssues = new PluginIssueRecords(db);
     this.indexLocks = new IndexLockRecords(db, () => this.#ts());
+    this.discards = new DiscardRecords(db, () => this.#ts());
+    this.discardReads = new DiscardReads(db);
   }
 
   /** Migrate the schema and return a journal. On daemon start take the instance lock, then call `recover(lock)`. */
