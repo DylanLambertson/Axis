@@ -45,7 +45,6 @@ const checkInt = (v: unknown, max: number): number => {
   if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || v > max) throw invalid();
   return v;
 };
-const message = (e: unknown): string => (e instanceof Error ? e.message : "");
 
 export class DiscardRecords {
   readonly #db: DatabaseSync;
@@ -98,15 +97,9 @@ export class DiscardRecords {
       if (count >= DISCARD_LIMITS.operationsPerWorkspace) throw conflict("backup_quota");
       const seq = this.#next();
       const now = this.#ts();
-      try {
-        this.#db
-          .prepare("INSERT INTO discard_operations (id, workspace_id, kind, source_operation_id, seq, state, release, secret_in_backup, file_count, hunk_count, bytes, lost_change_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'open', 'none', ?, ?, ?, ?, 0, ?, ?)")
-          .run(id, op.workspaceId, op.kind, source, seq, op.secretInBackup ? 1 : 0, files.length, hunks, bytes, now, now);
-      } catch (e) {
-        // The partial unique index is the one check: an unresolved operation of this workspace, from any connection.
-        if (/UNIQUE constraint failed: discard_operations\.workspace_id/.test(message(e))) throw conflict("operation_busy");
-        throw e;
-      }
+      this.#db
+        .prepare("INSERT INTO discard_operations (id, workspace_id, kind, source_operation_id, seq, state, release, secret_in_backup, file_count, hunk_count, bytes, lost_change_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'open', 'none', ?, ?, ?, ?, 0, ?, ?)")
+        .run(id, op.workspaceId, op.kind, source, seq, op.secretInBackup ? 1 : 0, files.length, hunks, bytes, now, now);
       const insert = this.#db.prepare("INSERT INTO discard_operation_files (operation_id, file_id, path, before_digest, after_digest, bytes, state) VALUES (?, ?, ?, ?, ?, ?, 'pending')");
       for (const f of files) insert.run(id, ...f);
       return { seq };
@@ -261,12 +254,9 @@ export class DiscardRecords {
       if (row.state === "open") throw conflict("operation_busy");
       const busy = this.#db.prepare("SELECT 1 FROM discard_operation_files WHERE operation_id = ? AND state = 'reserved' UNION ALL SELECT 1 FROM discard_operations WHERE source_operation_id = ? AND state = 'open' LIMIT 1").get(op, op);
       if (busy !== undefined) throw conflict("operation_busy");
-      try {
-        this.#db.prepare("UPDATE discard_operations SET release = 'pending', updated_at = ? WHERE id = ? AND release = 'none'").run(this.#ts(), op);
-      } catch (e) {
-        if (/UNIQUE constraint failed: discard_operations\.workspace_id/.test(message(e))) throw conflict("operation_busy");
-        throw e;
-      }
+      // Another unresolved operation of the workspace (the release trigger and the partial unique index refuse it too).
+      if (this.#db.prepare("SELECT 1 FROM discard_operations o JOIN discard_operations x ON x.workspace_id = o.workspace_id AND x.id <> o.id WHERE o.id = ? AND (x.state = 'open' OR x.release = 'pending') LIMIT 1").get(op) !== undefined) throw conflict("operation_busy");
+      this.#db.prepare("UPDATE discard_operations SET release = 'pending', updated_at = ? WHERE id = ? AND release = 'none'").run(this.#ts(), op);
       return "pending";
     });
   }

@@ -249,3 +249,23 @@ test("the insert guard refuses replacing an open workspace's operation even with
   }
   assert.ok(r.db.prepare("SELECT 1 FROM discard_operations WHERE id = ?").get(bare) !== undefined, "the open operation is kept");
 });
+
+test("UPDATE OR REPLACE of a release cannot delete the workspace's open operation; the index holds behind the guard", () => {
+  const r = rig();
+  const w = r.workspace();
+  const d1 = discardOf(r, w, 1);
+  const open = op(w);
+  r.journal.discards.begin(open);
+  assert.equal(reasonOf(() => r.journal.discards.releaseIntent(d1.id)), "operation_busy", "another unresolved operation of the workspace");
+  for (const fk of ["ON", "OFF"]) {
+    r.db.exec(`PRAGMA foreign_keys = ${fk}`);
+    try {
+      assert.equal(raw(r.db, "UPDATE OR REPLACE discard_operations SET release = 'pending' WHERE id = ?", d1.id), "refused", `foreign keys ${fk}`);
+    } finally {
+      r.db.exec("PRAGMA foreign_keys = ON");
+    }
+  }
+  assert.equal(r.journal.discardReads.detail(open.id)?.operation.state, "open", "the open operation is kept");
+  r.db.exec("DROP TRIGGER discard_operation_release");
+  assert.throws(() => r.db.prepare("UPDATE discard_operations SET release = 'pending' WHERE id = ?").run(d1.id), /UNIQUE constraint failed: discard_operations\.workspace_id/, "the second line");
+});

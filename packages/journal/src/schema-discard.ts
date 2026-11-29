@@ -15,9 +15,9 @@ import { SQL_RULES } from "./schema-pages.js";
  *   restore of that discard, and it goes back only to the state it was reserved from.
  * - `discard_sequence`: the journal sequence of operations and observations (`observedAt`), never reused after pruning.
  * - Every state change is checked by triggers built from the transition tables of `discard-states.ts`. INSERT OR REPLACE
- *   is refused by the insert triggers, before any conflict resolution: an existing id, sequence, file or path, or an
- *   unresolved operation of the workspace (so the partial unique index, kept as the second line, is never resolved by
- *   deleting a row, with or without foreign keys).
+ *   and UPDATE OR REPLACE are refused by the insert and release triggers before any conflict resolution: an existing id,
+ *   sequence, file or path, or another unresolved operation of the workspace. So the partial unique index, kept as the
+ *   second line, is never resolved by deleting a row, with or without foreign keys.
  * - A reservation ends only with its restore's own outcome for that file: `restored` when the restore wrote it,
  *   `restore_uncertain` when it possibly wrote it or was settled uncertain, back to its origin when not applied.
  * - Bounds: 200 files per operation, 16 MiB per operation, 1 MiB per file, 10,000 operations per workspace.
@@ -107,7 +107,8 @@ export const DISCARD_MIGRATION: Migration = {
       WHEN ${forbiddenChangeSql(RELEASE_TRANSITIONS, "release")}
         OR (NEW.release = 'pending' AND OLD.release = 'none' AND (
               EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.id AND state = 'reserved')
-           OR EXISTS (SELECT 1 FROM discard_operations r WHERE r.source_operation_id = NEW.id AND r.state = 'open')))
+           OR EXISTS (SELECT 1 FROM discard_operations r WHERE r.source_operation_id = NEW.id AND r.state = 'open')
+           OR EXISTS (SELECT 1 FROM discard_operations x WHERE x.workspace_id = NEW.workspace_id AND x.id <> NEW.id AND (x.state = 'open' OR x.release = 'pending'))))
       ${abort("a release is not allowed")}
     CREATE TRIGGER discard_operation_lost BEFORE UPDATE OF lost_change_count ON discard_operations
       WHEN NEW.lost_change_count < OLD.lost_change_count OR NEW.lost_change_count > NEW.file_count OR OLD.state <> 'open'
