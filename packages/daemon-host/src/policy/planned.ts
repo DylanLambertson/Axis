@@ -19,4 +19,8 @@ export const PLANNED_RULES: Readonly<Record<string, Rule>> = Object.freeze({
   "axis.integrations/1.write": userRule(3),
   "axis.net/1.read": userRule(0),
   "axis.net/1.send": userRule(3),
+  // DC-1a: user-only reads of a worktree; served with PR 5, which moves these rows to RULES and the prefix to the plugin deny list.
+  "axis.files/1.list": userRule(0),
+  "axis.files/1.stat": userRule(0),
+  "axis.files/1.read": userRule(1),
 });

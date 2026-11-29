@@ -35,3 +35,4 @@ export * from "./terminals.js";
 export * from "./plugins.js";
 export * from "./contracts.js";
 export * from "./client.js";
+export * from "./files.js";
