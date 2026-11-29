@@ -80,7 +80,10 @@ export async function replaceAnchored(deps: ContainDeps, worktreeId: string, pat
       const at = (n: string): string => `${w.parentBase}/${n}`;
       // The directory the rename lands in, synced after it: its handle, or the root opened through the anchor. Whether it
       // CAN be synced is known before anything is created: a file system that cannot refuses with nothing changed.
-      const dir = w.parent ?? (rootDir = await viaAnchor(anchor, () => openDir(at("."))));
+      // A raw file-system error here could carry a /proc/self/fd path: only a closed broker reason leaves this function.
+      const dir = w.parent ?? (rootDir = await viaAnchor(anchor, () => openDir(at("."))).catch((e: unknown) => {
+        throw e instanceof BrokerError ? e : denied("fs-error", "the root directory could not be opened to sync");
+      }));
       if (dir.sync === undefined) throw denied("fs-error", "the file system cannot sync a directory");
       const parentPath = posix.join(target.root, ...target.segments.slice(0, -1));
       return await place(deps, { at, base: w.parentBase, name: w.name, before: w.before, dir, parentPath, root: target.root }, { rename, link, unlink, readlink }, data, base, max, o, target.rel);
@@ -169,10 +172,8 @@ async function place(deps: ContainDeps, s: Spot, ops: Ops, data: Uint8Array, bas
       });
     }
     phase = "placed";
-    await (s.dir.sync as () => Promise<void>)().catch(() => {
-      throw possiblyWritten();
-    });
-    // The residual window: the old file is still open, so a change made to it IN PLACE since the last check is seen.
+    // The residual window: the old file is still open, so a change made to it IN PLACE since the last check is seen. It is
+    // measured before the directory sync, so a sync failure (possibly-written) still says whether another change was lost.
     let lostChange = false;
     if (cur !== undefined) {
       const was = cur.stat;
@@ -180,6 +181,9 @@ async function place(deps: ContainDeps, s: Spot, ops: Ops, data: Uint8Array, bas
       const bytes = await cur.file.read(max + 1).catch(() => undefined);
       lostChange = last === undefined || last.size !== was.size || last.mtime !== was.mtime || bytes === undefined || bytes.length > max || contentDigest(bytes) !== base;
     }
+    await (s.dir.sync as () => Promise<void>)().catch(() => {
+      throw possiblyWritten(lostChange);
+    });
     return { bytes: data.length, rel, digest: contentDigest(data), lostChange };
   } catch (e) {
     if (open) await tmp.file.close().catch(() => undefined);
