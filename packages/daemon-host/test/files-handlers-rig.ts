@@ -21,8 +21,8 @@ export function rig(over: Partial<FilesBindingDeps> = {}) {
     ...over,
   });
   const h = createFilesHandlers({ files, audit: { append: (e) => { if (auditFails) throw new Error("disk full"); reveals.push(e); } } });
-  const ctx = (actor = "user", signal: globalThis.AbortSignal = new AbortController().signal): HandlerContext =>
-    ({ identity: { connectionId: "c1", windowId: "w1", actorId: actor, actor, trusted: true, clientKind: "desktop" }, requestId: "r", correlationId: "r", signal }) as unknown as HandlerContext;
+  const ctx = (actor = "user", signal: globalThis.AbortSignal = new AbortController().signal, clientKind: "desktop" | "web" | "plugin" = "desktop"): HandlerContext =>
+    ({ identity: { connectionId: "c1", windowId: "w1", actorId: actor, actor, trusted: true, clientKind }, requestId: "r", correlationId: "r", signal }) as unknown as HandlerContext;
   const call = (m: "list" | "stat" | "read", payload: unknown, c = ctx()): Promise<unknown> => (h[m] as (c: HandlerContext, p: never) => Promise<unknown>)(c, payload as never);
   const outcome = async (m: "list" | "stat" | "read", payload: unknown, c = ctx()): Promise<string> => {
     try {

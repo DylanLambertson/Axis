@@ -1,0 +1,224 @@
+# Shell modules: manifest, registry, lifecycle, intents and switch-off (OS-7)
+
+Status: PROPOSED (design note before code). Ticket: OS-7 in `own-shell-plan.md`. Decides the module contract that ADR 0011 Decision 3 ("The module contract") sketches, so that `axis.files`, `axis.changes`, `axis.terminal`, `axis.diff` and `axis.code` (and later a non-code module such as `axis.social`) are built against one fixed surface.
+
+## 1. Scope and what this is not
+
+In scope: the manifest format (version 1) and its reader; the registry and the reserved names; one lifecycle state machine; the activation context, including the terminal session service; intents; the per-module daemon allow-list; switching modules off; the closed diagnostic vocabulary; the acceptance tests, including the OS-20 pins this design depends on.
+
+Not in scope: any module's own UI (OS-13 onward); project kinds (ADR 0011 open question 1); the settings store itself (OS-4, main); **third-party or plugin UI code**, which stays ADR 0008 plugin views in sandboxed frames and is never a module.
+
+**Modules share the core's realm.** A module is first-party code in the trusted renderer bundle. It runs in the same JavaScript realm and the same DOM as the core, with the renderer's full authority. Nothing in this note is a sandbox. The context (section 6), the allow-list (section 7) and the authoring rules (no preload, no port, no other module, no core region) are **conventions**, enforced by review and by the syntax pins of OS-20 (section 11), not by any runtime boundary: a buggy or compromised module could still change the approval surface, move focus, patch shared prototypes or interfere with another module. That is residual **RR-112** (section 12), under A10 ("the renderer is the user", RR-16). The controls that hold regardless are outside the renderer: **the daemon's policy stays the only authority** on every call, and native confirmation exists only at tier 4 and above (`packages/challenge/src/manager.ts:114`, `packages/daemon-host/src/gate/approvals.ts:251`). Tiers 1 to 3 are resolved in the renderer, so a compromised module can approve them (RR-92 shows the consequence for tier 3); CSP and Trusted Types stop particular code- and HTML-loading sinks but do not isolate first-party code that already runs.
+
+## 2. The manifest (version 1)
+
+The manifest is data only. It lives in its own file of the module package (`manifest.ts`), which imports nothing but `@axis/shell-sdk` types (pinned, section 11), so the shell can read every manifest at start, draw nav items and route intents, without loading any module's code.
+
+```ts
+interface ModuleManifest {
+  readonly manifestVersion: 1;
+  readonly id: string;          // section 3
+  readonly version: string;     // "MAJOR.MINOR.PATCH", each 0..999; shown nowhere
+  readonly title: string;       // section 2.2; through localize(`module.${id}.title`, title)
+  readonly requires: {
+    readonly contracts: Readonly<Record<string, readonly string[]>>; // "axis.review/1" -> ["diff", "content"]
+    readonly topics?: readonly string[];                             // axis.events/1 topics, section 7
+    readonly services?: readonly "terminal-sessions"[];              // section 6.1
+  };
+  readonly contributes: {
+    readonly navItems?: readonly NavItem[];
+    readonly routes?: readonly Route[];
+    readonly workspaceTabs?: readonly WorkspaceTab[];
+    readonly projectHomeSections?: readonly Section[];
+    readonly commands?: readonly CommandContribution[];
+    readonly settings?: readonly SettingContribution[];
+    readonly intents?: readonly IntentHandler[];
+  };
+}
+```
+
+### 2.1 Contribution schemas (closed keys)
+
+Every object below has exactly these keys (`?` optional); any other key, a missing required key or a wrong type refuses the whole manifest (`manifest_shape`). A **suffix** matches `^[a-z][a-z0-9-]{0,30}$`; a contribution's full id is `<moduleId>.<suffix>`. Suffixes are unique per kind within a manifest (`manifest_shape`); collisions with another module or the core refuse the whole manifest (`contribution_collision`). Nothing is registered from a refused manifest.
+
+| Kind | Keys | Rules |
+|---|---|---|
+| `NavItem` | `id`, `title`, `icon`, `route`, `order?` | `route` names one of this manifest's routes without `workspace`; `icon` is one of the shell's closed icon names (`@axis/ui`); `order` 0..100, default 50; at most 4 |
+| `Route` | `id`, `title`, `workspace?` | URL `#/m/<name>/<id>` (`<name>` is the module id after `axis.`), or `#/m/<name>/<id>/<workspaceId>` when `workspace: true`; at most 16 |
+| `WorkspaceTab` | `id`, `title`, `route`, `order?` | `route` names a route with `workspace: true`; at most 8 |
+| `Section` | `id`, `title`, `order?` | a project home section; at most 8 |
+| `CommandContribution` | `id`, `title`, `chord?` | `chord` in `@axis/ui`'s `parseChord` syntax; the command registry refuses the same gesture in the same scope on the user's platform (OS-6); at most 64 |
+| `SettingContribution` | `id`, `title`, `type`, `default`, `values?` | `type` is `boolean` or `enum`; `values` (enum only) 1..8 suffixes; `default` matches the type; at most 32 |
+| `IntentHandler` | `intent`, `priority` | `intent` from section 8; `priority` a safe integer 0..100; at most one handler per intent per module |
+
+**Binding.** The manifest declares; `activate` binds the code: `ctx.bind.route(id, Component)`, `ctx.bind.section(id, Component)`, `ctx.bind.command(id, run)`, `ctx.bind.intent(intent, handler)`. Binding an id the manifest did not declare is refused (`contribution_invalid`). A contribution still unbound when `activate` settles shows the module's failure sentence where it appears and records `bind_missing`; the rest of the module works.
+
+### 2.2 Strings and limits
+
+`title` and every contribution title: 1 to 48 UTF-16 code units, no control (C0, C1, DEL), format (bidi, zero-width) or line-separator characters. Other strings at most 128 code units. At most 16 modules. Per manifest: at most 8 contracts with 16 methods each, 8 topics, and the per-kind limits above. Every limit is checked at its boundary: one over refuses the whole manifest (`manifest_shape`).
+
+## 3. Ids and reserved names
+
+- A module id matches `^axis\.[a-z][a-z0-9-]{0,30}$` (for example `axis.changes`). It is internal and never shown.
+- **Reserved are the core's own namespaces, not daemon contract names.** `CORE_IDS` in `@axis/shell-sdk` lists them: `axis.core`, `axis.shell`, `axis.frame`, `axis.palette`, `axis.go`, `axis.region`, `axis.home`, `axis.workspaces`, `axis.agents`, `axis.tasks`, `axis.states`, `axis.settings`, `axis.notifications`, `axis.projects`, `axis.messages`, `axis.pages`, `axis.approvals`, `axis.audit`, `axis.events`, `axis.modules`. A module id in this list is `id_reserved`. A module **may** share its own daemon contract's stem: `axis.files` uses `axis.files/1` and `axis.social` uses `axis.social/1`, as ADR 0011 promises.
+- **The reserved list covers the frame, by test.** Every core command id (today `axis.palette.open`, `axis.go.<route>`, `axis.region.next`, `axis.region.previous`) starts with a `CORE_IDS` entry followed by `.`; every core route id (`home`, `workspaces`, `agents`, `tasks`, `states`) is `axis.<route>` in `CORE_IDS`. The test reads the registry the frame builds and `routes.ts`, so a new core command or route outside the list fails it.
+- **Duplicates.** A second manifest with an id already registered is refused (`id_duplicate`); the first keeps working.
+- Contribution ids are namespaced by the module id and module routes live under `#/m/`, so a module cannot shadow a core command, route or setting.
+
+## 4. Reading a manifest: one snapshot, never the live object
+
+The registry reads each manifest once, into a fresh, deeply frozen snapshot, and uses only the snapshot from then on. Modules are first party, but the reader is defensive at little cost.
+
+1. An object must have exactly `Object.prototype` or a `null` prototype; an array exactly `Array.prototype` (`Array.isArray` and the prototype check). A value from another realm has another prototype and is refused.
+2. Own keys are listed once with `Reflect.ownKeys`. Each must be a string of the closed key set of its position (section 2.1); symbols and unknown keys are refused.
+3. Each value is read through `Object.getOwnPropertyDescriptor`. An accessor is refused and never run. Inherited properties are never read, so a getter on a prototype and `toJSON` are not consulted.
+4. **Arrays: the length first.** `length` is read from its own data descriptor and compared with that position's cap **before** any index is inspected; an oversized length refuses without traversal. Then each index `0..length-1` must be an own data property, and no other own key may exist (holes and extra keys are refused).
+5. An object or array met twice (a repeated reference or a cycle) is refused; nesting is at most 6 levels.
+6. Everything runs inside one `try`. A throwing or revoked Proxy (any trap: `ownKeys`, `getOwnPropertyDescriptor`, `getPrototypeOf`), or any other exception, refuses the manifest (`manifest_unreadable`). The thrown value is never read, stringified or logged. A Proxy whose traps answer consistently is read like an object; each key is inspected exactly once, so a trap that changes its answer is never asked twice.
+7. Values are checked by type and pattern and copied into new frozen objects and arrays; the snapshot shares no object with the input.
+
+**Diagnostics never echo the input.** A refusal carries one code (section 10) and the module's index in the module table. The same code and index are all the developer console gets.
+
+**Registration keeps only the snapshot.** A later change to the original object (a contract added to `requires`, a getter installed, an array pushed) changes nothing: the allow-list, contributions and intents all come from the snapshot.
+
+## 5. Lifecycle: one state machine per module per window
+
+The **app entry** (`apps/desktop/renderer/modules.ts`) is the only place that knows the modules: for each, a static import of its manifest file and a literal loader `load: () => import("@axis/module-<name>")` (pinned, section 11). The core never imports a module or a manifest.
+
+**State.** Each module has, per window: `enabled` (from the setting, section 9); a generation counter `g`, raised on every switch on and every switch off; the **import cell**, empty, pending, loaded or failed, filled at most once per window; the **activation** of the current generation, none, pending, active or failed; and the context `ctx_g` of that activation.
+
+| State | Meaning | Leaves by |
+|---|---|---|
+| `disabled` | switched off; nothing shown; intents refused | switch on: `g++`, to `idle` (or to `failed` if the import cell or a past activation failed) |
+| `idle` | enabled, not active in this generation | first use: to `starting` |
+| `starting` | the import, then `activate(ctx_g)`, in flight | settles: `active` or `failed`; switch off or window close: to `disabled` at once |
+| `active` | `activate` resolved for `g` | switch off or window close: to `disabled` |
+| `failed` | the import or an activation failed | reload only; switching off hides it, switching back on shows `failed` again |
+
+**Rules.**
+
+1. **One import per window.** The first use calls `load()` once and caches its promise in the import cell. Concurrent first uses share it. An import already requested cannot be cancelled or unfetched; switching off does not stop it.
+2. **Activate once per enabled generation.** In `starting`, after the import settles, the registry checks that `g` is unchanged and the module is enabled; if not, it stops and activates nothing. It then calls `activate(ctx_g)` once; concurrent uses in the same generation share that one activation. After it settles the registry checks `g` again: if it changed, `ctx_g` is already closed (rule 3) and the late result publishes nothing.
+3. **Retiring a context is one operation**, `retire(ctx)`, used by switch-off, window close and activation failure, and idempotent: a second call on the same context does nothing. In order: the context is **marked dead first**, before any cleanup or module callback runs; its intent handlers, commands, bound routes and sections, event subscriptions and setting listeners are unregistered (including whatever `activate` registered before it failed); its open routes show the switched-off or failed state; its in-flight daemon calls are aborted and their replies dropped; its terminal sessions and pending session requests are closed (section 6.1); then its disposables run in reverse order of registration, **each exactly once**, each in its own `try`, a throw counted as `dispose_failed` and the rest still run. **Every context member checks liveness:** a registration, bind, daemon call, subscription or session request on a dead context is refused (`module_disabled`) and sends nothing. That includes calls made by a disposable during cleanup and by an `activate` still running after its context was retired.
+   **Switch off is synchronous and total:** it raises `g` and retires `ctx_g` before returning.
+4. **Failure is permanent per window, and retires before it shows.** A rejected import (`load_failed`), an `activate` that throws or rejects (`activate_failed`), or a namespace without an own data `activate` function (`load_failed`) first retires the current context (rule 3, so nothing `activate` registered, subscribed, called or opened before failing stays live) and then puts the module in `failed` until the window reloads. Switching it off and on does not reset this. **A late failure from an old generation** (an `activate` of a context already retired by a switch-off, rejecting after a later generation started) also sets `failed`, and retires the context of the current generation if there is one: the module's code has failed, so no context of it stays live under the failed state. Retirement acts on the contexts it names, never on a newer one by mistake: each context is retired at most once. A rejection reason is never read, awaited as a thenable or inspected (a Proxy or a getter-bearing value is caught as is). Where its contributions appear they show one fixed sentence: "This part of the app could not start. Reload the window to try again."
+5. **Window close** is a switch off of every module.
+
+## 6. The activation context
+
+`activate(ctx)` receives, and a module uses, only:
+
+| `ctx` member | What it is |
+|---|---|
+| `ctx.daemon` | a daemon client limited to the snapshot's `requires.contracts` (section 7) |
+| `ctx.events` | subscriptions to the snapshot's `requires.topics` only (section 7) |
+| `ctx.terminals` | the terminal session service, only when `requires.services` lists `terminal-sessions` (section 6.1) |
+| `ctx.bind` | binding of the manifest's declared routes, sections, commands and intents (section 2.1) |
+| `ctx.router` | navigation to the module's own routes and to core routes by id, never by a path the module builds |
+| `ctx.intents` | `dispatch(intent, payload)` to other modules (section 8) |
+| `ctx.settings` | reads and change events of the module's own declared settings |
+| `ctx.ui` | the `@axis/ui` primitives and the localisation function |
+| `ctx.disposables` | a store closed with the context |
+
+**What a module never gets:** a raw daemon client or `request`/`call` of its own, the preload global, a message port, the `axis.approvals/1` or `axis.audit/1` contracts, another module's context, or a way to render into a core region (the top bar, the rail outside its nav item, notifications, the approval surface). These are authoring rules checked by review and by the OS-20 pins (section 11), not runtime impossibilities (section 1).
+
+### 6.1 Terminal sessions
+
+`axis.terminal` needs a terminal's bytes, which travel over DC-3b's main-brokered data port, not over a daemon request. The port, the nonce and the connection name stay in the core: the **one bridge module** of the connect path (the single entry of OS-20's `PORT_MODULES`, OS-3.2b and DC-3b) owns the whole admission of a session. A module gets only a session adapter:
+
+```ts
+ctx.terminals.open(terminalId): Promise<TerminalSession | TerminalRefusal>
+type TerminalRefusal = { refused: "not_available" | "invalid" | "refused" | "closed" };
+interface TerminalSession {
+  write(data: string): void;              // input
+  resize(cols: number, rows: number): void;
+  onData(listener: (data: string) => void): Disposable;
+  onClose(listener: (reason: TerminalCloseReason) => void): Disposable;
+  dispose(): void;
+}
+```
+
+**Admission, owned by the bridge (not the module).** `open(terminalId)` takes any terminal id the module learned through its permitted paths: `axis.terminals/1.open` or `list` through `ctx.daemon`, a run row, or an `openTerminal` intent. It needs no attach of the module's own, because the module cannot make one (attach takes a connection name it never sees). The bridge, for this context:
+
+1. checks the id matches `@axis/protocol`'s terminal id (`pty_` and 32 hex digits), else `invalid`;
+2. asks main through the preload's `terminalPort(nonce, terminalId)`; main mints the connection name for this window and epoch, brokers the data port and answers with it (DC-3b section 2); a refusal or no answer is `refused`;
+3. calls `axis.terminals/1.attach { terminalId, conn }` itself, through the core's client, as a core call (it is the bridge's daemon-call entry on the daemon-call allow-list, reviewed with the bridge, never a module's): the daemon's policy, main's served, window, epoch and watermark checks and DC-3c's revocation checks decide, and stay the authority; a refusal is `refused`;
+4. starts the data framing on the port;
+5. after **each** of these awaits, checks the context is still live; if it was retired meanwhile, it closes the port and answers `closed`, so no late grant, attach or output reaches a dead context. Closing the port is all the bridge does and all it can do: the renderer has no control channel (the pinned preload exposes `connect`, `projectAction`, `terminalPort` and `openExternal` only). The rest is DC-3b's existing path: the pty process reports the connection closed, and the daemon's retirement removes its entry, returns its charge and sends `drop-conn`. `terminal.conn.drop` stays main's own, for its pending-broker failures;
+6. only then hands the module the session.
+
+So the order a test observes is: port brokered and ready, then the daemon attach, then the data attach, then the session delivered. A module cannot name `attach` in its `requires.contracts` (`contract_not_allowed`): the method is the service's. The bridge keeps the set of sessions it admitted for the context; a module's own `axis.terminals/1.open` gives it an id, not a grant.
+
+**Satisfiable only with DC-3b's final wiring.** A session can succeed only through DC-3b's real broker and attestation path, wired end to end (its PR 4b). Before that, or whenever `axis.terminals/1` is not served or main's broker only refuses, `open` answers `not_available` and nothing else: no substitute grant, no fallback port. An OS-7 adapter that always answers `not_available` may land first; it does not count as terminal integration.
+
+- `resize` takes safe integers in DC-3b's bounds.
+- A session belongs to its context. Retiring the context (rule 3) closes every session and every pending `open`: later output is dropped, later input and resizes are refused, listeners are not called again. A trust revocation (DC-3c), `window.gone`, the pty's exit or the port closing closes the one session it concerns with a closed `TerminalCloseReason` (`exited`, `revoked`, `refused`, `closed`) and nothing else; other sessions of the same context keep working.
+- `requires.services` is the closed list `["terminal-sessions"]` in version 1; a module without it has no `ctx.terminals`.
+
+## 7. The per-module daemon allow-list and event topics
+
+- `requires.contracts` names each contract with its version and the methods the module calls: `{ "axis.review/1": ["diff", "content"] }`. Each contract must be one `@axis/protocol` defines and each method one it has (`contract_unknown`). `axis.approvals/1` and `axis.audit/1` are refused (`contract_not_allowed`): approval cards, their resolve and the audit view are core only.
+- `ctx.daemon.request(contract, method, params)` refuses a pair outside the snapshot's list **before anything is sent** (`contract_not_allowed`). Replies go through shell-core's readers; a module gets read data, never a raw reply, and errors as closed codes.
+- `requires.topics` lists `axis.events/1` topics from the protocol's closed topic list (at most 8); `ctx.events.subscribe(topic)` refuses any other (`topic_not_allowed`).
+- This list keeps a module's surface explicit and reviewable. It is not a security boundary (section 1): the daemon checks every call against its own policy.
+
+## 8. Intents
+
+| Intent | Payload (closed keys) |
+|---|---|
+| `openFile` | `{ workspaceId, path, line? }` |
+| `openDiff` | `{ workspaceId, fileId? }` |
+| `openTerminal` | `{ workspaceId, terminalId? }` |
+
+- `workspaceId` matches the shell's id pattern (`AXIS_ID_PATTERN`, the journal id), `fileId` the `axis.review/1` file id pattern, `terminalId` the protocol's terminal id. The reader that checks them lives in the core (`@axis/shell-sdk`'s runtime); modules import protocol types only.
+- `path` is worktree-relative: `/`-separated, no backslash, not starting with `/`, no drive letter (`C:`) or UNC prefix, no empty, `.` or `..` segment, no control (C0, C1, DEL), format or line-separator character, at most 4096 bytes as UTF-8; it is taken as is, never percent-decoded or normalised. `line` is a safe integer from 1 to 10,000,000. An absent optional key means "not given"; `undefined` as a value is refused.
+- The payload is read like a manifest (section 4: own data properties, closed keys, one try, a snapshot) before dispatch; a bad payload is `intent_invalid` and reaches no handler. The handler gets the snapshot, so a change to the caller's object after dispatch changes nothing.
+- The handler is the enabled module with the highest priority for that intent; a tie goes to the module listed first in the module table. With `axis.code` enabled, `openFile` lands in the IDE view (priority 50); without it, in the files viewer (priority 10). Dispatch starts the chosen module if needed (section 5) and calls the handler it bound.
+- No enabled handler: `no_handler`; every handler switched off: `module_disabled`; an unknown intent name: `intent_unknown`. Each shows a fixed sentence and never the payload. The daemon still refuses a path outside the worktree on its own (`axis.files/1`).
+
+## 9. Switching modules off: the setting
+
+- One setting per module, `modules.<id>.enabled`: boolean, default `true`, application scope, stored in main's settings store (OS-4) and read through main's settings answer; until OS-4 lands, the built-in default only, with no persistence.
+- **Only the core's settings page writes it**, by a core command; a module has no access to it (it is not one of the module's declared settings) and no `ctx` member reaches it.
+- A disabled module's loader is never called, its contributions are not shown or registered, a link to one of its routes shows the core's "This part of the app is switched off" state with a Settings action, and its intents are refused (section 8). Switching a loaded module off follows section 5 rule 3; the code stays in memory until reload, and the settings page says "Reload to free memory".
+- With every optional module switched off, the core scenarios pass (ADR 0011 C2').
+
+## 10. Diagnostic vocabulary (closed)
+
+`manifest_unreadable`, `manifest_shape`, `version_unsupported`, `id_invalid`, `id_reserved`, `id_duplicate`, `contract_unknown`, `contract_not_allowed`, `topic_not_allowed`, `contribution_invalid`, `contribution_collision`, `bind_missing`, `load_failed`, `activate_failed`, `dispose_failed`, `module_disabled`, `intent_unknown`, `intent_invalid`, `no_handler`. Each has one fixed sentence through `localize`. None carries text from the manifest, the module, a thrown value, the payload or the daemon; a diagnostic sink (the console included) gets the code and the module's table index only.
+
+## 11. Prerequisites and acceptance tests
+
+**OS-7 code needs OS-20 part 1 merged first and lands with OS-20 part 2's module checks.** These pins, not the context, are what keep modules within their declared surface (section 1):
+
+1. **The walk covers every module.** A `MODULE_PACKAGES` list joins `RENDERER_PACKAGES` in `test/packages/renderer-packages.mjs`, and every module package's sources are walked by the renderer boundary rules (R1 to R4). The walk is also derived from the production bundle's inputs (OS-20 part 2): a source the bundle reads that the walk does not is a failure.
+2. **Only the bridge reaches the connection.** The bridge module is the single `PORT_MODULES` entry and the only importer of the connected client and the terminal port; non-literal daemon calls exist only in the reconnect core.
+3. **Module imports.** A module imports only `@axis/shell-sdk`, `@axis/ui`, `@axis/ui-editor`, `@axis/protocol` types and its own files: never `@axis/shell-core`, another module, the preload or `electron`. A manifest file's static import graph reaches only `@axis/shell-sdk` types, so it cannot pull its module's code into the initial chunk.
+4. **Loaders.** `modules.ts` holds only literal `import("@axis/module-<name>")` loaders; a URL, computed or relative-outside-a-module import, or plugin code in the renderer, fails.
+5. **Allow-list equality.** The daemon-call rule runs on module sources: their `ctx.daemon.request` calls are literal pairs, and the pairs in a module's source equal its manifest's `requires.contracts`.
+6. **Chunks.** In the production bundle, no static (eager) import edge reaches a module's code; the only edges from the core to a module are the loaders' dynamic imports; each module's bytes are in its own chunk.
+7. **Runtime layers stay.** The production CSP (`script-src 'self'`, `connect-src 'none'`), the renderer network ban and the Trusted Types probe are unchanged by modules.
+
+Non-vacuity fixtures for these: a module source root outside today's walk and a shipped extension the walk does not read, each holding a forbidden access, must fail; mutants that drop the bridge confinement, the module import rule, the loader rule, the source-versus-manifest equality or the chunk check, and a manifest that imports its own `index.ts`, must each fail. None of this is protection against arbitrary same-realm code (RR-112).
+
+**OS-7's own tests and mutants.** Each test runs a clean baseline first; each mutant must change a path the test exercises.
+
+- **Reader:** over-limit rejection runs before any descriptor or value is read wherever a count is known first (array `length`; a key count from `Reflect.ownKeys` is checked before any descriptor). `Reflect.ownKeys` itself materialises the key list before it can be counted, and a synchronous Proxy trap can block: with first-party, same-realm modules this is a limit (RR-112), not a boundary the reader claims. Null-prototype objects accepted; symbols, inherited getters, `toJSON`, accessors (never run), each throwing trap and a revoked Proxy on objects and on arrays, holes, extra array keys, repeated references, cycles and over-deep nesting refused; an array whose `length` is over its cap is refused with zero index inspections (a counting Proxy); every limit at its boundary and one over, module and command counts included; the snapshot is deep frozen and shares no object with the input; each key inspected once. Thrown values with getters, `cause`, `toJSON` and secret-looking text never reach a diagnostic or the console. Mutants: an ordinary read instead of the descriptor; no prototype check; no closed-key check; the input array kept; the allow-list read from the live manifest; a diagnostic that echoes a key.
+- **Ids:** `axis.files` with `axis.files/1` and `axis.social` with `axis.social/1` register; every `CORE_IDS` entry is refused; the frame-coverage test of section 3; duplicates refused while the first stays. Mutant: the blanket contract-name reservation, which must fail the two positive cases.
+- **Lifecycle:** with a deferred import and a deferred `activate`: switch off, off then on, and window close while each is pending; concurrent first uses share one import and one activation; a registration and a daemon call made by the old context after switch-off are refused with zero sends; a disposable that throws does not stop the others; a failed module switched off and on stays failed; a disabled module's loader is never called, with an enabled control whose loader is called.
+- **Failure retires:** an `activate` that binds a command and subscribes to a topic and then throws synchronously, and one that opens a terminal session request and a daemon call and then rejects after an await: afterwards zero live registrations, listeners and sessions, the pending call's reply dropped, zero sends from the failed context, `failed` shown, no retry. A disposable that calls context members during cleanup is refused; one that throws does not stop the rest; retiring twice (re-entrant) runs each disposable once. An old generation's `activate` rejecting after off and on sets `failed` and retires the current generation's context, and no context is retired twice. Load and `activate` rejections with a Proxy, a thenable and a getter-bearing reason: the reason is never read (zero traps fired, no `then` called). Mutants: failure that sets `failed` without retiring (it must fail the zero-live and zero-send assertions, not only a state check); cleanup before marking dead; a disposable run twice.
+- **Contributions and binding:** per kind, unknown keys, duplicates, collisions (with another module and the core) and over-limit counts refuse the whole manifest; binding an undeclared id is refused; an unbound declared route shows the failure sentence.
+- **Allow-list and topics:** a pair outside the snapshot is refused with zero sends to a fake transport, paired with an allowed request that reaches it; `axis.approvals/1` and `axis.audit/1` refused in `requires`; an undeclared topic refused. Mutant: check the contract but not the method.
+- **Terminal sessions:** a test module uses `ctx.terminals` without importing shell-core or touching the preload. It attaches an existing CLI run's terminal it learned from `list`, a run row and an intent, with no prior `open` and no connection name of its own, and a terminal it opened itself; a fake bridge records the order (port ready, daemon attach, data attach, session delivered). Brokering and the daemon attach are each paused across switch-off, off then on and window close, then answered late: no session is delivered, the port is closed and dropped, and no input or output flows. With the real DC-3b and DC-3c checks: with the contract served and attested, a wrong or old epoch, a retired or unserved connection and a revoked terminal are each `refused`; with the contract not served (DC-3b's served predicate fails: an absent broker attestation included) or a refusal-only broker, `open` is `not_available`. A late broker answer after the context was retired gives `closed`, no attach and no delivery, closes the port, and the connection's entry and charge are reclaimed through the real connection-closed report; with that report disabled, the reclamation assertion fails although the bridge answered `closed`. A revoke, an exit and a port close each close their session only, while another session of the same context keeps working. A module naming `attach` in `requires` is refused. Mutants: requiring a prior module-issued attach; skipping the daemon attach; no liveness check after an await; accepting an unserved broker; delivery after close.
+- **Other collisions:** a second manifest declaring the exact command id of an accepted first module is refused whole, and the first keeps working. A manifest file that imports or re-exports anything but `@axis/shell-sdk` types (every import and export form), its own activation entry included, fails the graph check.
+- **Intents:** priority and tie order; a disabled handler skipped; every payload rule (malformed ids, NaN, Infinity, fractional and out-of-range lines and priorities, a multi-byte path over 4096 bytes, drive and UNC paths, backslashes, dot segments, control characters, accessor and Proxy payloads, mutation after dispatch); `no_handler`, `module_disabled`, `intent_unknown` with no payload text. Mutants: the first registered handler chosen; the payload reader skipped.
+
+## 12. Residual
+
+**RR-112** (registered with this note; the number was checked against main and the open branches before the push: RR-110 is DC-3b's, RR-111 the OS-3p note's). Optional modules are first-party code in the core's realm and DOM. The per-module allow-list, the context and the authoring rules are conventions checked by review and by OS-20's syntax pins, not isolation: a buggy or compromised module can change the approval surface, focus or shared prototypes, interfere with another module, or approve tier 1 to 3 challenges. Bounded by: the daemon's policy on every call, native confirmation at tier 4 and above, CSP and Trusted Types, and the OS-20 pins. Under A10 (RR-16); RR-92 is the tier-3 consequence.
+
+## 13. Decided in this round
+
+1. **Event topics:** `requires.topics` is in version 1 (section 7), before the first event-consuming module.
+2. **Priorities:** numbers, safe integers 0 to 100, ties by table order, one handler per intent per module.
+3. **Retry after `activate_failed`:** none; reload only, also across switch off and on.

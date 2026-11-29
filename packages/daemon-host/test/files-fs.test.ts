@@ -60,3 +60,20 @@ test("read-only: no other open mode and no mutating call", async () => {
   assert.throws(() => (fs.rename as (a: string, b: string) => unknown)("/a", "/b"));
   assert.throws(() => (fs.unlink as (a: string) => unknown)("/a"));
 });
+
+test("settlement waits for a child lookup through an owned directory before it closes that directory", async () => {
+  const log: string[] = [];
+  let release = (): void => undefined;
+  const slow = new Promise<void>((r) => (release = r));
+  const inner: BrokerFs = { ...nodeBrokerFs, openDir: async () => fakeDir(log, slow) };
+  const adm = new Admission(new FilesCallLimit(), "p");
+  const fs = admittedFs(adm, inner);
+  const dir = await (fs.openDir as (p: string) => Promise<BrokerDir>)("/x");
+  const lookup = dir.lstatChild(Buffer.from("a"));
+  const settling = adm.settle();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(log, [], "a timed-out or aborted call does not close the descriptor under a lookup");
+  release();
+  await Promise.all([lookup, settling]);
+  assert.deepEqual(log, ["lstat done", "closed"]);
+});

@@ -130,8 +130,14 @@ test("a sensitive read needs reveal, writes one audit row before any byte, and f
   await r.drained();
 });
 
-test("only the user may call; every other actor gets not-found without any admission", { skip }, async () => {
+test("only the user's own desktop connection: a worker, the daemon, a plugin and a web client get not-found without any admission", { skip }, async () => {
   const r = rig();
-  for (const actor of ["worker", "plugin", "cli"]) assert.equal(await r.outcome("read", { target: P, path: "f.txt" }, r.ctx(actor)), "E_NOT_FOUND:not_found");
-  assert.equal(r.calls.length, 0, "no call was admitted");
+  const callers: Array<[string, "desktop" | "web" | "plugin"]> = [["agent:w1", "desktop"], ["daemon", "desktop"], ["plugin:acme", "plugin"], ["user", "web"]];
+  for (const [actor, kind] of callers) {
+    for (const m of ["list", "stat", "read"] as const) {
+      const payload = m === "list" ? { target: P, path: "" } : { target: P, path: "f.txt" };
+      assert.equal(await r.outcome(m, payload, r.ctx(actor, new AbortController().signal, kind)), "E_NOT_FOUND:not_found", `${actor} ${kind} ${m}`);
+    }
+  }
+  assert.equal(r.calls.length, 0, "no call was admitted: a web tunnel is the user actor, and is still refused");
 });

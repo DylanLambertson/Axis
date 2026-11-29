@@ -19,6 +19,8 @@ import { hostCommandLimits, type CommandLimits } from "./bindings/agent-command.
 import type { HostConfig } from "./config.js";
 import { createAttestationVerifier } from "./control/attestation.js";
 import { createWindowEpochs, endWindowEpoch, epochGuardedVerifier } from "./window-epochs.js";
+import { precheckingRegistrar } from "./gate/trust-precheck.js";
+import { RULES } from "./policy/rules.js";
 import type { ControlClient } from "./control/client.js";
 import { createConnectLimiter } from "./control/connect-limiter.js";
 import { createConnectRouter } from "./control/connect-router.js";
@@ -377,7 +379,8 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
       lifecycle: windowLifetimes,
     });
     cleanups.push(() => daemon.stop());
-    const recorded = recordingRegistrar(createHandlerRegistrar(daemon, services.anchors));
+    // OS-3b: every trust-gated tier-4 method's content hook is wrapped with the trust pre-check (gate/trust-precheck.ts).
+    const recorded = recordingRegistrar(journal === undefined ? createHandlerRegistrar(daemon, services.anchors) : precheckingRegistrar(createHandlerRegistrar(daemon, services.anchors), { journal, trust: services.trust }, RULES));
     const withheld = options.withholdHandlers;
     // Test seam: a contract listed in `withholdHandlers` is not registered, and the coverage check below must then fail startup.
     const registrar: HandlerRegistrar = withheld === undefined ? recorded.registrar : Object.freeze({ register: ((c, v, h, o) => (withheld.has(c) ? undefined : recorded.registrar.register(c, v, h, o))) as HandlerRegistrar["register"] });

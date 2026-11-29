@@ -56,8 +56,12 @@ const versionSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const contentDigestSchema = z.string().regex(/^sha256:[0-9a-f]{64}$/);
 const cursorSchema = z.string().max(MAX_FILES_CURSOR).regex(FILES_CURSOR_RE);
 const rulesSchema = z.array(displayTextSchema(MAX_FILES_RULE_LABEL)).max(MAX_RULES);
-/** A name the client may send back: one segment that passes the request rules on its own. */
-const entryNameSchema = filesPathSchema.refine((n) => !n.includes("/"), { message: "one segment" });
+/**
+ * A name the client may send back: one segment that passes the request rules as a LATER segment of a path (section 3.1:
+ * the no `:` or `-` rule is for the start of the whole path, so `-dash` is a valid name inside a directory). The handler
+ * sends a name only when the joined request path passes `filesPathSchema`.
+ */
+const entryNameSchema = z.string().refine((n) => n !== "" && !n.includes("/") && filesPathSchema.safeParse(`d/${n}`).success, { message: "one segment" });
 
 const entrySchema = z
   .strictObject({

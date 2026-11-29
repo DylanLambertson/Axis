@@ -55,7 +55,7 @@ export interface MainAnswersOptions {
   readonly nativeMaxWaiting?: number;
   /** The bound of an open native dialog (default: the global timers). */
   readonly nativeTimers?: NativeTimers;
-  /** `projects.inspected` and `projects.result` from the host: the answers to the project messages main started. */
+  /** `projects.inspected`, `projects.result` and `projects.described` from the host: the answers to the project messages main started. */
   readonly onProjectAnswer?: (message: OutboundMessage) => void;
 }
 
@@ -237,6 +237,7 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
           // Answers to the project messages main started (project-actions.ts); nothing is sent back.
           case "projects.inspected":
           case "projects.result":
+          case "projects.described":
             options.onProjectAnswer?.(message);
             return;
           default:

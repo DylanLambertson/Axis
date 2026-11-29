@@ -119,6 +119,13 @@ test("entries: names the client can send back, consistent flags, at most 500", (
   rejects(res("list"), { entries: [entry({ name: null, addressable: true })] }, "addressable without a name");
   rejects(res("list"), { entries: [entry({ name: "a/b" })] }, "a name of two segments");
   rejects(res("list"), { entries: [entry({ name: "x\u001b" })] }, "a raw control in a name");
+  // Section 3.1: the no ':' or '-' rule is for the START of a path, so such a name inside a directory is a valid entry name.
+  accepts(res("list"), { entries: [entry({ name: "-dash", displayName: "-dash" })] }, "a name starting with -");
+  accepts(res("list"), { entries: [entry({ name: ":colon", displayName: ":colon" })] }, "a name starting with :");
+  rejects(res("list"), { entries: [entry({ name: "", displayName: "x" })] }, "an empty name");
+  rejects(res("list"), { entries: [entry({ name: "..", displayName: ".." })] }, "a dot-dot name");
+  rejects(res("list"), { entries: [entry({ name: ".GIT", displayName: ".GIT" })] }, "a git directory name in any spelling");
+  rejects(res("list"), { entries: [entry({ name: "a\u202eb" })] }, "a raw bidi control in a name");
   rejects(res("list"), { entries: [entry({ displayName: "x\u202e" })] }, "a raw bidi control in a display name");
   rejects(res("list"), { entries: [entry({ kind: "dir" })] }, "a size on a directory");
   const link = { name: "l", displayName: "l", addressable: true, kind: "symlink", sensitive: false, protectedPath: false, protectedRules: [] };

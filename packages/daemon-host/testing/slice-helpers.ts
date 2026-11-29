@@ -58,7 +58,12 @@ export async function registerProject(sup: TestSupervisor, path: string): Promis
   const from = sup.received.length;
   // As main does after its dialog: the repository's real path and its `.git` (the host re-derives both).
   const real = realpathSync(path);
-  sup.mux.sendControl({ type: "projects.register", requestId, path: real, commonDir: join(real, ".git"), trusted: true });
+  // As main does: inspect first, then echo the inspected binding (`commonDir` and, since OS-3b, `gitDirId`).
+  const inspectFrom = sup.received.length;
+  sup.mux.sendControl({ type: "projects.inspect", requestId: `${requestId}-i`, path: real });
+  const inspected = await sup.waitFor("projects.inspected", inspectFrom);
+  if (!inspected.ok) throw new Error(`projects.inspect refused: ${inspected.code}`);
+  sup.mux.sendControl({ type: "projects.register", requestId, path: real, commonDir: inspected.commonDir, gitDirId: inspected.gitDirId, trusted: true });
   const reply = await sup.waitFor("projects.result", from);
   if (!reply.ok) throw new Error(`projects.register refused: ${reply.code}`);
   return reply.projectId;
