@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { ABSENT, BrokerError, nodeBrokerFs, replaceAnchored, TEMP_NAME_TRIES } from "../src/index.js";
 import { arena, dg, reason, skip, temps, traced } from "./anchored-rig.js";
@@ -113,7 +114,7 @@ test("no anchor, another platform, a closed owner and a Git directory are refuse
 });
 
 test("nothing but the broker itself imports the anchored replace (it is DC-4's core primitive)", () => {
-  const root = new URL("../../../../", import.meta.url).pathname;
+  const root = fileURLToPath(new URL("../../../../", import.meta.url)); // decoded: a checkout path may hold a space
   const hits: string[] = [];
   const walk = (dir: string): void => {
     for (const n of readdirSync(dir)) {

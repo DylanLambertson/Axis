@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPtyService, parseGitVersion, type ExecFn, type ExecRequest, type GitVersion, type PtyService, type SpawnRequest } from "../src/index.js";
 import { findGit, pipeExec } from "./exec.js";
-import { channelPair, pipeSpawn, until, type ChannelPair } from "./helpers.js";
+import { afterGreeting, channelPair, pipeSpawn, until, type ChannelPair } from "./helpers.js";
 
 /** TEST ONLY. The repository's own git (absolute), its version, and why git tests must skip here (false when they can run). */
 export const GIT = findGit();
@@ -70,8 +70,7 @@ export function gitRig(opts: { exec?: ExecFn; maxExecs?: number; gitPath?: strin
     git: { exec: opts.exec ?? pipeExec(execLog), gitPath: opts.gitPath ?? (GIT as string), hooksOff: "/dev/null", scratchParent, baseEnv, ...(opts.maxExecs === undefined ? {} : { maxExecs: opts.maxExecs }) },
   });
   service.serveControl(pair.b);
-  const replies: Reply[] = [];
-  pair.a.onMessage((m) => void replies.push(m as Reply));
+  const replies = afterGreeting<Reply>(pair);
   const identity = { GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "t@example.invalid" };
   const rig: GitRig = {
     tmp, scratchParent, home, globalConfig, service, pair, execLog, spawned, baseEnv, bin,

@@ -6,7 +6,7 @@ import { chmodSync, copyFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pipeExec } from "../testing/exec.js";
-import { channelPair, pipeSpawn, settle, until } from "../testing/helpers.js";
+import { afterGreeting, channelPair, pipeSpawn, settle, until } from "../testing/helpers.js";
 import { GIT, gitRig, SKIP } from "../testing/git.js";
 import { expectOf, fixture, remoteRefs } from "../testing/push.js";
 import { createPtyProcessPort, createPtyService, pushUrlsDigest } from "../src/index.js";
@@ -101,8 +101,7 @@ test("push: a data channel cannot send a push; a service without git refuses one
   const bare = createPtyService({ spawn: () => assert.fail("must not spawn") });
   const c = channelPair();
   bare.serveControl(c.b);
-  const replies: unknown[] = [];
-  c.a.onMessage((m) => void replies.push(m));
+  const replies = afterGreeting<unknown>(c);
   const m = f.msg();
   c.a.send(m);
   await until(() => replies.length > 0, "the spawn-failed reply of a service without git");

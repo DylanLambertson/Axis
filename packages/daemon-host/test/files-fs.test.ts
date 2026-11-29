@@ -2,6 +2,7 @@
 // DC-1a (docs/design/files-contract.md section 3.8): the call's broker file system owns what the broker opens and is read-only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { nodeBrokerFs, type BrokerDir, type BrokerFs, type FileStat } from "../src/bindings/files-fs.js";
 import { Admission, AdmissionRefusal, FilesCallLimit } from "../src/bindings/files-admission.js";
 import { admittedFs } from "../src/bindings/files-fs.js";
@@ -88,7 +89,7 @@ test("an owned directory and file pass their sync through (a durable writer reus
   assert.deepEqual(log, ["dir synced"]);
   const bare = await (admittedFs(adm, { ...nodeBrokerFs, openDir: async () => fakeDir(log, Promise.resolve()) }).openDir as (p: string) => Promise<BrokerDir>)("/x");
   assert.equal(bare.sync, undefined, "a directory without sync stays without it, so a durable writer refuses up front");
-  const real = await admittedFs(adm).open(new URL(import.meta.url).pathname, "read");
+  const real = await admittedFs(adm).open(fileURLToPath(import.meta.url), "read");
   assert.equal(typeof real.sync, "function");
   await real.close();
   await adm.settle();

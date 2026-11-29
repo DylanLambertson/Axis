@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // DC-3c (terminal-trust-revocation.md section 2): the trust registry's revocation event. It fires synchronously inside `set`, after
 // the record, for every recorded revoke (window or subject level), and as `all` when a revoke latches saturation (before the throw).
-// Grants never fire. A `set` during a dispatch is refused and records nothing. Listeners are snapshotted at dispatch: one added
+// Grants never fire. A grant during a dispatch is refused; a revoke during one is queued and drained iteratively after it. Listeners are snapshotted at dispatch: one added
 // during it first hears the next event, one disposed before its turn is skipped. A throwing listener is caught on its own.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { InMemoryTrustRegistry, MAX_TRUST_ENTRIES } from "../../src/policy/trust-registry.js";
+import { InMemoryTrustRegistry, MAX_DRAINED_REVOKES, MAX_TRUST_ENTRIES } from "../../src/policy/trust-registry.js";
 import type { TrustRevocation } from "../../src/ports/trust.js";
 
 test("fires after the record, at the level recorded: a window, or a subject (workspace or project id)", () => {
@@ -120,4 +120,66 @@ test("a throwing listener is caught on its own: the record stands, the others ru
   assert.equal(after, 1);
   assert.equal(errors.length, 1);
   assert.equal(reg.isRevoked({ windowId: "w1" }), true);
+});
+
+test("a throwing error hook during a nested drain stops nothing: every recorded revoke is still delivered", () => {
+  const reg = new InMemoryTrustRegistry({
+    onListenerError: () => {
+      throw new Error("hook");
+    },
+  });
+  const heard: string[] = [];
+  reg.onRevoked((e) => {
+    heard.push(e.kind === "window" ? e.windowId : e.kind);
+    if (e.kind === "window" && e.windowId === "w1") {
+      reg.set({ windowId: "w2" }, false);
+      reg.set({ windowId: "w3" }, false);
+    }
+    throw new Error("listener");
+  });
+  assert.doesNotThrow(() => reg.set({ windowId: "w1" }, false));
+  assert.deepEqual(heard, ["w1", "w2", "w3"]);
+  assert.ok(["w1", "w2", "w3"].every((windowId) => reg.isRevoked({ windowId })));
+});
+
+test("a chain of nested revokes drains iteratively at the outermost dispatch, at a constant stack depth", () => {
+  const reg = new InMemoryTrustRegistry();
+  const heard: string[] = [];
+  const depths = new Set<number>();
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = Infinity;
+  try {
+    reg.onRevoked((e) => {
+      if (e.kind !== "window") return;
+      heard.push(e.windowId);
+      depths.add((new Error().stack ?? "").split("\n").length);
+      const n = Number(e.windowId.slice(1));
+      if (n < 200) reg.set({ windowId: `c${n + 1}` }, false); // each dispatch queues the next link
+    });
+    reg.set({ windowId: "c0" }, false);
+  } finally {
+    Error.stackTraceLimit = limit;
+  }
+  assert.equal(heard.length, 201);
+  assert.deepEqual(heard.slice(0, 3), ["c0", "c1", "c2"], "in order, each in its own turn");
+  assert.equal(reg.isRevoked({ windowId: "c200" }), true);
+  assert.equal(reg.saturated, false, "under the total bound");
+  assert.equal(depths.size, 1, "every dispatch ran at the same stack depth: nothing recursed");
+});
+
+test("past MAX_DRAINED_REVOKES over the whole chain the registry latches saturated and notifies all once", () => {
+  const reg = new InMemoryTrustRegistry();
+  let windows = 0;
+  let alls = 0;
+  reg.onRevoked((e) => {
+    if (e.kind === "all") return void alls++;
+    if (e.kind !== "window") return;
+    windows++;
+    if (windows < 1000) reg.set({ windowId: `d${windows}` }, false); // a long chain, one link per dispatch (finite, so a registry without the total bound fails rather than hangs)
+  });
+  reg.set({ windowId: "d0" }, false);
+  assert.equal(reg.saturated, true);
+  assert.equal(alls, 1);
+  assert.equal(windows, MAX_DRAINED_REVOKES + 1, "the first revoke plus the bounded drain");
+  assert.equal(reg.isRevoked({ windowId: "anything" }), true);
 });
