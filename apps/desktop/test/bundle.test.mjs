@@ -2,7 +2,7 @@
 // The bundle (scripts/bundle.mjs, run by the test script before this): what dist/app holds and what each bundle reaches.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -150,6 +150,31 @@ test("no bundle reaches node-pty yet", () => {
     const imports = Object.values(m.outputs).flatMap((o) => o.imports.map((i) => i.path));
     assert.deepEqual(imports.filter((i) => /(^|\/)node-pty(\/|$)/.test(i)), [], `the ${name} bundle imports node-pty`);
   }
+  // Nor by a specifier built at run time (a string-built require, createRequire(...)("node-pty")): the emitted text itself.
+  for (const f of bundleTexts()) assert.equal(nodePtyMention(readFileSync(f, "utf8")), false, `${f} names node-pty`);
+});
+
+/** Every emitted JavaScript file of the app bundle. */
+function bundleTexts() {
+  const files = [];
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      if (e.isDirectory()) walk(join(d, e.name));
+      else if (/\.(c|m)?js$/.test(e.name)) files.push(join(d, e.name));
+    }
+  };
+  walk(out);
+  return files;
+}
+/** The specifier as a string in the emitted text (quoted, or split in two); a path in a comment is not a load. */
+const nodePtyMention = (text) => /["'`]node-pty(\/[^"'`]*)?["'`]|["'`]node["'`]\s*\+\s*["'`]-pty["'`]/.test(text);
+test("the node-pty scan catches a dynamic require and a split specifier (it is not vacuous)", () => {
+  assert.equal(nodePtyMention('createRequire(__filename)("node-pty")'), true);
+  assert.equal(nodePtyMention("require(\"node\" + \"-pty\")"), true);
+  assert.equal(nodePtyMention("require(\"@axis/pty-process\")"), false);
+  assert.equal(nodePtyMention("// ../../packages/pty-process/dist/src/node-pty.js"), false, "a source path comment");
+  assert.equal(nodePtyMention("require('node-pty/lib/index.js')"), true);
+  assert.ok(bundleTexts().length > 3, "the scan reads the emitted files");
 });
 
 test("the forked files reach only their guard, and load their entry bundle by import()", () => {

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // OS-3p P1: the native terminal backend's pinned inputs and staging rule (scripts/native-stage.mjs), against the REAL installed
-// node-pty 1.1.0 and the committed manifest. Mutants (scripts/mutation/os-3p-stage.mjs): a wrong lock integrity or version
+// node-pty 1.1.0 and the committed manifest. The install canary is Linux-only (vacuous on macOS, where prebuild.js exits 0). Mutants (scripts/mutation/os-3p-stage.mjs): a wrong lock integrity or version
 // accepted; another node-gyp, or a changed one, accepted; a wrong headers hash accepted; one changed byte of a native file
 // staged; an unlisted native file staged; an unsupported or unpromoted platform staged; the helper's execute bit dropped; an
 // existing output directory reused.
@@ -44,6 +44,20 @@ test("the manifest pins node-pty 1.1.0 as the lock does, and the installed packa
   const addon = lock();
   addon.packages["node_modules/node-addon-api"].version = "7.1.0";
   assert.throws(() => verifyPackage({ manifest: m, lock: addon, pkgDir: PKG }), refused(/node-addon-api/), "node-addon-api is pinned too (it is compiled into the build)");
+  for (const [what, edit, re] of [
+    ["an npm alias", (l) => (l.packages["node_modules/node-pty"].name = "not-node-pty"), /alias/],
+    ["another source", (l) => (l.packages["node_modules/node-pty"].resolved = "https://example.invalid/node-pty-1.1.0.tgz"), /source/],
+    ["an extra dependency", (l) => (l.packages["node_modules/node-pty"].dependencies = { "node-addon-api": "^7.1.0", evil: "1.0.0" }), /dependencies/],
+    ["a nested package", (l) => (l.packages["node_modules/node-pty/node_modules/node-addon-api"] = l.packages["node_modules/node-addon-api"]), /exactly one node-addon-api|nested/],
+    ["a second node-addon-api under another package", (l) => (l.packages["node_modules/other/node_modules/node-addon-api"] = l.packages["node_modules/node-addon-api"]), /exactly one node-addon-api/],
+    ["node-addon-api from elsewhere", (l) => (l.packages["node_modules/node-addon-api"].resolved = "https://example.invalid/a.tgz"), /node-addon-api/],
+  ]) {
+    const x = lock();
+    edit(x);
+    assert.throws(() => verifyPackage({ manifest: m, lock: x, pkgDir: PKG }), refused(re), what);
+  }
+  // The integrity literal is pinned here as the headers' is (it is the note's).
+  assert.equal(m.package.integrity, "sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg==");
   // The app depends on it with an EXACT pin.
   assert.equal(JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8")).dependencies["node-pty"], "1.1.0");
 });
@@ -54,19 +68,32 @@ test("the install scripts never ran: no build directory; .npmrc ignores scripts;
   assert.equal(lock().packages["node_modules/node-pty"].hasInstallScript, true, "the scripts exist (so this canary is not vacuous)");
   assert.equal(existsSync(join(PKG, "build")), false, "node-pty's install script ran (build/ exists)");
   // (A developer's plain `npm ci` on Linux would otherwise compile with an ambient toolchain and fetch headers unpinned.)
-  assert.match(readFileSync(join(REPO, ".npmrc"), "utf8"), /^ignore-scripts=true$/m, "the repo's .npmrc ignores install scripts");
+  // On macOS this canary is VACUOUS (prebuild.js exits 0 there and post-install leaves no trace): CI runs the desktop tests on
+  // Linux only, and the .npmrc below keeps the scripts off everywhere.
+  const npmrc = readFileSync(join(REPO, ".npmrc"), "utf8").split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#") && !l.startsWith(";"));
+  assert.deepEqual(npmrc.filter((l) => /^ignore-scripts\s*=/.test(l)), ["ignore-scripts=true"], "exactly one ignore-scripts line, and it is true");
+  // Any npm install form, flags anywhere before or after the verb; the flag must be a real token outside a comment.
+  const INSTALL = /\bnpm\b(?:\s+-{1,2}[\w-]+(?:=\S+)?)*\s+(ci|cit|clean-install|install-clean|install-ci-test|install-test|it|install|i|add|rebuild|rb)\b/;
   const dir = join(REPO, ".github", "workflows");
   let installs = 0;
+  const exceptions = [];
   for (const name of readdirSync(dir).filter((n) => n.endsWith(".yml"))) {
     const lines = readFileSync(join(dir, name), "utf8").split("\n");
-    lines.forEach((l, k) => {
-      if (l.trim().startsWith("#") || l.trim().startsWith("- name:") || !/\bnpm (ci|install|i|rebuild)\b/.test(l)) return;
-      // The ONE exception: the Code OSS upstream tree's own install (outside this repo; it builds that tree's native modules).
-      if (/cd "\$AXIS_CODE_OSS_VENDOR_DIR\/code-oss"/.test(lines[k - 1] ?? "")) return;
+    lines.forEach((raw, k) => {
+      const l = raw.replace(/\s#.*$/, "");
+      if (l.trim().startsWith("#") || l.trim().startsWith("- name:") || !INSTALL.test(l)) return;
+      // The Code OSS upstream tree's own install (outside this repo; it builds that tree's native modules), named and counted.
+      if (/cd "\$AXIS_CODE_OSS_VENDOR_DIR\/code-oss"/.test(lines[k - 1] ?? "")) return void exceptions.push(`${name}:${k + 1}`);
       installs++;
-      assert.match(l, /--ignore-scripts/, `${name}:${k + 1}: an install without --ignore-scripts: ${l.trim()}`);
+      assert.match(l, /(^|\s)--ignore-scripts(\s|$)/, `${name}:${k + 1}: an install without --ignore-scripts: ${raw.trim()}`);
+      assert.doesNotMatch(l, /--ignore-scripts=(false|0)/, `${name}:${k + 1}: scripts turned back on`);
     });
   }
+  assert.deepEqual(exceptions, ["overlay-tests.yml:129"], "exactly the named vendor-tree exception in the workflows");
+  // The second named exception: code-oss-build.yml runs scripts/code-oss/build.sh, whose `npm ci` runs inside the vendor tree.
+  const build = readFileSync(join(REPO, "scripts", "code-oss", "build.sh"), "utf8");
+  assert.match(build, /\(cd "\$TREE_DIR" && "\$@"\)/, "build.sh runs its steps inside the vendor tree");
+  assert.match(build, /step "npm ci" npm ci/, "build.sh's install is the vendor tree's own");
   assert.ok(installs >= 5, "the repo's installs were found");
 });
 
@@ -121,7 +148,7 @@ test("staging refuses one changed byte, a missing file, an unpromoted or unknown
   const bytes = readFileSync(target);
   bytes[bytes.length - 1] ^= 0x01;
   writeFileSync(target, bytes);
-  const out = () => join(mkdtempSync(join(tmpdir(), "axis-native-out-")), "node-pty");
+  const out = () => join(tmp(t), "node-pty");
   assert.throws(() => stageNative({ manifest: m, pkgDir: copy, outDir: out(), platform: "darwin", arch: "arm64" }), refused(/does not match/), "one changed byte");
   rmSync(target);
   assert.throws(() => stageNative({ manifest: m, pkgDir: copy, outDir: out(), platform: "darwin", arch: "arm64" }), refused(/missing/));
@@ -148,6 +175,9 @@ test("a manifest with a path escaping the package, or a malformed hash, is refus
     ["a builder hash missing", (x) => delete x.builder.packageJsonSha256],
     ["node-addon-api unpinned", (x) => delete x.nodeAddonApi.integrity],
     ["an empty runtime list", (x) => (x.runtimeFiles = [])],
+    ["a native file outside the allowlist", (x) => (x.native["darwin-arm64"][0].path = "prebuilds/darwin-arm64/other.node")],
+    ["a runtime file outside lib", (x) => (x.runtimeFiles[1].path = "scripts/post-install.js")],
+    ["a package from another registry", (x) => (x.package.resolved = "https://example.invalid/x.tgz")],
   ]) {
     const x = structuredClone(m);
     edit(x);
@@ -165,7 +195,7 @@ test("the notices carry node-pty's three copyright lines and node-addon-api's li
 
 test("the runtime JavaScript is staged only as listed by hash: a changed, an unlisted or a symlinked file refuses", (t) => {
   const m = readManifest(MANIFEST);
-  const out = () => join(mkdtempSync(join(tmpdir(), "axis-native-out-")), "node-pty");
+  const out = () => join(tmp(t), "node-pty");
   const fresh = () => {
     const copy = join(tmp(t), "pkg");
     cpSync(PKG, copy, { recursive: true });
@@ -177,12 +207,20 @@ test("the runtime JavaScript is staged only as listed by hash: a changed, an unl
   const extra = fresh();
   writeFileSync(join(extra, "lib/evil.js"), "module.exports = 1;");
   assert.throws(() => stageNative({ manifest: m, pkgDir: extra, outDir: out(), platform: "darwin", arch: "arm64" }), refused(/lib\/evil.js is not listed/), "an unlisted lib file");
+  // A link to an EXISTING file with the right hash: only lstat can tell it from the file (stat would accept it).
   const linked = fresh();
-  const real = join(linked, "lib/terminal.real.js");
-  renameSync(join(linked, "lib/terminal.js"), real);
-  symlinkSync(real, join(linked, "lib/terminal.js"));
-  rmSync(real);
-  assert.throws(() => stageNative({ manifest: m, pkgDir: linked, outDir: out(), platform: "darwin", arch: "arm64" }), refused(/terminal.js is not a regular file|missing/), "a symlink is never staged");
+  const elsewhere = join(tmp(t), "terminal.js");
+  cpSync(join(PKG, "lib/terminal.js"), elsewhere);
+  rmSync(join(linked, "lib/terminal.js"));
+  symlinkSync(elsewhere, join(linked, "lib/terminal.js"));
+  assert.throws(() => stageNative({ manifest: m, pkgDir: linked, outDir: out(), platform: "darwin", arch: "arm64" }), refused(/lib\/terminal.js is a symlink/), "a linked file with the right bytes");
+  // An intermediate symlinked directory whose files all have the right hashes.
+  const viaDir = fresh();
+  const realDir = join(tmp(t), "darwin-arm64");
+  cpSync(join(viaDir, "prebuilds/darwin-arm64"), realDir, { recursive: true });
+  rmSync(join(viaDir, "prebuilds/darwin-arm64"), { recursive: true });
+  symlinkSync(realDir, join(viaDir, "prebuilds/darwin-arm64"));
+  assert.throws(() => stageNative({ manifest: m, pkgDir: viaDir, outDir: out(), platform: "darwin", arch: "arm64" }), refused(/prebuilds\/darwin-arm64 is a symlink/), "a linked directory on the path");
 });
 
 test("a refused stage leaves nothing behind, and a dangling link at the output refuses", (t) => {
@@ -196,4 +234,32 @@ test("a refused stage leaves nothing behind, and a dangling link at the output r
   symlinkSync(join(parent, "nowhere"), join(parent, "node-pty"));
   assert.throws(() => stageNative({ manifest: m, pkgDir: PKG, outDir: join(parent, "node-pty"), platform: "darwin", arch: "arm64" }), refused(/already exists/), "a dangling link");
   assert.deepEqual(readdirSync(parent), ["node-pty"], "the staging directory is removed after a refusal");
+});
+
+test("exact modes whatever the umask: directories 0700, the module 0644, the helper 0755", (t) => {
+  const m = readManifest(MANIFEST);
+  const previous = process.umask();
+  try {
+    for (const mask of [0o002, 0o022, 0o077]) {
+      process.umask(mask);
+      const out = join(tmp(t), "node-pty");
+      stageNative({ manifest: m, pkgDir: PKG, outDir: out, platform: "darwin", arch: "arm64" });
+      const mode = (p) => statSync(p).mode & 0o7777;
+      assert.equal(mode(out), 0o700, `the staged root under umask ${mask.toString(8)}`);
+      for (const d of ["lib", "prebuilds", "prebuilds/darwin-arm64"]) assert.equal(mode(join(out, d)), 0o700, `${d} under umask ${mask.toString(8)}`);
+      assert.equal(mode(join(out, "prebuilds/darwin-arm64/pty.node")), 0o644);
+      assert.equal(mode(join(out, "prebuilds/darwin-arm64/spawn-helper")), 0o755, "no setuid, no group or world write");
+      assert.equal(mode(join(out, "lib/index.js")), 0o644);
+    }
+  } finally {
+    process.umask(previous);
+  }
+});
+
+test("a duplicate manifest entry is refused as such", (t) => {
+  const x = JSON.parse(readFileSync(MANIFEST, "utf8"));
+  x.native["darwin-arm64"].push(x.native["darwin-arm64"][0]);
+  const p = join(tmp(t), "m.json");
+  writeFileSync(p, JSON.stringify(x));
+  assert.throws(() => readManifest(p), refused(/duplicate/));
 });
