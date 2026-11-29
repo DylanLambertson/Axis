@@ -48,7 +48,7 @@ const M = [
   ["s", "S4 stderr unbounded", "escape(l.slice(0, MAX_STDERR_LINE))", "escape(l)"],
   ["s", "S6 pty not stopped after the daemon", "shutdownInOrder(() => supervisor.shutdown(), pty, timers, DAEMON_STOP_BOUND_MS)", "Promise.resolve(pty.stop?.()).then(() => supervisor.shutdown())"],
   ["s", "S7 native confirmed", "dialog: deps.dialog ?? { confirm: async () => false }", "dialog: deps.dialog ?? { confirm: async () => true }", "defence in depth: no window can be named (codeWindowOf), so the dialog port is never asked; the S7 window mutant covers that layer"],
-  ["s", "S7 a window named", "windows: { codeWindowOf: (w) => deps.windows?.codeWindowOf(w) }", "windows: { codeWindowOf: () => 1 }"],
+  ["s", "S7 a window named", "windows: { codeWindowOf: (w, epoch) => deps.windows?.codeWindowOf(w, epoch) }", "windows: { codeWindowOf: () => 1 }"],
   ["i", "I1 second instance runs on", "if (!app.requestSingleInstanceLock())", "if (false)"],
   ["i", "I2 no show on second launch", 'app.on("second-instance", () => show());', ""],
   ["i", "I3 lock before the profile path", 'if (app.getPath("userData") !== profile)', "if (false)"],
