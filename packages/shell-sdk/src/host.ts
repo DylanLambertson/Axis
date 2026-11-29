@@ -53,7 +53,8 @@ export type SendResult = { readonly ok: true; readonly value: unknown } | { read
  * still hands each module a fresh frozen copy of each reply and each event, so no module can change what another one reads.
  */
 export interface HostPorts {
-  send(contract: string, method: string, params: object, signal: AbortSignal): Promise<SendResult>;
+  /** `moduleId` is the calling module's id, so the core can hold each module to its own declared pairs too. */
+  send(contract: string, method: string, params: object, signal: AbortSignal, moduleId: string): Promise<SendResult>;
   subscribe?(topic: string, listener: (event: unknown) => void): Disposable;
   registerCommand(id: string, title: string, chord: string | undefined, run: () => void): Disposable;
   navigate(path: string): void;
@@ -332,7 +333,7 @@ export class ModuleHost {
           if (data === undefined || typeof data !== "object" || data === null || Array.isArray(data)) return Promise.reject(new DaemonError("E_INVALID_ARGUMENT"));
           let sent: Promise<SendResult>;
           try {
-            sent = Promise.resolve(this.ports.send(contract, method, data, ctx.abort.signal));
+            sent = Promise.resolve(this.ports.send(contract, method, data, ctx.abort.signal, manifest.id));
           } catch {
             sent = Promise.resolve({ ok: false, code: "E_INTERNAL" });
           }

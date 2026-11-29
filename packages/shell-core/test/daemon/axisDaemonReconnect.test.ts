@@ -77,7 +77,7 @@ suite('Axis renderer daemon client (PV-E0)', () => {
 		assert.strictEqual(reconnectDelay(1, () => 0), 200);
 		assert.strictEqual(reconnectDelay(1, () => 1), 300);
 		assert.strictEqual(reconnectDelay(30, () => 1), AXIS_RECONNECT_CAP_MS, 'jitter never passes the cap');
-		assert.deepStrictEqual(AXIS_SHELL_CONTRACTS.map(c => c.id), ['axis.projects', 'axis.worktrees', 'axis.cli-runs', 'axis.approvals', 'axis.agents', 'axis.runs', 'axis.attention', 'axis.audit'], 'axis.audit for its status read (F2), and the home\'s three reads (OS-8)');
+		assert.deepStrictEqual(AXIS_SHELL_CONTRACTS.map(c => c.id), ['axis.projects', 'axis.worktrees', 'axis.cli-runs', 'axis.approvals', 'axis.agents', 'axis.runs', 'axis.attention', 'axis.audit', 'axis.files'], 'axis.audit for its status read (F2), the home\'s three reads (OS-8), and axis.files for the modules (OS-14a)');
 	});
 
 	test('connecting, then ready on welcome; a close goes back to connecting and reconnects at once; one attempt at a time', async () => {

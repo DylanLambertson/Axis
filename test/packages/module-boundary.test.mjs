@@ -35,9 +35,9 @@ test("every module package is in the walk, and the module table lists exactly th
   assert.deepEqual(table.violations, []);
   assert.deepEqual(table.modules.sort(), [...MODULE_PACKAGES].sort());
   assert.ok(FILES.includes(MODULE_TABLE), "the table itself is walked by the renderer rules");
-  // The host is not wired yet: nothing imports the table (the first module wires it, with its own review).
+  // Only the app's root reads the table (OS-14a): it hands it to the host; no screen or module reaches it.
   const importers = FILES.filter((f) => f !== MODULE_TABLE && /from\s+["'][^"']*\/modules(\.js)?["']|import\(\s*["'][^"']*\/modules(\.js)?["']/.test(read(f)));
-  assert.deepEqual(importers, [], "nothing imports renderer/modules.ts yet");
+  assert.deepEqual(importers, ["apps/desktop/renderer/App.tsx"], "only App.tsx imports renderer/modules.ts");
   for (const p of MODULE_PACKAGES) assert.deepEqual(checkModulePackage(REPO, p, readManifest), [], p);
 });
 

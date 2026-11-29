@@ -6,7 +6,9 @@
 import { homeViewOf, type IAxisScreenState, type IAxisSnapshot } from "@axis/shell-core";
 import { HomeScreen } from "../home/HomeScreen.js";
 import { EmptyState, LoadingState, ServiceState } from "../components/StateScreen.js";
-import type { NavRouteId } from "./routes.js";
+import type { ModuleHost } from "@axis/shell-sdk";
+import { ModuleScreen } from "../modules/ModuleScreen.js";
+import { moduleRouteOf, type ModuleRouteTable, type NavRouteId, type RouteId } from "./routes.js";
 
 const EMPTY: Readonly<Record<NavRouteId, { readonly title: string; readonly body: string; readonly action: string }>> = {
   home: { title: "Nothing needs you", body: "Approvals, failed runs and quiet terminals appear here first.", action: "New workspace" },
@@ -17,7 +19,22 @@ const EMPTY: Readonly<Record<NavRouteId, { readonly title: string; readonly body
 
 const NOT_YET = "This is not part of this build yet.";
 
-export function RouteScreen({ route, screen, snapshot }: { readonly route: NavRouteId; readonly screen: IAxisScreenState; readonly snapshot?: IAxisSnapshot | undefined }) {
+/** The modules a route screen may show: the host and the routes it may name. */
+export interface IRouteModules {
+  readonly host: ModuleHost;
+  readonly routes: ModuleRouteTable;
+}
+
+export function RouteScreen({ route, screen, snapshot, modules }: { readonly route: RouteId; readonly screen: IAxisScreenState; readonly snapshot?: IAxisSnapshot | undefined; readonly modules?: IRouteModules | undefined }) {
+  const moduleRoute = modules === undefined ? undefined : moduleRouteOf(route, modules.routes);
+  if (route.startsWith("m/") && (moduleRoute === undefined || modules === undefined)) return <CoreScreen route="home" screen={screen} snapshot={snapshot} />;
+  if (moduleRoute !== undefined && modules !== undefined && (screen.kind === "ready" || screen.kind === "empty")) {
+    return <ModuleScreen host={modules.host} route={moduleRoute} workspaces={new Set((snapshot?.entries ?? []).map((e) => e.key))} />;
+  }
+  return <CoreScreen route={moduleRoute === undefined ? (route as NavRouteId) : "home"} screen={screen} snapshot={snapshot} />;
+}
+
+function CoreScreen({ route, screen, snapshot }: { readonly route: NavRouteId; readonly screen: IAxisScreenState; readonly snapshot?: IAxisSnapshot | undefined }) {
   switch (screen.kind) {
     case "loading":
       return <LoadingState what={route} />;
