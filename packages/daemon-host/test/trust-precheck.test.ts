@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DaemonError, type ApprovalContentHook } from "@axis/daemon";
-import { PRECHECK_SCOPES, precheck, precheckingRegistrar, trustGatedTier4, type PrecheckDeps } from "../src/gate/trust-precheck.js";
+import { GIT_PUSH_REFUSALS, TASKS_REFUSALS } from "@axis/protocol";
+import { PRECHECKS, precheck, precheckingRegistrar, trustGatedTier4, type PrecheckDeps } from "../src/gate/trust-precheck.js";
 import { RULES } from "../src/policy/rules.js";
 import type { HandlerRegistrar } from "../src/handlers/anchor-guard.js";
 
@@ -23,13 +24,21 @@ function deps(o: { trusted?: boolean; revoked?: (s: { windowId: string; workspac
   } as unknown as PrecheckDeps;
   return { d, asked };
 }
-const untrusted = (e: unknown): boolean => e instanceof DaemonError && e.code === "E_POLICY_DENIED" && e.details?.["reason"] === "untrusted";
+// The method's own closed refusal, never E_POLICY_DENIED (only the daemon's pipeline raises that).
+const refusedAs = (reason: string) => (e: unknown): boolean => e instanceof DaemonError && e.code === "E_CONFLICT" && e.details?.["reason"] === reason;
+const untrusted = refusedAs("untrusted");
+const untrustedProject = refusedAs("untrusted_project");
 const W = { windowId: "w3" };
 
 test("exactly the rule table's trust-gated tier-4 methods are pre-checked, and every one has a scope", () => {
   const gated = trustGatedTier4(RULES);
   assert.deepEqual([...gated].sort(), ["axis.git/1.push", "axis.tasks/1.start"], "a new trust-gated tier-4 method must be added here and given a scope");
-  for (const key of gated) assert.equal(typeof PRECHECK_SCOPES[key], "function", `P4: ${key} has a scope`);
+  for (const key of gated) assert.equal(typeof PRECHECKS[key]?.scope, "function", `P4: ${key} has a scope`);
+  // Each reason is in its method's own closed E_CONFLICT set, so a client matching on that set recognises the early refusal.
+  assert.ok((GIT_PUSH_REFUSALS.E_CONFLICT as readonly string[]).includes(PRECHECKS["axis.git/1.push"]!.reason));
+  assert.ok((TASKS_REFUSALS.E_CONFLICT as readonly string[]).includes(PRECHECKS["axis.tasks/1.start"]!.reason));
+  assert.equal(PRECHECKS["axis.git/1.push"]!.reason, "untrusted");
+  assert.equal(PRECHECKS["axis.tasks/1.start"]!.reason, "untrusted_project");
 });
 
 test("precheck: an untrusted project or a revoked window or workspace refuses untrusted; a trusted one passes", () => {
@@ -38,11 +47,11 @@ test("precheck: an untrusted project or a revoked window or workspace refuses un
   assert.deepEqual(ok.asked, [{ windowId: "w3", workspaceId: "ws1" }], "P6: the push's own workspace");
   assert.throws(() => precheck(deps({ trusted: false }).d, "axis.git/1.push", W, { workspaceId: "ws1" }), untrusted, "P1");
   assert.throws(() => precheck(deps({ revoked: (s) => s.workspaceId === "ws1" }).d, "axis.git/1.push", W, { workspaceId: "ws1" }), untrusted, "P2: the workspace");
-  assert.throws(() => precheck(deps({ revoked: () => true }).d, "axis.tasks/1.start", W, { taskId: "t1", worker: "a1" }), untrusted, "P2: the window");
+  assert.throws(() => precheck(deps({ revoked: () => true }).d, "axis.tasks/1.start", W, { taskId: "t1", worker: "a1" }), untrustedProject, "P2: the window");
   const t = deps();
   precheck(t.d, "axis.tasks/1.start", W, { taskId: "t1", worker: "a1" });
   assert.deepEqual(t.asked, [{ windowId: "w3", workspaceId: "ws1" }], "P6: the worker's home workspace");
-  assert.throws(() => precheck(deps({ trusted: false }).d, "axis.tasks/1.start", W, { taskId: "t1", worker: "a1" }), untrusted, "P1: a task on an untrusted project");
+  assert.throws(() => precheck(deps({ trusted: false }).d, "axis.tasks/1.start", W, { taskId: "t1", worker: "a1" }), untrustedProject, "P1: a task on an untrusted project");
   // Nothing to resolve: the handler refuses it (not found), with no dialog either; the pre-check does not decide.
   precheck(deps({ trusted: false }).d, "axis.tasks/1.start", W, { taskId: "nope" });
   precheck(deps({ trusted: false }).d, "axis.git/1.push", W, { workspaceId: 7 });

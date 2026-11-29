@@ -15,9 +15,8 @@ const F = {
   ctl: `${D}/src/projects/control.js`,
   msg: `${D}/src/control/messages.js`,
   sup: `${D}/src/supervisor.js`,
-  ap: `${root}/packages/daemon/dist/src/approval.js`,
 };
-const PRE = [`${D}/test/trust-precheck.test.js`];
+const PRE = [`${D}/test/trust-precheck.test.js`, `${D}/test/trust-precheck-host.test.js`];
 const HOST = [`${D}/test/trust-precheck-host.test.js`];
 const T = {
   pc: PRE,
@@ -25,7 +24,6 @@ const T = {
   ctl: [`${D}/test/projects-control.test.js`],
   msg: [`${D}/test/messages.test.js`, `${D}/test/projects-control.test.js`],
   sup: [`${D}/test/supervisor.test.js`],
-  ap: [`${root}/packages/daemon/dist/test/content-hook-refusal.test.js`, ...HOST],
 };
 const GRANT_CHECK = `if (b.binding.commonDir !== m.commonDir || b.binding.gitDirId !== m.gitDirId)
             return fail("projects.result", m.requestId, { code: "E_INVALID_ARGUMENT", reason: "binding_changed" });
@@ -41,7 +39,9 @@ const M = [
   ["pc", "P5 every method is wrapped", "if (!gated.has(key))", "if (false)"],
   ["pc", "P5 only tier 5 counts as gated", `r.tier >= 4 && r.trust !== "none"`, `r.tier >= 5 && r.trust !== "none"`],
   ["cp", "the composed host has no pre-check", "precheckingRegistrar(createHandlerRegistrar(daemon, services.anchors), {", "((r) => r)(createHandlerRegistrar(daemon, services.anchors), {"],
-  ["ap", "the daemon turns the hook's refusal into E_INTERNAL", `  E_POLICY_DENIED: "Not permitted",`, ""],
+  ["pc", "the refusal is E_POLICY_DENIED (the pipeline's code)", `new DaemonError("E_CONFLICT", "Not trusted", { reason })`, `new DaemonError("E_POLICY_DENIED", "Not trusted", { reason })`],
+  ["pc", "a task start refuses with the push's reason", `reason: "untrusted_project"`, `reason: "untrusted"`],
+  ["pc", "the refusal carries no reason", `new DaemonError("E_CONFLICT", "Not trusted", { reason })`, `new DaemonError("E_CONFLICT", "Not trusted")`],
   // The .git identity.
   ["ctl", "G1 register ignores gitDirId", "same path, new inode) is refused.\n        if (b.binding.commonDir !== m.commonDir || b.binding.gitDirId !== m.gitDirId)", "same path, new inode) is refused.\n        if (b.binding.commonDir !== m.commonDir)"],
   ["ctl", "G2 a trust grant ignores gitDirId", GRANT_CHECK, GRANT_CHECK.replace(" || b.binding.gitDirId !== m.gitDirId", "")],

@@ -258,7 +258,7 @@ const projectsInspectedSchema = z.union([
   }),
 ]);
 
-/** OS-3b: the answer to `projects.describe`. An unknown id and an unavailable journal answer alike, never echoing the id. */
+/** OS-3b: the answer to `projects.describe`. An unknown id answers `E_NOT_FOUND` and no journal `E_UNAVAILABLE`; neither echoes the id. */
 const projectsDescribedSchema = z.union([
   z.strictObject({
     type: z.literal("projects.described"),

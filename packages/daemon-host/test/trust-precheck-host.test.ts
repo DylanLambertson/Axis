@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-// OS-3b case (b), on the real composed host: a trust-gated tier-4 call on a registered but UNTRUSTED project is refused untrusted
-// BEFORE any challenge, so main is never asked for a native dialog; the same call on a trusted project does reach main's dialog
-// (the positive control that proves it is the pre-check refusing). Mutants: the pre-check removed (a native.confirm is sent).
+// OS-3b case (b), on the real composed host: a trust-gated tier-4 call on a registered but UNTRUSTED project is refused with the
+// method's own E_CONFLICT untrusted_project BEFORE any challenge, so main is never asked for a native
+// dialog; the same call on a trusted project does reach main's dialog (the positive control). A retry that carries the issued
+// approval after the project's trust was revoked is refused the same way, before the spend. Mutants: the pre-check removed.
 import assert from "node:assert/strict";
 import { createHmac, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -42,7 +43,7 @@ function repo(root: string, name: string): string {
   return realpathSync(p);
 }
 
-test("tasks.start on an untrusted project is refused before any dialog; on a trusted one it reaches main's dialog", { skip: POSIX ? false : "POSIX uid is needed" }, async () => {
+test("tasks.start on an untrusted project or from a revoked window is refused before any dialog, and on the approval's retry; a trusted one reaches main's dialog", { skip: POSIX ? false : "POSIX uid is needed" }, async () => {
   const fix = hostFixture();
   // The repositories live outside the host's data base (dirname(dataDir) is an excluded root).
   const repos = mkdtempSync(join(tmpdir(), "axis-precheck-repos-"));
@@ -78,23 +79,48 @@ test("tasks.start on an untrusted project is refused before any dialog; on a tru
     (onPort as (data: unknown, port: ElectronPortLike) => void)({ type: "connect", attestation: signMainAttestation(hmac, fix.config.attestationKey, identity, Date.now()) }, electronLike(port2));
     const c = new Client(port1 as never);
     await c.hello();
+    const dialogs = (): number => fix.sent.filter((m) => m["type"] === "native.confirm").length;
+    const reasonOf = (m: { error?: { details?: unknown } }): unknown => (m.error?.details as { reason?: string } | undefined)?.reason;
+    const send = async (payload: Record<string, unknown>, key: string) => {
+      const before = dialogs();
+      const out = await c.call("axis.tasks", "start", payload, key);
+      await new Promise((r) => setTimeout(r, 200));
+      return { out, dialogs: dialogs() - before };
+    };
     const startOn = async (projectId: string, n: string) => {
       const task = await c.call("axis.tasks", "create", { projectId, title: `T ${n}`, body: "do it" }, newKey());
       assert.equal(task.ok, true, JSON.stringify(task));
-      const before = fix.sent.filter((m) => m["type"] === "native.confirm").length;
-      const out = await c.call("axis.tasks", "start", { taskId: (task.result as { task: { taskId: string } }).task.taskId, worker: "w-none", seq: 1, promptDigest: "a".repeat(64) }, newKey());
-      await new Promise((r) => setTimeout(r, 200));
-      return { out, dialogs: fix.sent.filter((m) => m["type"] === "native.confirm").length - before };
+      const payload = { taskId: (task.result as { task: { taskId: string } }).task.taskId, worker: "w-none", seq: 1, promptDigest: "a".repeat(64) };
+      const key = newKey();
+      return { ...(await send(payload, key)), payload, key };
     };
     const untrustedProject = await register(repo(repos, "untrusted"), false, "u");
     const u = await startOn(untrustedProject, "u");
-    assert.equal(u.out.error?.code, "E_POLICY_DENIED", JSON.stringify(u.out));
-    assert.equal((u.out.error?.details as { reason?: string } | undefined)?.reason, "untrusted");
+    assert.deepEqual([u.out.error?.code, reasonOf(u.out)], ["E_CONFLICT", "untrusted_project"], JSON.stringify(u.out));
     assert.equal(u.dialogs, 0, "no native dialog for a call that cannot succeed");
     const trustedProject = await register(repo(repos, "trusted"), true, "t");
     const t = await startOn(trustedProject, "t");
     assert.equal(t.out.error?.code, "E_APPROVAL_REQUIRED", `positive control: ${JSON.stringify(t.out)}`);
     assert.equal(t.dialogs, 1, "the trusted project's call does reach main's dialog");
+    // The retry path: the approval was issued, then the project's trust was revoked. The retry carrying it is refused untrusted
+    // by the pre-check, before the spend (positive control: the same retry before the revoke is not refused untrusted).
+    const challengeId = (t.out.error?.details as { challenge: { challengeId: string } }).challenge.challengeId;
+    const early = await send({ ...t.payload, approval: { challengeId } }, t.key);
+    assert.notEqual(reasonOf(early.out), "untrusted_project", `positive control: ${JSON.stringify(early.out)}`);
+    fix.peer.send({ type: "projects.trust", requestId: "rv-t", projectId: trustedProject, path: realpathSync(join(repos, "trusted")), trusted: false });
+    assert.equal((await answer("projects.result", "rv-t"))["ok"], true);
+    const retried = await send({ ...t.payload, approval: { challengeId } }, t.key);
+    assert.deepEqual([retried.out.error?.code, reasonOf(retried.out)], ["E_CONFLICT", "untrusted_project"], JSON.stringify(retried.out));
+    assert.equal(retried.dialogs, 0);
+    // A window-wide revoke (main's trust.set) is refused earlier still, by the policy step (rule-table-policy #trustOk), with the
+    // pipeline's own E_POLICY_DENIED and no dialog. The pre-check adds the revokes policy cannot see: those scoped to the call's
+    // workspace (the push's workspace, the worker's home), covered in trust-precheck.test.ts.
+    const third = await register(repo(repos, "third"), true, "w");
+    fix.peer.send({ type: "trust.set", windowId: "w1", trusted: false });
+    await new Promise((r) => setTimeout(r, 100));
+    const w = await startOn(third, "w");
+    assert.equal(w.out.error?.code, "E_POLICY_DENIED", JSON.stringify(w.out));
+    assert.equal(w.dialogs, 0, "a revoked window draws no dialog");
   } finally {
     for (const p of open) p.close();
     await composed.stop?.();
