@@ -120,6 +120,17 @@ test("startup fails when a served method has no handler, and succeeds when every
   }
 });
 
+test("disconnect is served only with its handler: withholding axis.integrations fails the coverage check on it (PV-N2-disc)", async () => {
+  const fix = hostFixture();
+  const composed = composeDaemonHost(options(fix, { process: new EventEmitter(), withholdHandlers: new Set(["axis.integrations"]) }));
+  try {
+    await assert.rejects(composed.start(), /axis\.integrations\/1\.disconnect: served but missing from handlers/);
+  } finally {
+    await composed.stop();
+    fix.cleanup();
+  }
+});
+
 test("the composition module exports only composeDaemonHost: no minter can be imported through it", async () => {
   const mod = await import("../src/compose.js");
   assert.deepEqual(Object.keys(mod), ["composeDaemonHost"]);
