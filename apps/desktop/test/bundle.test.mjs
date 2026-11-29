@@ -146,6 +146,9 @@ test("@axis/daemon-host exports exactly its root, ./main, ./entry, ./signal-guar
 test("no bundle reaches node-pty yet", () => {
   for (const [name, m] of Object.entries(meta)) {
     assert.deepEqual(Object.keys(m.inputs).filter((i) => /node_modules\/node-pty\//.test(i)), [], `the ${name} bundle reaches node-pty`);
+    // Nor as an external import (which would leave no input behind).
+    const imports = Object.values(m.outputs).flatMap((o) => o.imports.map((i) => i.path));
+    assert.deepEqual(imports.filter((i) => /(^|\/)node-pty(\/|$)/.test(i)), [], `the ${name} bundle imports node-pty`);
   }
 });
 

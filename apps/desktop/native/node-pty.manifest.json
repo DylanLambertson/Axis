@@ -1,9 +1,13 @@
 {
-  "comment": "OS-3p (docs/design/own-shell-terminal-backend.md §5): every expected value the native staging and build check. A change is a reviewed commit.",
+  "comment": "OS-3p (docs/design/own-shell-terminal-backend.md \u00a75): every expected value the native staging and build check. A change is a reviewed commit.",
   "package": {
     "name": "node-pty",
     "version": "1.1.0",
     "integrity": "sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg=="
+  },
+  "nodeAddonApi": {
+    "version": "7.1.1",
+    "integrity": "sha512-5m3bsyrjFWE1xf7nz7YXdN4udnVtXK6/Yfgn5qnahL6bCkf2yKt4k3nuTKAtT4r3IG8JNR2ncsIMdZuAzJjHQQ=="
   },
   "headers": {
     "file": "node-v45.3.2-headers.tar.gz",
@@ -16,15 +20,78 @@
     "path": "lib/node_modules/npm/node_modules/node-gyp",
     "packageJsonSha256": "be870d036a73791dab2e00cdfad8090548ef20c5490846641e3d7899261dc901"
   },
-  "runtimeFiles": ["package.json", "lib/*.js"],
+  "runtimeFiles": [
+    {
+      "path": "package.json",
+      "sha256": "f8b6a14f7022c14f1cd5d109486f5dacd32bffb63a9a63e38eced37dacb47439"
+    },
+    {
+      "path": "lib/conpty_console_list_agent.js",
+      "sha256": "0d010879bb6680a0253d44363183d53e631f42972594eb6dcb1fb842c8c85e52"
+    },
+    {
+      "path": "lib/eventEmitter2.js",
+      "sha256": "f1c14613aa90c10def4ca7238329270871997eb26f919f7074dc25533e3e75dd"
+    },
+    {
+      "path": "lib/index.js",
+      "sha256": "c1b82c92c4c63aaa8e8441fc5a291c4727cd3f3550666d2fec7250e0f6d4b173"
+    },
+    {
+      "path": "lib/interfaces.js",
+      "sha256": "56e4173f09aad26173f9d4c79800fda0b808c34424f987ef8d671cc931119a0a"
+    },
+    {
+      "path": "lib/terminal.js",
+      "sha256": "5ed5cd66a766afba4a04093284e999f8516d41936501839055800b10eca5d304"
+    },
+    {
+      "path": "lib/types.js",
+      "sha256": "408bf8287717b6322cc380ea66caf1b5e366dcf697707ae2f3cc454e08f3b151"
+    },
+    {
+      "path": "lib/unixTerminal.js",
+      "sha256": "a62e3a60c3bc1b0e7261f58284856df748dcee6761a2bc7a5a5ba98b22660473"
+    },
+    {
+      "path": "lib/utils.js",
+      "sha256": "f75ad341c13fbf1a9a6605d7ee42dff5bbc5d43b7b381e413fb97eb1b8300beb"
+    },
+    {
+      "path": "lib/windowsConoutConnection.js",
+      "sha256": "1440f70908fb1f55911ac8e936a1230f68a9c00c03096fcef6788eac6aad9d62"
+    },
+    {
+      "path": "lib/windowsPtyAgent.js",
+      "sha256": "8636d16b38266112204061a22b135734177c242837982fd3a4055be726efa64a"
+    },
+    {
+      "path": "lib/windowsTerminal.js",
+      "sha256": "c3a65716f53fed0135a8a633373d5f9c2ab092544d651f27ef0a67096dd3bcd9"
+    }
+  ],
   "native": {
     "darwin-arm64": [
-      { "path": "prebuilds/darwin-arm64/pty.node", "sha256": "e6457d66f45af3facd02920a5b212164e80fe0bb758afe6e6eab1eceeba3fc9a" },
-      { "path": "prebuilds/darwin-arm64/spawn-helper", "sha256": "21c589109bca43e287df884f3c34ab888033a83927ea7d273949ac5030583f26", "executable": true }
+      {
+        "path": "prebuilds/darwin-arm64/pty.node",
+        "sha256": "e6457d66f45af3facd02920a5b212164e80fe0bb758afe6e6eab1eceeba3fc9a"
+      },
+      {
+        "path": "prebuilds/darwin-arm64/spawn-helper",
+        "sha256": "21c589109bca43e287df884f3c34ab888033a83927ea7d273949ac5030583f26",
+        "executable": true
+      }
     ],
     "darwin-x64": [
-      { "path": "prebuilds/darwin-x64/pty.node", "sha256": "edab585d5c5c7bf35143a7a53b7d72652e90723b5f9635dfd55b2333f7069198" },
-      { "path": "prebuilds/darwin-x64/spawn-helper", "sha256": "46a4455777c6122d7e71cd706ea4b37b19bedd297684be8b6dabb833ff2a3965", "executable": true }
+      {
+        "path": "prebuilds/darwin-x64/pty.node",
+        "sha256": "edab585d5c5c7bf35143a7a53b7d72652e90723b5f9635dfd55b2333f7069198"
+      },
+      {
+        "path": "prebuilds/darwin-x64/spawn-helper",
+        "sha256": "46a4455777c6122d7e71cd706ea4b37b19bedd297684be8b6dabb833ff2a3965",
+        "executable": true
+      }
     ],
     "linux-x64": "unpromoted"
   }

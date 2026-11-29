@@ -7,13 +7,16 @@
 //   lock; this pins the lock entry itself).
 // - The builder (for P2): the pinned Node toolchain's own node-gyp, its version and the sha256 of its package.json.
 // - The headers (for P2): a downloaded tarball is accepted only when its sha256 is the manifest's committed literal.
-// - Staging: package.json and the top-level lib/*.js (no tests, no maps), plus exactly the manifest's native files for the target
-//   platform, each compared by sha256 before it is copied, the helper made executable. A platform the manifest does not list, or
-//   lists as "unpromoted" (linux-x64 until its first build is promoted, §5), refuses. The output directory must not exist yet,
-//   so no stale or unlisted file can sit beside the staged ones.
+// - Staging: EXACTLY the manifest's runtime files (package.json and the top-level lib JavaScript, no tests or maps) and native
+//   files for the target platform, each a regular file (never a symlink) compared by sha256; an unlisted lib/*.js refuses. The
+//   verified bytes themselves are written, then hashed again. A platform the manifest does not list, or lists as "unpromoted"
+//   (linux-x64 until its first build is promoted, §5), refuses. It stages into a fresh private sibling directory and renames it
+//   into place only when every file passed, so a refusal leaves nothing, and an existing output (or a dangling link) refuses.
+// - lib/shared and lib/worker are Windows-only and not staged (Windows is refused in v1, §8). lib/utils.js is staged as
+//   upstream ships it here; P4 replaces it with our own loader (one approved path, no search, §6).
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 export class NativeInputError extends Error {}
 const refuse = (why) => {
@@ -28,20 +31,26 @@ export function readManifest(path) {
   if (m?.package?.name !== "node-pty" || typeof m.package.version !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(m.package.integrity ?? "")) refuse("manifest: package");
   if (!HEX64.test(m?.headers?.sha256 ?? "") || typeof m.headers.file !== "string") refuse("manifest: headers");
   if (m?.builder?.name !== "node-gyp" || typeof m.builder.version !== "string" || !HEX64.test(m.builder.packageJsonSha256 ?? "")) refuse("manifest: builder");
+  if (typeof m?.nodeAddonApi?.version !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(m.nodeAddonApi.integrity ?? "")) refuse("manifest: node-addon-api");
+  const safe = (f) => typeof f?.path === "string" && !f.path.includes("..") && !f.path.startsWith("/") && HEX64.test(f.sha256 ?? "");
+  if (!Array.isArray(m?.runtimeFiles) || m.runtimeFiles.length === 0 || !m.runtimeFiles.every(safe)) refuse("manifest: runtime files");
   for (const [key, files] of Object.entries(m?.native ?? {})) {
     if (files === "unpromoted") continue;
     if (!Array.isArray(files) || files.length === 0) refuse(`manifest: native ${key}`);
-    for (const f of files) if (typeof f?.path !== "string" || f.path.includes("..") || f.path.startsWith("/") || !HEX64.test(f.sha256 ?? "")) refuse(`manifest: native ${key} entry`);
+    for (const f of files) if (!safe(f)) refuse(`manifest: native ${key} entry`);
   }
   return m;
 }
 
 /** The lock's node-pty entry and the installed package are exactly the manifest's version and integrity. */
 export function verifyPackage({ manifest, lock, pkgDir }) {
-  const entry = lock?.packages?.["node_modules/node-pty"];
-  if (entry === undefined) refuse("lock: no node-pty entry");
+  const keys = Object.keys(lock?.packages ?? {}).filter((k) => k === "node-pty" || k.endsWith("/node-pty"));
+  if (keys.length !== 1 || keys[0] !== "node_modules/node-pty") refuse("lock: exactly one node-pty, at the root");
+  const entry = lock.packages["node_modules/node-pty"];
   if (entry.version !== manifest.package.version) refuse("lock: node-pty version");
   if (entry.integrity !== manifest.package.integrity) refuse("lock: node-pty integrity");
+  const addon = lock.packages["node_modules/node-addon-api"];
+  if (addon?.version !== manifest.nodeAddonApi.version || addon?.integrity !== manifest.nodeAddonApi.integrity) refuse("lock: node-addon-api");
   const installed = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
   if (installed.name !== "node-pty" || installed.version !== manifest.package.version) refuse("installed: node-pty version");
 }
@@ -60,13 +69,20 @@ export function verifyHeaders({ manifest, bytes }) {
   if (sha256(bytes) !== manifest.headers.sha256) refuse("headers: sha256");
 }
 
-const runtimeFiles = (pkgDir) => [
-  "package.json",
-  ...readdirSync(join(pkgDir, "lib"))
-    .filter((n) => n.endsWith(".js") && !n.endsWith(".test.js") && statSync(join(pkgDir, "lib", n)).isFile())
-    .sort()
-    .map((n) => `lib/${n}`),
-];
+/** A listed file's bytes: a regular file (never a symlink), exactly its sha256. */
+function verified(dir, f, what) {
+  const from = join(dir, f.path);
+  let st;
+  try {
+    st = lstatSync(from);
+  } catch {
+    refuse(`stage: missing ${f.path}`);
+  }
+  if (!st.isFile()) refuse(`stage: ${f.path} is not a regular file`);
+  const bytes = readFileSync(from);
+  if (sha256(bytes) !== f.sha256) refuse(`stage: ${f.path} does not match its sha256 (${what})`);
+  return { ...f, bytes };
+}
 
 /**
  * Stage the private package copy for `platform-arch` into `outDir` (which must not exist). `nativeDir` holds the native files at
@@ -77,29 +93,36 @@ export function stageNative({ manifest, pkgDir, nativeDir = pkgDir, outDir, plat
   const files = manifest.native[key];
   if (files === undefined) refuse(`stage: ${key} is not a supported platform`);
   if (files === "unpromoted") refuse(`stage: ${key} has no promoted native build yet`);
-  if (existsSync(outDir)) refuse("stage: the output directory already exists");
-  // Every native file is checked before anything is written.
-  const checked = files.map((f) => {
-    const from = join(nativeDir, f.path);
-    if (!existsSync(from)) refuse(`stage: missing ${f.path}`);
-    const bytes = readFileSync(from);
-    if (sha256(bytes) !== f.sha256) refuse(`stage: ${f.path} does not match its sha256`);
-    return { ...f, bytes };
-  });
-  const staged = [];
-  for (const rel of runtimeFiles(pkgDir)) {
-    mkdirSync(dirname(join(outDir, rel)), { recursive: true });
-    copyFileSync(join(pkgDir, rel), join(outDir, rel));
-    staged.push({ path: rel, sha256: sha256(readFileSync(join(outDir, rel))) });
+  // Every file is checked before anything is written; an unlisted top-level lib/*.js refuses (it would be loadable).
+  const listed = new Set(manifest.runtimeFiles.map((f) => f.path));
+  for (const n of readdirSync(join(pkgDir, "lib"))) if (n.endsWith(".js") && !n.endsWith(".test.js") && !listed.has(`lib/${n}`)) refuse(`stage: lib/${n} is not listed`);
+  const all = [...manifest.runtimeFiles.map((f) => verified(pkgDir, f, "runtime")), ...files.map((f) => verified(nativeDir, f, "native"))];
+  // A fresh private sibling, renamed into place only when everything passed: a refusal leaves nothing behind.
+  const work = join(dirname(outDir), `.${basename(outDir)}.staging-${process.pid}-${Date.now()}`);
+  mkdirSync(work, { mode: 0o700 });
+  try {
+    const staged = [];
+    for (const f of all) {
+      const to = join(work, f.path);
+      mkdirSync(dirname(to), { recursive: true });
+      // The verified bytes themselves, into a new file; then hashed again from disk.
+      writeFileSync(to, f.bytes, { flag: "wx" });
+      chmodSync(to, f.executable === true ? 0o755 : 0o644); // exact, whatever the umask
+      if (sha256(readFileSync(to)) !== f.sha256) refuse(`stage: ${f.path} changed while it was written`);
+      staged.push({ path: f.path, sha256: f.sha256, executable: f.executable === true });
+    }
+    // An existing output (a directory, a file or a dangling link) refuses: renameSync onto a non-empty directory throws, and
+    // lstat catches the rest before it.
+    let exists = true;
+    try {
+      lstatSync(outDir);
+    } catch {
+      exists = false;
+    }
+    if (exists) refuse("stage: the output directory already exists");
+    renameSync(work, outDir);
+    return staged;
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
-  for (const f of checked) {
-    const to = join(outDir, f.path);
-    mkdirSync(dirname(to), { recursive: true });
-    copyFileSync(join(nativeDir, f.path), to);
-    // Compared again AFTER the copy: what is staged is the approved bytes.
-    if (sha256(readFileSync(to)) !== f.sha256) refuse(`stage: ${f.path} changed while it was copied`);
-    chmodSync(to, f.executable === true ? 0o755 : 0o644);
-    staged.push({ path: f.path, sha256: f.sha256, executable: f.executable === true });
-  }
-  return staged;
 }
