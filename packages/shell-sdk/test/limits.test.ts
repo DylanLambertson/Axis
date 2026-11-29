@@ -133,3 +133,26 @@ test("a module switched off between its start and the dispatch's handler lookup 
   assert.equal(handled, 0);
   assert.deepEqual(r.reports.filter((d) => d.code !== "bind_missing"), []);
 });
+
+test("module ids and command suffixes have no hyphen: their full id must pass the command registry's rule", () => {
+  assert.equal(edit((m) => (m.id = "axis.file-tree")), "id_invalid");
+  assert.equal(edit((m) => (m.contributes.commands[0].id = "re-veal")), "manifest_shape");
+  assert.equal(edit((m) => (m.contributes.commands[0].id = "revealall2")), "ok", "letters and digits are fine");
+  assert.equal(edit((m) => (m.contributes.routes.push({ id: "side-panel", title: "Side" }))), "ok", "a route suffix may still have one");
+});
+
+test("the host signals every state change: active, switched off, failed", async () => {
+  const r = recorder();
+  const host = hostOf(r, [{ id: "axis.files", load: async () => ns(() => {}) }, { id: "axis.bad", load: () => Promise.reject(new Error("x")) }]);
+  let changes = 0;
+  const watch = host.onChange(() => void changes++);
+  await host.use("axis.files");
+  assert.equal(changes, 1, "active");
+  host.switchModule("axis.files", false);
+  assert.equal(changes, 2, "switched off");
+  await host.use("axis.bad");
+  assert.equal(changes, 3, "failed");
+  watch.dispose();
+  host.switchModule("axis.files", true);
+  assert.equal(changes, 3, "a disposed watch hears nothing");
+});

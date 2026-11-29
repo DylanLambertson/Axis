@@ -22,6 +22,8 @@ export * from "./daemon/axisDaemonReconnect.js";
 export * from "./daemon/axisDaemonReplies.js";
 export * from "./daemon/axisEventFrames.js";
 export * from "./daemon/axisEventSubscription.js";
+export * from "./daemon/axisFilesReplies.js";
+export * from "./daemon/axisModuleSend.js";
 export * from "./files/axisFileTreeText.js";
 export * from "./frame/axisCommitDone.js";
 export * from "./frame/axisRefusalText.js";

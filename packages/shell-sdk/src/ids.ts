@@ -2,10 +2,16 @@
 // Module ids, the core's reserved namespaces, and the closed diagnostic vocabulary (shell-modules.md sections 3 and 10).
 
 /** A module id: `axis.` and a lower-case name (for example `axis.changes`). Internal, never shown. */
-export const MODULE_ID = /^axis\.[a-z][a-z0-9-]{0,30}$/;
+export const MODULE_ID = /^axis\.[a-z][a-z0-9]{0,30}$/;
 
 /** A contribution's suffix; its full id is `<moduleId>.<suffix>`. */
 export const SUFFIX = /^[a-z][a-z0-9-]{0,30}$/;
+
+/**
+ * A command's suffix: no hyphen, since the full id `<moduleId>.<suffix>` must pass the command registry's id rule
+ * (`@axis/ui`: dot-separated, letters and digits), and every suffix is lower case. The module id has no hyphen either.
+ */
+export const COMMAND_SUFFIX = /^[a-z][a-z0-9]{0,30}$/;
 
 /**
  * The core's own namespaces. A module id here is refused (`id_reserved`). The list covers every command id the frame
