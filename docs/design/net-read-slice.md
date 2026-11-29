@@ -261,7 +261,7 @@ The test runs through the REAL host composition (the `test/slice/` headless rig)
 ## 9. What this slice cannot prove yet
 
 - **Without PV-N0c:** that a credential is stored and revealed through `safeStorage` in a built app, and the weak-backend refusal on a real backend. The fake backend stands in, and RR-82 holds.
-- **Without PV-N2:** real token acquisition, refresh, the granted-scope check, and disconnect.
+- **Without PV-N2:** real token acquisition, refresh and the granted-scope check. Disconnect is its own ticket, PV-N2-disc (`integrations-disconnect.md`), without revocation at the service (RR-108).
 - **Without PV-N3:** that the GitHub templates, `tokenShape` and result schemas match the real API. The fake server follows the documented shapes.
 - **Without the own shell and OS-21:** approvals in the own shell, the packaged NET-GATE lines, and a real renderer. The test's window is the composition's.
 - This slice authorizes neither a production credential nor plugin exposure. Every gate of `net-tier-decision.md` §6 and §7 still applies.
