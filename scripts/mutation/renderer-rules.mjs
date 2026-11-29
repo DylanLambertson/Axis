@@ -11,7 +11,7 @@ import { runMutants } from "./run.mjs";
 const root = process.argv[2];
 const L = `${root}/scripts/lint`;
 const F = { a: `${L}/renderer-ast.mjs`, r: `${L}/renderer-rules.mjs`, s: `${L}/renderer-sinks.mjs`, f: `${L}/reader-fields.mjs`, d: `${L}/daemon-call-rule.mjs`, t: `${root}/test/packages/renderer-boundary-tree.mjs` };
-const BOTH = ["test/packages/renderer-boundary.test.mjs", "test/packages/renderer-boundary-evasions.test.mjs"];
+const BOTH = ["test/packages/renderer-boundary.test.mjs", "test/packages/renderer-boundary-evasions.test.mjs", "test/packages/renderer-boundary-round2.test.mjs"];
 const T = Object.fromEntries(Object.keys(F).map((k) => [k, BOTH]));
 const M = [
   // The walk and the parse.
@@ -21,15 +21,14 @@ const M = [
   ["a", "P1 parse errors ignored", "const errors = (sf.parseDiagnostics ?? []).map(", "const errors = [].map("],
   // Shared helpers.
   ["a", "A1 no unwrapping of casts", "while (e !== undefined && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e)", "while (e !== undefined && (ts.isParenthesizedExpression(e) || false"],
-  ["a", "A2 globalThis.window not a global", "if (GLOBAL_NAMES.has(key.name) && isGlobal(e.expression)) return true;", ""],
-  ["a", "A3 document.defaultView not a global", 'if (key.name === "defaultView") {', 'if (key.name === "defaultViewX") {'],
+  ["a", "A2 globalThis.window not a global", "return GLOBAL_NAMES.has(key.name) && check(e.expression, reads);", "return false;"],
   ["a", "A4 local bindings exempt the whole file", "return scopes.some((s) => s.pos <= use.pos && use.end <= s.end);", "return scopes.length > 0;"],
   ["a", "A5 namespaced and member tags not elements", "return ts.isJsxNamespacedName(tag) || ts.isPropertyAccessExpression(tag);", "return false;"],
   // R1.
   ["r", "R1a the preload global by name", 'if (key.name === "axis") flag(n, "the preload\'s axis global");', ""],
   ["r", "R1b computed keys on the global", 'else if (key.computed) flag(n, "a computed key on the global object");', ""],
   ["r", "R1c bare axis", 'if (free(n, "axis")) flag(n, "the preload\'s axis global, bare");', ""],
-  ["r", "R1d reflection on the global", "n.arguments.some((a) => isGlobal(a))) flag(n, `${owner}.${k.name} on the global object`);", "false) flag(n, ``);"],
+  ["r", "R1d reflection on the global", "n.arguments.some((a) => pageObject(a))) flag(n, `${owner}.${k.name} on the global object`);", "false) flag(n, ``);"],
   ["r", "R1e global aliased or destructured", 'flag(n, ts.isIdentifier(n.name) ? "the global object aliased" : "the global object destructured");', ""],
   ["r", "R1f port keys by member", "if (key?.name !== undefined && PORT_KEYS.has(key.name)) flag(n, key.name);", ""],
   ["r", "R1g bare port names", "for (const name of PORT_KEYS) if (free(n, name)) flag(n, `${name}, bare`);", ""],
@@ -44,7 +43,7 @@ const M = [
   ["r", "R1p protocol runtime import", '&& !typeOnly(n)) flag(n, "a runtime import of @axis/protocol");', '&& false) flag(n, "");'],
   ["r", "R1q a mixed type-only import read as type-only", "b.elements.every((e) => e.isTypeOnly);", "b.elements.some((e) => e.isTypeOnly);"],
   // R4.
-  ["r", "R4a network by member", "if (key?.name !== undefined && NETWORK.has(key.name) && isGlobal(n.expression)) flag(n, key.name);", ""],
+  ["r", "R4a network by member", "if (key?.name !== undefined && NETWORK.has(key.name) && g.reads(n.expression)) flag(n, key.name);", ""],
   ["r", "R4b bare network names", "for (const name of NETWORK) if (free(n, name)) flag(n, name);", ""],
   ["r", "R4c sendBeacon", 'if (key?.name === "sendBeacon") flag(n, "sendBeacon");', ""],
   ["r", "R4d open", 'free(unwrap(n.expression), "open"))) flag(n, "open()");', 'false)) flag(n, "open()");'],
@@ -71,13 +70,38 @@ const M = [
   ["s", "R2n setAttribute", "else if (URL_ATTRS.has(attr.toLowerCase()) || isHandlerName(attr)) flag(n, `${name}(\"${attr}\")`);", ""],
   ["s", "R2o createElement props", "if (ts.isObjectLiteralExpression(props)) checkProps(props, tag);", ""],
   ["s", "R2p eval and Function as values", "if (ts.isIdentifier(n) && n.text === c && isValueUse(n) && !inType(n) && !isLocal(sf, n, scopes.get(c))) flag(n, `${c} used as a value`);", ""],
-  ["s", "R2q eval from the global", "if (key?.name !== undefined && CODE.includes(key.name) && isGlobal(n.expression)) flag(n, `${key.name} read from the global object`);", ""],
+  ["s", "R2q eval from the global", "if (key?.name !== undefined && CODE.includes(key.name) && g.reads(n.expression)) flag(n, `${key.name} read from the global object`);", ""],
   // R3.
   ["f", "R3a raw fields allowed", 'else if (kind === "raw") flag(p, `reader field ${name} passes a raw value on`);', ""],
   ["f", "R3b text through cleanDisplayText only", 'const TEXT = new Set(["text", "absolutePath", "cleanDisplayText"]);', 'const TEXT = new Set(["absolutePath"]);'],
   ["f", "R3c nested objects counted as text", "else if (!ts.isObjectLiteralExpression(n)) ts.forEachChild(n, visit);", "else ts.forEachChild(n, visit);"],
   ["f", "R3d any call is closed", 'if (name !== undefined && (CLOSED.has(name) || /^read[A-Z]/.test(name))) return "closed";', 'return "closed";'],
   ["f", "R3e checks not seen", "if (ts.isIfStatement(n) && refuses(n.thenStatement)) markChecked(n.expression, ctx.checked);", ""],
+  // Review 2.
+  ["a", "A6 ambient declarations bind", "    if (isAmbient(n)) return; // a type for a page global binds nothing\n", ""],
+  ["a", "A7 globals not scope-aware", "    return isLocal(sf, id, cache.get(id.text));", "    return false;"],
+  ["a", "A8 win shadowed like the rest", '    if (id.text === "win") return false;\n', ""],
+  ["a", "A9 defaultView/contentWindow not the global", 'if (key.name === "defaultView" || key.name === "contentWindow" || (reads && key.name === "view")) return true;', 'if (reads && key.name === "view") return true;'],
+  ["a", "A10 view not read as the global", '|| (reads && key.name === "view")) return true;', ") return true;"],
+  ["r", "R1r the global as a value", 'flag(n, "the global object used as a value");', ""],
+  ["r", "R1s window holders anywhere", "!(WINDOW_HOLDERS.includes(file) && ts.isCallExpression(outer(n))", "!(ts.isCallExpression(outer(n))"],
+  ["r", "R1t sloppy this", 'if (n.kind === ts.SyntaxKind.ThisKeyword && sloppyThis(n)) flag(n, "this outside a method or class");', ""],
+  ["r", "R1u this in methods refused too", "if (ts.isMethodDeclaration(p) || ts.isGetAccessor(p) || ts.isSetAccessor(p) || ts.isConstructorDeclaration(p) || ts.isClassStaticBlockDeclaration(p) || ts.isPropertyDeclaration(p) || ts.isClassLike(p)) return false;", ""],
+  ["r", "R1v ambient page names", "PROTECTED.has(n.name.text) && isAmbient(n)) flag(n, `an ambient declaration of ${n.name.text}`);", "false) flag(n, ``);"],
+  ["r", "R1w ambient Window.axis", 'isAmbient(n.parent)) flag(n, "a type for the preload\'s axis global");', 'false) flag(n, "");'],
+  ["r", "R1x destructuring from page objects", 'flag(n, `${k}, destructured from a page object`);', ""],
+  ["r", "R1y reflection on location", "const pageObject = (e) => g.is(e) || PAGE_OBJECTS.has(nameOf(e) ?? \"\");", "const pageObject = (e) => g.is(e);"],
+  ["r", "R4k http-equiv", 'flag(n, "an http-equiv attribute");', ""],
+  ["r", "R4l meta", '"base", "link", "meta"]);', '"base", "link"]);'],
+  ["r", "R4m Audio", '"importScripts", "Audio"]);', '"importScripts"]);'],
+  ["s", "R2r plain data exempts every receiver", "    if (e === undefined || !ts.isIdentifier(e)) return false;\n    let found = false;", "    if (e === undefined || !ts.isIdentifier(e)) return true;\n    let found = false;"],
+  ["s", "R2s a cast hides a string timer", "const first = n.arguments[0] === undefined || ts.isParenthesizedExpression(n.arguments[0]) ? unwrap(n.arguments[0]) : n.arguments[0];", "const first = unwrap(n.arguments[0]);"],
+  ["f", "R3f any spread", 'if (!builtObject(p.expression)) flag(p, "a reader spreads a value it did not build");', ""],
+  ["f", "R3g any return", 'for (const r of own) if (!returnsBuilt(r, ctx, 0)) flag(r, "a reader returns a value it did not build");', ""],
+  ["f", "R3h member writes", 'flag(n, "a reader writes a member");', ""],
+  ["d", "D7 replies need no reader", "if (requireReaders && !intoReader(p)) violations.push", "if (false) violations.push"],
+  ["d", "D8 core replies need no readReply", "&& !intoReadReply(n.parent)) violations.push", "&& false) violations.push"],
+  ["d", "D9 any callee reads", "ts.isIdentifier(parent.expression) && /^read[A-Z]/.test(parent.expression.text);", "true;"],
   // Daemon calls.
   ["d", "D1 aliases allowed", "else violations.push(`${at(n)}: .request used without being called directly`);", ""],
   ["d", "D2 brackets allowed", "violations.push(`${at(n)}: ['request'] bracket access`);", ""],

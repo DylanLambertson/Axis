@@ -19,6 +19,13 @@ test("dist/app holds main, preload, the page, its stylesheet and script, and the
   }
 });
 
+test("the renderer bundle runs in strict mode: its first statement is the directive, so a plain function's this is undefined", () => {
+  const js = readFileSync(join(out, "renderer", "renderer.js"), "utf8");
+  assert.ok(js.startsWith('"use strict";'), js.slice(0, 40));
+  const sloppy = spawnSync(process.execPath, ["-e", `${js.slice(0, '"use strict";'.length)}\nprocess.stdout.write(String((function () { return this; })()))`], { encoding: "utf8" });
+  assert.equal(sloppy.stdout, "undefined", "the directive makes this undefined in a plain function");
+});
+
 test("the renderer bundle reaches no Node built-in and no Electron; main and preload keep Electron external", () => {
   const inputs = Object.keys(meta.renderer.inputs);
   assert.ok(inputs.some((i) => i.includes("node_modules/react-dom/")), "react-dom is bundled");

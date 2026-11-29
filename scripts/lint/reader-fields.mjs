@@ -14,7 +14,12 @@
 //            its review are what keep a trivial check (`if (!x) return undefined`) from passing unnoticed.
 //   raw      anything else: a member access, a cast, String(), a template. A raw field is a violation.
 //
-// A shorthand field (`{ state }`) is classified by its variable's initializer. That replies are strict (closed keys) and
+// A reader may hand on only what it built: a spread must be an object literal (or `cond && { ... }`, or a conditional of
+// object literals), a reader's own return must be an object literal, a closed or read*() call, a `.map` over a closed
+// array, a refusal, or a variable holding one of these (or a conditional of them), and a reader never writes a member
+// (`o.message = p.message`). That no reply reaches the shell except through a read*() reader is pinned by the daemon-call
+// rule (scripts/lint/daemon-call-rule.mjs, `requireReaders`). A shorthand field (`{ state }`) is classified by its
+// variable's initializer. That replies are strict (closed keys) and
 // errors reach the shell as closed codes is pinned elsewhere, by packages/shell-core/test/daemon/axisDaemonReplies.test.ts
 // and axisErrorBoundary.test.ts; this rule pins only which values the readers pass on and how.
 //
@@ -95,6 +100,34 @@ function kindOf(expr, ctx) {
   return "raw";
 }
 
+/** An object a reader built: an object literal, `cond && { ... }`, or a conditional whose branches are such or a refusal. */
+function builtObject(expr) {
+  const e = unwrap(expr);
+  if (e === undefined) return false;
+  if (ts.isObjectLiteralExpression(e)) return true;
+  if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return builtObject(e.right);
+  if (ts.isConditionalExpression(e)) return (builtObject(e.whenTrue) || isInvalid(e.whenTrue)) && (builtObject(e.whenFalse) || isInvalid(e.whenFalse));
+  return false;
+}
+
+/** Whether a reader's return value is one it built (see the header). */
+function returnsBuilt(expr, ctx, depth) {
+  const e = unwrap(expr);
+  if (e === undefined || depth > 8) return false;
+  if (isInvalid(e) || builtObject(e)) return true;
+  if (ts.isConditionalExpression(e)) return returnsBuilt(e.whenTrue, ctx, depth + 1) && returnsBuilt(e.whenFalse, ctx, depth + 1);
+  if (ts.isCallExpression(e)) {
+    const name = calleeName(e);
+    if (name !== undefined && (CLOSED.has(name) || /^read[A-Z]/.test(name))) return true;
+    return ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "map" && calls(e.expression.expression, CLOSED);
+  }
+  if (ts.isIdentifier(e)) {
+    const init = ctx.vars.get(e.text);
+    return init !== undefined && returnsBuilt(init, ctx, depth + 1);
+  }
+  return false;
+}
+
 /** The reader functions of a file: function declarations and `const x = (...) =>` whose name starts with `read`. */
 function readers(sf) {
   const out = [];
@@ -125,9 +158,13 @@ export function scanReaderFields(file, source) {
       // reader; so does the condition of `cond ? { ... } : undefined` for the object it guards.
       if (ts.isIfStatement(n) && refuses(n.thenStatement)) markChecked(n.expression, ctx.checked);
       if (ts.isConditionalExpression(n) && (isInvalid(n.whenFalse) || isInvalid(n.whenTrue))) markChecked(n.condition, ctx.checked);
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment && (ts.isPropertyAccessExpression(unwrap(n.left)) || ts.isElementAccessExpression(unwrap(n.left)))) flag(n, "a reader writes a member");
       if (ts.isObjectLiteralExpression(n)) {
         for (const p of n.properties) {
-          if (ts.isSpreadAssignment(p)) continue; // a conditional spread's object is visited as its own literal
+          if (ts.isSpreadAssignment(p)) {
+            if (!builtObject(p.expression)) flag(p, "a reader spreads a value it did not build");
+            continue; // the object literal it spreads is visited as its own literal
+          }
           const name = p.name !== undefined && ts.isIdentifier(p.name) ? p.name.text : p.name !== undefined && ts.isStringLiteral(p.name) ? p.name.text : undefined;
           if (name === undefined) {
             flag(p, "a reader field with a computed name");
@@ -148,6 +185,18 @@ export function scanReaderFields(file, source) {
       ts.forEachChild(n, visit);
     };
     visit(fn.body);
+    // The reader's own returns (an arrow's expression body is its return).
+    const own = [];
+    if (!ts.isBlock(fn.body)) own.push(fn.body);
+    else {
+      const collect = (n) => {
+        if (ts.isFunctionLike(n) && n !== fn) return; // a nested function's returns are its own
+        if (ts.isReturnStatement(n) && n.expression !== undefined) own.push(n.expression);
+        ts.forEachChild(n, collect);
+      };
+      collect(fn.body);
+    }
+    for (const r of own) if (!returnsBuilt(r, ctx, 0)) flag(r, "a reader returns a value it did not build");
   }
   return { violations: [...new Set(out)], text: [...text].sort(), checked: [...checked].sort() };
 }

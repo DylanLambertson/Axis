@@ -45,17 +45,40 @@ export function keyOf(n) {
   return undefined;
 }
 
-/** Whether `n` (wrappers removed) is the page's global object: `window`, `(window as any)`, `globalThis.window`, `document.defaultView`. */
-export function isGlobal(n) {
-  const e = unwrap(n);
-  if (e === undefined) return false;
-  if (ts.isIdentifier(e)) return GLOBAL_NAMES.has(e.text);
-  const key = keyOf(e);
-  if (key?.name === undefined) return false;
-  if (GLOBAL_NAMES.has(key.name) && isGlobal(e.expression)) return true;
-  if (key.name === "defaultView") {
-    const o = unwrap(e.expression);
-    return (ts.isIdentifier(o) && o.text === "document") || (keyOf(o)?.name === "document" && isGlobal(o.expression)) || (keyOf(o)?.name === "ownerDocument");
+/**
+ * The page's global object as one file names it. `is(n)`: whether `n` (wrappers removed) is the global object: a global
+ * name no non-ambient binding of an enclosing scope declares (`window`, `globalThis`, `self`, `top`, `parent`, `frames`;
+ * `win` always, the shell's name for a received window), any `X.window` and the like on it, and `.defaultView` or
+ * `.contentWindow` on any object. `reads(n)` adds `.view` on any object (a UIEvent's window), for the member-read rules
+ * only: `view` is too common a name to refuse as a value.
+ */
+export function globals(sf) {
+  const cache = new Map();
+  const shadowed = (id) => {
+    if (id.text === "win") return false;
+    if (!cache.has(id.text)) cache.set(id.text, scopesDeclaring(sf, id.text));
+    return isLocal(sf, id, cache.get(id.text));
+  };
+  const check = (n, reads) => {
+    const e = unwrap(n);
+    if (e === undefined) return false;
+    if (ts.isIdentifier(e)) return GLOBAL_NAMES.has(e.text) && !shadowed(e);
+    if (e.kind === ts.SyntaxKind.ThisKeyword) return false;
+    const key = keyOf(e);
+    if (key?.name === undefined) return false;
+    if (key.name === "defaultView" || key.name === "contentWindow" || (reads && key.name === "view")) return true;
+    return GLOBAL_NAMES.has(key.name) && check(e.expression, reads);
+  };
+  return { is: (n) => check(n, false), reads: (n) => check(n, true) };
+}
+
+/** Whether a declaration is ambient: `declare`, inside `declare global` or `declare module`, or in a .d.ts file. Ambient
+ * declarations are erased, so the name they type still means the page's own. */
+export function isAmbient(n) {
+  if (n.getSourceFile().isDeclarationFile) return true;
+  for (let p = n; p !== undefined; p = p.parent) {
+    if ((p.flags & ts.NodeFlags.Ambient) !== 0) return true;
+    if (ts.canHaveModifiers(p) && (ts.getModifiers(p) ?? []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) return true;
   }
   return false;
 }
@@ -107,6 +130,7 @@ const blockScope = (n) => {
 export function scopesDeclaring(sf, name) {
   const scopes = [];
   const visit = (n) => {
+    if (isAmbient(n)) return; // a type for a page global binds nothing
     if (ts.isVariableDeclaration(n) && bound(n.name).includes(name)) {
       const list = n.parent;
       const isVar = ts.isVariableDeclarationList(list) && (list.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const)) === 0;

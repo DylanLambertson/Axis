@@ -37,11 +37,65 @@ function builtAxisName(n) {
 }
 const isRequestKey = (n) => n !== undefined && (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && n.text === "request";
 
+/** The node a value sits in once `await`, parentheses and type wrappers are skipped. */
+function consumer(n) {
+  let c = n;
+  while (c.parent !== undefined && (ts.isAwaitExpression(c.parent) || ts.isParenthesizedExpression(c.parent) || ts.isAsExpression(c.parent) || ts.isNonNullExpression(c.parent))) c = c.parent;
+  return { child: c, parent: c.parent };
+}
+
+/** Whether a `.request(...)` call's reply is the direct argument of a read*() reader: `readX(await c.request(...))`. */
+function intoReader(call) {
+  const { child, parent } = consumer(call);
+  return parent !== undefined && ts.isCallExpression(parent) && parent.arguments.includes(child) && ts.isIdentifier(parent.expression) && /^read[A-Z]/.test(parent.expression.text);
+}
+
+/**
+ * Whether the core's `.call(...)` result reaches readReply: `v = c.call(...)` (or `const v = ...`), then in the same function
+ * `whenSettled(v, onValue, ...)` with an `onValue` (inline, or a const of that function) whose body calls `readReply` on its
+ * first parameter.
+ */
+function intoReadReply(call) {
+  const { child, parent } = consumer(call);
+  let name;
+  if (parent !== undefined && ts.isBinaryExpression(parent) && parent.right === child && ts.isIdentifier(parent.left)) name = parent.left.text;
+  if (parent !== undefined && ts.isVariableDeclaration(parent) && parent.initializer === child && ts.isIdentifier(parent.name)) name = parent.name.text;
+  if (name === undefined) return false;
+  let scope = call.parent;
+  while (scope !== undefined && !ts.isFunctionLike(scope)) scope = scope.parent;
+  if (scope === undefined) return false;
+  const fns = new Map();
+  let ok = false;
+  const readsParam = (fn) => {
+    if (fn === undefined || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) || fn.parameters.length === 0 || !ts.isIdentifier(fn.parameters[0].name)) return false;
+    const param = fn.parameters[0].name.text;
+    let hit = false;
+    const look = (m) => {
+      if (ts.isCallExpression(m) && ts.isIdentifier(m.expression) && m.expression.text === "readReply" && m.arguments[0] !== undefined && ts.isIdentifier(m.arguments[0]) && m.arguments[0].text === param) hit = true;
+      ts.forEachChild(m, look);
+    };
+    look(fn.body);
+    return hit;
+  };
+  const visit = (m) => {
+    if (ts.isVariableDeclaration(m) && ts.isIdentifier(m.name) && m.initializer !== undefined) fns.set(m.name.text, m.initializer);
+    if (ts.isCallExpression(m) && ts.isIdentifier(m.expression) && m.expression.text === "whenSettled" && m.arguments[0] !== undefined && ts.isIdentifier(m.arguments[0]) && m.arguments[0].text === name) {
+      const onValue = m.arguments[1];
+      ok ||= readsParam(onValue !== undefined && ts.isIdentifier(onValue) ? fns.get(onValue.text) : onValue);
+    }
+    ts.forEachChild(m, visit);
+  };
+  visit(scope);
+  return ok;
+}
+
 /**
  * Violations and the literal pairs found in one file. `file` is the path relative to the scanned root, `core` the root-relative
- * path of the reconnect core: the one file whose `.call` may pass a contract through and read `axis.audit`.
+ * path of the reconnect core: the one file whose `.call` may pass a contract through and read `axis.audit`. With
+ * `requireReaders` (the own shell), every `.request` reply must go straight into a read*() reader and every core `.call`
+ * result into readReply (above), so no daemon reply reaches the shell except through a reader.
  */
-export function scanDaemonCalls(file, text, core) {
+export function scanDaemonCalls(file, text, core, { requireReaders = false } = {}) {
   if (typeof core !== "string" || core === "") throw new Error("scanDaemonCalls needs the core's path");
   const { sf, errors } = parse(file, text);
   const violations = [...errors];
@@ -60,7 +114,10 @@ export function scanDaemonCalls(file, text, core) {
   const visit = (n) => {
     if (ts.isPropertyAccessExpression(n) && n.name.text === "request") {
       const p = n.parent;
-      if (ts.isCallExpression(p) && p.expression === n) checkCall(p, ".request");
+      if (ts.isCallExpression(p) && p.expression === n) {
+        checkCall(p, ".request");
+        if (requireReaders && !intoReader(p)) violations.push(`${at(p)}: a .request reply that does not go straight into a read* reader`);
+      }
       else violations.push(`${at(n)}: .request used without being called directly`);
     } else if (ts.isElementAccessExpression(n) && isRequestKey(n.argumentExpression)) {
       violations.push(`${at(n)}: ['request'] bracket access`);
@@ -70,6 +127,7 @@ export function scanDaemonCalls(file, text, core) {
       const first = n.parent.arguments[0];
       const contract = literal(first);
       if (contract !== undefined && contract.startsWith("axis.")) checkCall(n.parent, ".call");
+      if (requireReaders && file === core && first !== undefined && ((contract !== undefined && contract.startsWith("axis.")) || ts.isIdentifier(first)) && !intoReadReply(n.parent)) violations.push(`${at(n.parent)}: a .call reply that does not reach readReply`);
       else if (file !== core && first !== undefined && builtAxisName(first)) violations.push(`${at(n.parent)}: .call with a contract built from an axis. literal`);
       else if (file === core && first !== undefined && ts.isIdentifier(first)) passThroughs.push(n.parent.arguments.slice(0, 3).map((a) => a.getText(sf)).join(", "));
     }

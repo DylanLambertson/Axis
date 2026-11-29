@@ -20,12 +20,14 @@
 //
 // Limits, stated exactly: a sink reached through a computed key on an object of unknown origin (`el[k] = html`), a
 // component whose capitalised name is bound to a tag string (`const A = "a"; <A href={u}>`), and code built by other
-// constructors reached without the `.constructor` name are not seen. Conservative false positives: `<a href={"./x"}>`
+// constructors reached without the `.constructor` name are not seen. A URL-property write is refused unless its receiver
+// is plain data this file can see (a local object literal, or a parameter of a non-DOM declared type), so a write to
+// `state.action` on an `any` or untyped value is a conservative false positive. Conservative false positives: `<a href={"./x"}>`
 // (a literal inside an expression container) and JSX text that starts with "javascript:". At run time CSP
 // (`script-src 'self'`, no unsafe-eval or unsafe-inline), Trusted Types (`require-trusted-types-for 'script'`), React's
 // refusal of javascript: URLs and main's navigation denial cover what this misses: the rule is defence in depth.
 import ts from "typescript6";
-import { collector, inType, isGlobal, isLocal, isValueUse, keyOf, literal, onElement, parse, scopesDeclaring, unwrap } from "./renderer-ast.mjs";
+import { collector, globals, inType, isLocal, isValueUse, keyOf, literal, onElement, parse, scopesDeclaring, unwrap } from "./renderer-ast.mjs";
 
 const URL_ATTRS = new Set(["href", "src", "srcset", "action", "formaction", "srcdoc", "poster", "data", "ping", "xlinkhref", "xlink:href", "background", "codebase", "cite", "manifest"]);
 const URL_PROPS = new Set(["href", "src", "srcset", "srcdoc", "action", "formAction", "poster", "ping", "background"]);
@@ -64,6 +66,23 @@ export function scanSinks(file, text) {
   const { out, flag } = collector(file, sf);
   out.push(...errors);
   const scopes = new Map(CODE.map((c) => [c, scopesDeclaring(sf, c)]));
+  const g = globals(sf);
+  /** Whether a URL-property write's receiver is plain data: a variable this file initialises with an object literal, or a
+   * parameter typed with an object type literal or a named type that is not a DOM one. Anything else (an element, `any`,
+   * an untyped value) is treated as an element: conservative. */
+  const plainData = (recv) => {
+    const e = unwrap(recv);
+    if (e === undefined || !ts.isIdentifier(e)) return false;
+    let found = false;
+    const visit = (d) => {
+      if (found) return;
+      if (ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && d.name.text === e.text && d.initializer !== undefined && ts.isObjectLiteralExpression(unwrap(d.initializer))) found = true;
+      if (ts.isParameter(d) && ts.isIdentifier(d.name) && d.name.text === e.text && d.type !== undefined && (ts.isTypeLiteralNode(d.type) || (ts.isTypeReferenceNode(d.type) && !/(Element|HTML|SVG|Node|Window|Document|Location|Anchor|Image|Frame|Form|Media)/.test(d.type.typeName.getText(sf))))) found = true;
+      ts.forEachChild(d, visit);
+    };
+    visit(sf);
+    return found;
+  };
   /** URL, handler and spread checks for props given as an object literal to createElement or jsx(). */
   const checkProps = (obj, tag) => {
     for (const p of obj.properties) {
@@ -96,7 +115,7 @@ export function scanSinks(file, text) {
       const left = unwrap(n.left);
       const k = keyOf(left)?.name;
       if (k !== undefined && HTML_KEYS.has(k)) flag(n, `writes ${k}`);
-      if (k !== undefined && URL_PROPS.has(k) && literal(unwrap(n.right)) === undefined && nameOf(left.expression) !== "location") flag(n, `writes ${k} from a value that is not a string literal`);
+      if (k !== undefined && URL_PROPS.has(k) && literal(unwrap(n.right)) === undefined && nameOf(left.expression) !== "location" && !plainData(left.expression)) flag(n, `writes ${k} from a value that is not a string literal`);
     }
     if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n) || ts.isMethodDeclaration(n)) && ts.isObjectLiteralExpression(n.parent)) {
       const name = n.name !== undefined && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name)) ? n.name.text : undefined;
@@ -109,7 +128,7 @@ export function scanSinks(file, text) {
       if ((name === "write" || name === "writeln") && nameOf(keyOf(callee) !== undefined ? callee.expression : undefined) === "document") flag(n, `document.${name}()`);
       if (name === "constructor" && keyOf(callee) !== undefined) flag(n, "a .constructor() call");
       if (name !== undefined && TIMERS.has(name)) {
-        const first = unwrap(n.arguments[0]);
+        const first = n.arguments[0] === undefined || ts.isParenthesizedExpression(n.arguments[0]) ? unwrap(n.arguments[0]) : n.arguments[0];
         if (first !== undefined && !ts.isArrowFunction(first) && !ts.isFunctionExpression(first) && !ts.isIdentifier(first) && !ts.isPropertyAccessExpression(first)) flag(n, `${name} with code as a string`);
       }
       if (name === "setAttribute" || name === "setAttributeNS") {
@@ -130,7 +149,7 @@ export function scanSinks(file, text) {
       if (ts.isIdentifier(n) && n.text === c && isValueUse(n) && !inType(n) && !isLocal(sf, n, scopes.get(c))) flag(n, `${c} used as a value`);
     }
     const key = keyOf(n);
-    if (key?.name !== undefined && CODE.includes(key.name) && isGlobal(n.expression)) flag(n, `${key.name} read from the global object`);
+    if (key?.name !== undefined && CODE.includes(key.name) && g.reads(n.expression)) flag(n, `${key.name} read from the global object`);
     ts.forEachChild(n, visit);
   };
   visit(sf);

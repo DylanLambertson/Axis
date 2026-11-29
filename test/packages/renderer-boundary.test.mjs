@@ -52,7 +52,7 @@ test("daemon calls: literal allowed pairs only, all in use, only in the shell-co
   assert.deepEqual([...ALLOWED], ["axis.approvals pending", "axis.approvals resolve", "axis.audit status", "axis.cli-runs list", "axis.projects list", "axis.worktrees list", "axis.worktrees status"], "a new pair needs a review and this list");
   const all = { violations: [], pairs: new Set(), passThroughs: [], outside: [] };
   for (const f of FILES) {
-    const r = scanDaemonCalls(f, read(f), CORE);
+    const r = scanDaemonCalls(f, read(f), CORE, { requireReaders: true });
     all.violations.push(...r.violations);
     r.pairs.forEach((p) => all.pairs.add(p));
     all.passThroughs.push(...r.passThroughs.map((x) => `${f}: ${x}`));
