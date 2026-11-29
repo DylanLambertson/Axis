@@ -2,7 +2,7 @@
 // DC-1a (docs/design/files-contract.md section 3.8): the call's broker file system owns what the broker opens and is read-only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { nodeBrokerFs, type BrokerDir, type BrokerFs, type FileStat } from "@axis/broker";
+import { nodeBrokerFs, type BrokerDir, type BrokerFs, type FileStat } from "../src/bindings/files-fs.js";
 import { Admission, AdmissionRefusal, FilesCallLimit } from "../src/bindings/files-admission.js";
 import { admittedFs } from "../src/bindings/files-fs.js";
 

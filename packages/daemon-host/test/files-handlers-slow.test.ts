@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { MAX_LINK_HOPS, nodeBrokerFs, type BrokerFile, type BrokerFs } from "@axis/broker";
+import { MAX_LINK_HOPS, nodeBrokerFs, type BrokerFile, type BrokerFs } from "../src/bindings/files-fs.js";
 import { repo, skip } from "./files-admission-rig.js";
 import { rig } from "./files-handlers-rig.js";
 

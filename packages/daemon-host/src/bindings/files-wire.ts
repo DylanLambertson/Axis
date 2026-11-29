@@ -161,3 +161,6 @@ export function isSuspicious(text: string): boolean {
 export const versionOf = (st: FileStat): string => sha256(JSON.stringify(["axis.files.version/1", st.id, st.size, st.mtime, st.ctime]));
 export const contentDigestOf = (bytes: Uint8Array): string => `sha256:${sha256(bytes)}`;
 export const isExecutable = (st: FileStat): boolean => st.kind === "file" && ((st.mode ?? 0) & 0o111) !== 0;
+
+// For the files tests, which may not import the broker directly.
+export { BrokerError, type Reason } from "@axis/broker";

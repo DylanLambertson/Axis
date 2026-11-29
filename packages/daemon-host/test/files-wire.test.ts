@@ -2,7 +2,7 @@
 // DC-1a (docs/design/files-contract.md sections 3.4 to 3.7 and 5): the pure parts of the files binding.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BrokerError, type Reason } from "@axis/broker";
+import { BrokerError, type Reason } from "../src/bindings/files-wire.js";
 import { FILES_REFUSALS, MAX_FILES_KEY_BYTES } from "@axis/protocol";
 import { AdmissionRefusal } from "../src/bindings/files-admission.js";
 import { cursorBinding, cursorIncarnation, decodeCursor, decodeText, encodeCursor, isSuspicious, matchSensitive, toFilesRefusal, wireOfReason } from "../src/bindings/files-wire.js";

@@ -86,3 +86,6 @@ export function admittedFs(adm: Admission, inner: BrokerFs = nodeBrokerFs): Brok
     ...(openDir === undefined ? {} : { openDir: async (p: string) => ownedDir(adm, await openDir(p)) }),
   };
 }
+
+// The broker's file system names the files tests need: only `src/bindings` may import the broker itself.
+export { MAX_LINK_HOPS, nodeBrokerFs, type BrokerDir, type BrokerFile, type BrokerFs, type FileStat } from "@axis/broker";
