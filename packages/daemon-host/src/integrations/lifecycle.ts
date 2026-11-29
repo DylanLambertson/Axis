@@ -10,6 +10,8 @@
  * - `invalidate` is disconnect's synchronous step (§3.1): set `disconnecting`, raise the generation, abort every admitted read
  *   of that id. No `await` inside it. The generation is never lowered.
  * - `settle` clears `disconnecting` once the removal has settled, whatever its outcome.
+ * - `exclusive` runs lifecycle changes of one integration one at a time (disconnect now; connect and refresh commits with
+ *   PV-N2a, §3.4). It is held until the work settles, also when the caller stopped waiting.
  *
  * Records of other integrations are never touched.
  */
@@ -26,6 +28,8 @@ interface LifeRecord {
   generation: number;
   disconnecting: boolean;
   readonly controllers: Set<AbortController>;
+  /** The tail of this integration's exclusive chain. */
+  tail: Promise<void>;
 }
 
 export class IntegrationLifecycle {
@@ -34,7 +38,7 @@ export class IntegrationLifecycle {
   #record(id: string): LifeRecord {
     let r = this.#records.get(id);
     if (r === undefined) {
-      r = { generation: 0, disconnecting: false, controllers: new Set() };
+      r = { generation: 0, disconnecting: false, controllers: new Set(), tail: Promise.resolve() };
       this.#records.set(id, r);
     }
     return r;
@@ -69,8 +73,17 @@ export class IntegrationLifecycle {
     this.#record(id).disconnecting = false;
   }
 
-  /** TEST ONLY observation: how many reads of `id` hold a ticket. */
-  admitted(id: string): number {
-    return this.#records.get(id)?.controllers.size ?? 0;
+  /**
+   * Runs `work` after every earlier exclusive work of `id` settled; the next one waits for this one to settle, whatever the
+   * caller does meanwhile. `id` must be a registry id: callers resolve the connector first, so no record exists for any other.
+   */
+  exclusive<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const r = this.#record(id);
+    const run = r.tail.then(work);
+    r.tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 }

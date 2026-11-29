@@ -257,11 +257,19 @@ export interface HandlerContext {
   readonly signal: AbortSignal;
   /** For tier >= 3: what the spent approval covers. Read-only; check `target` before acting on anything else. */
   readonly approved?: ConfirmedAction;
+  /**
+   * Says that THIS request's side effect may now have happened (docs/design/integrations-disconnect.md §2.1): if the handler
+   * then fails, its idempotency key is kept as outcome-unknown instead of freed. Bound to this request's own state, so no
+   * error object, shared promise or other request can set or clear it. Ignored for a method that is not side-effecting.
+   * Always present on a context the pipeline built; optional only so hand-built test contexts need not supply it.
+   */
+  readonly effectPossible?: () => void;
 }
 /**
  * Throw only when nothing was changed: a handler that throws on its own frees its idempotency key, so a retry
- * runs it again. Once a side effect may have happened, return, or let the abort (`signal`) propagate: then the
- * key is kept as outcome-unknown and the retry is refused rather than run twice.
+ * runs it again. Once a side effect may have happened, call `effectPossible()` before failing, return, or let
+ * the abort (`signal`) propagate: then the key is kept as outcome-unknown and the retry is refused rather than
+ * run twice.
  */
 export type Handler = (context: HandlerContext, payload: never) => unknown;
 

@@ -134,6 +134,12 @@ function toGateError(error: unknown): Error {
   return new Error("approval failed");
 }
 
+/** A desktop identity's window epoch (OS-3.2b), as the native confirmation carries it; nothing for any other identity. */
+function epochOf(identity: { readonly clientKind: string }): { readonly windowEpoch?: number } {
+  const epoch = (identity as { readonly windowEpoch?: unknown }).windowEpoch;
+  return identity.clientKind === "desktop" && typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch >= 1 ? { windowEpoch: epoch } : {};
+}
+
 export function createApprovals(deps: ApprovalsDeps): Approvals {
   const { clock } = deps;
   const manager = new ChallengeManager({
@@ -302,6 +308,8 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
             challengeId: challenge.challengeId,
             proof,
             windowId: input.identity.windowId,
+            // OS-3.2b: the lifetime the request was made in; main refuses to show it over a later document.
+            ...epochOf(input.identity),
             connectionId: input.connectionId,
             actor: input.actor,
             summary: nativeSummary(action, challenge.targetSummary, line),
