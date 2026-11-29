@@ -21,6 +21,8 @@ export const MAX_IN_FLIGHT_BYTES = 32 * 1024 * 1024;
 export const STORE_CONCURRENCY = 2;
 export const SWEEP_BATCH = 200;
 export const STORE_DIR = "discard-backups";
+/** The broker's content digest, for the discard core (only src/bindings may import @axis/broker). */
+export { contentDigest };
 const BLOB_NAME = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{22})\.blob$/;
 /** The anchored writer's temporary names: 32 hex digits since DC-4a, 16 before it (RR-103). */
 const TEMP_NAME = /^\.axis-swap-[0-9a-f]{16}(?:[0-9a-f]{16})?\.tmp$/;

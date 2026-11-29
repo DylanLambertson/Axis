@@ -5,9 +5,8 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AuditLog, openDatabase, withTransaction, type AuditEventInput, type DatabaseSync } from "@axis/audit";
-import { contentDigest } from "@axis/broker";
 import { Journal } from "@axis/journal";
-import { openBackupStore, type BackupStore } from "../src/bindings/backup-store.js";
+import { contentDigest, openBackupStore, type BackupStore } from "../src/bindings/backup-store.js";
 import { createDiscardCore, type DiscardCoreDeps } from "../src/discard/core.js";
 import { lockFor } from "./backup-store-lock.js";
 

@@ -14,9 +14,8 @@
 // the orphan side is read before the blobs (DC-4f's project mutex keeps one discard per workspace at a time).
 import { randomBytes } from "node:crypto";
 import type { AuditEventInput } from "@axis/audit";
-import { contentDigest } from "@axis/broker";
 import type { FileState, Journal } from "@axis/journal";
-import type { BackupStore } from "../bindings/backup-store.js";
+import { contentDigest, type BackupStore } from "../bindings/backup-store.js";
 import { closed, discardError, unavailable } from "./errors.js";
 
 export const WORKSPACE_BYTES = 256 * 1024 * 1024;
