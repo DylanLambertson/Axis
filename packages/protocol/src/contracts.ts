@@ -13,6 +13,7 @@ import { INTEGRATIONS_CONTRACT, INTEGRATIONS_VERSION, NET_CONTRACT, NET_VERSION,
 import { MESSAGES_CONTRACT, MESSAGES_VERSION, messagesMethods } from "./messages.js";
 import { PAGES_CONTRACT, PAGES_VERSION, pagesMethods } from "./pages.js";
 import { TASKS_CONTRACT, TASKS_VERSION, tasksMethods } from "./tasks.js";
+import { FILES_CONTRACT, FILES_VERSION, filesMethods } from "./files.js";
 import { TERMINALS_CONTRACT, TERMINALS_VERSION, terminalsMethods } from "./terminals.js";
 import { PLUGINS_CONTRACT, PLUGINS_VERSION, pluginsMethods } from "./plugins.js";
 import { MAX_TIMEOUT_MS, methodNameSchema } from "./envelope.js";
@@ -77,6 +78,7 @@ export const contracts: Table = Object.freeze({
 export const plannedContracts: Table = Object.freeze({
   [`${INTEGRATIONS_CONTRACT}/${INTEGRATIONS_VERSION}`]: frozen(plannedIntegrations),
   [`${NET_CONTRACT}/${NET_VERSION}`]: frozen(netMethods),
+  [`${FILES_CONTRACT}/${FILES_VERSION}`]: frozen(filesMethods),
 });
 
 const SIDE_EFFECTS: ReadonlySet<unknown> = new Set(["none", "read", "write", "network", "destructive", "credential"]);
