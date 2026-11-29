@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { posix, win32 } from "node:path";
 import { cancelled, checkLimit, isUnder, openContained, resolveTarget, type ContainDeps, type ResolvedTarget, type TargetGuard } from "./contain.js";
 import { BrokerError, denied, invalid, toBrokerError } from "./errors.js";
+import { possiblyWritten, syncFile } from "./durable.js";
 import type { BrokerFile } from "./fs.js";
 
 /** The base of a write to a path that must not exist yet. */
@@ -66,7 +67,11 @@ async function digestOf(file: BrokerFile, max: number): Promise<string | undefin
  *    `EEXIST` refuse `stale` and link the side name back), then unlink the side name. It loses nothing silently, but
  *    readers, editors and build watchers briefly see the name missing, and a crash between the steps leaves only the
  *    side name, which would need recovery code.
- * 5. The `link` and the `rename` are path-based, after the last parent check. A parent swapped for a symlink in that
+ * 5. Durability (DC-4a, discard-hunks.md section 0): the temporary file is synced before it is closed, and the parent
+ *    directory is synced after the `link` or `rename`. A failure before the rename refuses with the name unchanged; a
+ *    failure of the `link` (other than `EEXIST`), the `rename` or the directory sync is `possibly-written`: the name may
+ *    hold either content, and it is never reported as written or as unchanged. A file system without sync refuses.
+ * 6. The `link` and the `rename` are path-based, after the last parent check. A parent swapped for a symlink in that
  *    window sends both names (they share the parent) into the moved directory; the parent is checked again afterwards
  *    and the call fails `swapped`, which reports the write but cannot undo it. Whoever swaps it must already be able to
  *    write there (the temporary file has to be in the destination too), so nothing is gained.
@@ -78,9 +83,14 @@ export async function swapContained(deps: ContainDeps, worktreeId: string, path:
   if (!(data instanceof Uint8Array) || data.length > max) throw denied("too-large", "the content is larger than the limit");
   const base = o.base;
   if (typeof base !== "string" || (base !== ABSENT && !DIGEST.test(base))) throw invalid("invalid-args", "the base of the write is not valid");
-  const { rename, link, unlink } = deps.fs;
+  const { rename, link, unlink, syncDir } = deps.fs;
   if (rename === undefined || link === undefined || unlink === undefined) throw denied("fs-error", "the file system cannot swap files");
-  const fs = { rename: rename.bind(deps.fs), link: link.bind(deps.fs), unlink: unlink.bind(deps.fs) };
+  if (syncDir === undefined) throw denied("fs-error", "the file system cannot sync a directory");
+  const fs = { rename: rename.bind(deps.fs), link: link.bind(deps.fs), unlink: unlink.bind(deps.fs), syncDir: syncDir.bind(deps.fs) };
+  /** Step 5: after the link or rename, the parent is synced; a failure there leaves the name's content unknown. */
+  const syncParent = (): Promise<void> => fs.syncDir(target.parent).catch(() => {
+    throw possiblyWritten();
+  });
   const platform = deps.platform ?? process.platform;
   const lib = platform === "win32" ? (win32 as unknown as typeof posix) : posix;
   cancelled(o.signal);
@@ -112,6 +122,7 @@ export async function swapContained(deps: ContainDeps, worktreeId: string, path:
     await tmp.write(data);
     const digest = contentDigest(data);
     if (base === ABSENT) {
+      await syncFile(tmp);
       await closeTmp();
       cancelled(o.signal);
       await parentStill();
@@ -119,9 +130,10 @@ export async function swapContained(deps: ContainDeps, worktreeId: string, path:
         await fs.link(tmpPath, full);
       } catch (e) {
         if ((e as { code?: unknown } | null)?.code === "EEXIST") throw stale();
-        throw e;
+        throw possiblyWritten();
       }
-      await parentStill(); // item 5: detected, reported, not undone
+      await parentStill(); // item 6: detected, reported, not undone (a moved parent is `swapped`, before its sync)
+      await syncParent();
       return { bytes: data.length, rel: target.rel, digest, lostChange: false };
     }
     const { file, stat } = await openContained(deps, target, "read");
@@ -133,14 +145,18 @@ export async function swapContained(deps: ContainDeps, worktreeId: string, path:
       if (again.id !== stat.id || again.size !== stat.size || again.mtime !== stat.mtime || again.ctime !== stat.ctime || again.nlink > 1) throw stale();
       if ((await digestOf(file, max)) !== base) throw stale();
       if (stat.mode !== undefined) await tmp.chmod?.(stat.mode); // the replacement keeps the replaced file's permissions
+      await syncFile(tmp);
       await closeTmp();
       await parentStill();
       const named = await deps.fs.lstat(full).catch(() => undefined);
       if (named === undefined || named.kind !== "file" || named.id !== stat.id) throw stale();
       cancelled(o.signal);
-      await fs.rename(tmpPath, full);
+      await fs.rename(tmpPath, full).catch(() => {
+        throw possiblyWritten();
+      });
       renamed = true;
-      await parentStill(); // item 5
+      await parentStill(); // item 6
+      await syncParent();
       // The residual window: the old file is still open here, so a change made to it since the last check is seen.
       const last = await file.stat().catch(() => undefined);
       const lostChange = last === undefined || last.size !== stat.size || last.mtime !== stat.mtime || (await digestOf(file, max).catch(() => undefined)) !== base;

@@ -28,6 +28,8 @@ export interface BrokerFile {
   chmod?(mode: number): Promise<void>;
   /** The path the kernel reports for the open descriptor, where the platform offers one (Linux), else undefined. */
   fdPath(): Promise<string | undefined>;
+  /** `fsync` of the descriptor (DC-4a). A file system without it cannot replace a file durably: the writers refuse. */
+  sync?(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -46,6 +48,8 @@ export interface BrokerDir {
   childBase(): string | undefined;
   /** `lstat` of a child, never following it: through the descriptor on Linux, by path elsewhere. */
   lstatChild(raw: Buffer): Promise<FileStat>;
+  /** `fsync` of the directory through this handle (DC-4a: a rename in it is durable after this). */
+  sync?(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -63,6 +67,8 @@ export interface BrokerFs {
   readlink?(path: string): Promise<string>;
   /** Opens a directory `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` (DC-1a). A file system without it cannot list (`fs-error`). */
   openDir?(path: string): Promise<BrokerDir>;
+  /** Opens a directory `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`, `fsync`s it and closes it (DC-4a, the legacy swap's step 5). */
+  syncDir?(path: string): Promise<void>;
 }
 
 type Stats = { dev: bigint; ino: bigint; mode: bigint; nlink: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean };
@@ -127,8 +133,17 @@ export const nodeBrokerFs: BrokerFs = {
       async lstatChild(raw) {
         return toStat((await lstatP(child(raw), { bigint: true })) as unknown as Stats);
       },
+      sync: () => fh.sync(),
       close: () => fh.close(),
     };
+  },
+  async syncDir(p) {
+    const fh = await openP(p, constants.O_RDONLY | DIRECTORY | NOFOLLOW);
+    try {
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
   },
   async lstat(p) {
     return toStat((await lstatP(p, { bigint: true })) as unknown as Stats);
@@ -159,6 +174,7 @@ export const nodeBrokerFs: BrokerFs = {
       },
       truncate: (n) => fh.truncate(n),
       chmod: (m) => fh.chmod(m),
+      sync: () => fh.sync(),
       async fdPath() {
         if (process.platform !== "linux") return undefined;
         try {

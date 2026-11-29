@@ -196,6 +196,13 @@ function defaultPreviewScanner(): PreviewScanner {
 export const SWAPPED_RESULT =
   "The call failed (swapped): a folder of the path was replaced while the file was being written, and the write may have landed outside the workspace. Tell the user; do not retry.";
 
+/**
+ * DC-4a: the write failed at or after its rename (the rename, the link or the directory sync), so the file may hold either
+ * content. Neither "wrote" nor "unchanged": the model is told to read the file again before relying on it.
+ */
+export const POSSIBLY_WRITTEN_RESULT =
+  "The call failed (possibly_written): the write may or may not have replaced the file. Read the file again before relying on its content or writing it.";
+
 const LABEL = /^[a-z][a-z0-9:._-]{0,63}$/;
 /** A broker reason (`approval-declined`) as a wire reason code (`approval_declined`). */
 const reasonOf = (e: unknown): string => (e instanceof BrokerError ? e.reason.replace(/-/g, "_") : "tool_failed");
@@ -438,6 +445,7 @@ export function createAgentBinding(deps: AgentBindingDeps): AgentBinding {
           if (e instanceof BrokerError && e.details["executed"] === true) throw new Error("unrecorded side effect");
           const reason = messagingReason(e) ?? pagesReason(e) ?? tasksReason(e) ?? reasonOf(e);
           if (reason === "swapped") return { ok: false, reason, content: SWAPPED_RESULT };
+          if (reason === "possibly_written") return { ok: false, reason, content: POSSIBLY_WRITTEN_RESULT };
           const hint = reason === "stale" ? " The file changed since you last read it: read it again before writing." : "";
           return { ok: false, reason, content: `The call was refused (${reason}).${hint}` };
         } finally {

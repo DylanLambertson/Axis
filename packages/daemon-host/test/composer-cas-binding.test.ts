@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { RunEvent } from "@axis/protocol";
 import type { MockReply, ValidRequest } from "@axis/providers";
-import { SWAPPED_RESULT } from "../src/bindings/agent.js";
+import { POSSIBLY_WRITTEN_RESULT, SWAPPED_RESULT } from "../src/bindings/agent.js";
 import { WITHHELD_NOTE } from "../src/composer/loop.js";
 import { ObservedFiles } from "../src/bindings/agent-observed.js";
 import { DRIFT_OPEN } from "../src/composer/drift.js";
@@ -130,4 +130,20 @@ test("N5: on macOS a name differing only in case or Unicode normalisation is one
     o.record("A.txt", upper, digest("x"), { wrote: false });
     assert.equal(await o.seenBy("a.txt"), folds ? digest("x") : undefined, `${platform}: the base binds across spellings`);
   }
+});
+
+test("DC-4a: a directory sync failing after the rename is possibly_written: never reported as written, nor as a refusal", async (t) => {
+  const seen: ValidRequest[] = [];
+  const c = await setup(t, {
+    replies: [read("a.txt"), write("a.txt", "ours", digest("base")), say("done")],
+    onRequest: (_n, req) => void seen.push(req),
+    wrapFs: () => (real) => ({ ...real, syncDir: () => Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" })) }),
+  });
+  writeFileSync(join(c.root, "a.txt"), "base");
+  const runId = await runToEnd(c);
+  assert.deepEqual(tools(allEvents(c, runId)), ["read_file:ok:null", "write_file:error:possibly_written"]);
+  assert.equal(readFileSync(join(c.root, "a.txt"), "utf8"), "ours", "the rename did happen; only its durability is unknown");
+  const result = resultsOf(seen[2] as ValidRequest)[0] ?? "";
+  assert.ok(result.startsWith(POSSIBLY_WRITTEN_RESULT), result);
+  assert.ok(!/wrote|refused|unchanged/i.test(result), "neither written nor unchanged");
 });
