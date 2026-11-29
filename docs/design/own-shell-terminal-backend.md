@@ -125,6 +125,10 @@ node-pty's own loader (`lib/utils.js`) SEARCHES `build/Release`, `build/Debug` a
 - **The load:** only then `createRequire(<root>/package.json)("./lib/index.js")`. The staged `lib/utils.js` is ours (`apps/desktop/native/node-pty-utils.js`, its hash in the manifest; upstream's copy must still match its pinned `upstreamSha256` at staging). It loads exactly `build/Release/pty.node`, and refuses every other name (the Windows callers' `conpty`, `conpty_console_list` and `winpty`) and every other platform.
 - **Failure:** any refusal or throw (EACCES included) is cached. Every later spawn gets the same closed message whatever the cause, so there is no oracle between causes. One closed line, `native terminal backend unavailable`, goes to stderr, once. There is no retry in v1: the next pty process (an app restart, or "Restart terminals") evaluates again.
 - **Not defended against** (the stated limits above, unchanged): a same-user swap between the hash and the load, a replaced entry and list, and an approved malicious binary.
+- **Packaging and build notes:**
+  - a root inside an `.asar` archive refuses: Electron's fs answers made-up stats there and redirects the native load to `app.asar.unpacked`. OS-21 passes the unpacked path, read through plain fs;
+  - the ancestor rule means a tree built under a group-writable directory (a umask of 002, for example) refuses at run time. That fails closed, and P5's load test builds under a umask of 022;
+  - `pty.node`'s own dynamic links (its `DT_NEEDED` libraries and any RPATH or RUNPATH) resolve outside the checked tree. P5 asserts that the promoted binary has no RPATH or RUNPATH and needs only system libraries.
 - **darwin:** the `spawn-helper` check before each spawn is left to OS-21, with the macOS row of §8. In v1 the table has no darwin entry, so darwin refuses (`spawn_failed`), and Windows refuses as before.
 
 **When it loads:** lazily, at the FIRST terminal spawn, never at the pty process's start. The signal guard is installed long before. git and forge execution, which the same process serves, never touch it.

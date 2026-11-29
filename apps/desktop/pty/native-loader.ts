@@ -86,6 +86,9 @@ function verifyAndLoad(d: NativeLoaderDeps): NodePtySpawn {
   const expected = new Map(listed.map((f) => [f.path, f.sha256]));
   if (expected.size !== listed.length) refuse();
   if (!isAbsolute(d.root) || realpathSync(d.root) !== d.root) refuse();
+  // Never inside an asar archive: Electron's fs answers made-up stats there and redirects the native load to app.asar.unpacked,
+  // so what is checked and what is loaded would differ. A packaged build passes the unpacked path (OS-21).
+  if (d.root.split("/").some((part) => part.endsWith(".asar"))) refuse();
   // Every directory above the root, up to "/": owned by this uid or root, and not writable by group or other unless it is
   // sticky (like /tmp: nobody but an entry's owner can rename or remove it), so no other user can swap the tree's path.
   for (let dir = dirname(d.root); ; dir = dirname(dir)) {

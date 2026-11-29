@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createNativeLoader, UNAVAILABLE, type NativeList, type NativeLoaderDeps } from "../pty/native-loader.js";
@@ -125,6 +125,12 @@ test("a list that matches its own tree but breaks the list's rules: refused by t
 test("the root: absolute, its own realpath, owned by this uid, not writable by group or other", (t) => {
   const { root, base } = tree(t);
   refusedAndCached(rig("native/node-pty"), "a relative root");
+  for (const odd of [`${root}/`, `${base}/native/../native/node-pty`, `${base}//native/node-pty`]) refusedAndCached(rig(odd), `a root not in its canonical form: ${odd}`);
+  // A root inside an asar archive (a directory named like one here, which plain fs reads as usual): refused.
+  mkdirSync(join(base, "app.asar"), { mode: 0o700 });
+  cpSync(join(base, "native"), join(base, "app.asar", "native"), { recursive: true });
+  refusedAndCached(rig(join(base, "app.asar", "native", "node-pty")), "a root inside app.asar (the same tree, which loads elsewhere)");
+
   symlinkSync(root, join(base, "linked"));
   refusedAndCached(rig(join(base, "linked")), "a symlinked root");
   symlinkSync(join(base, "native"), join(base, "via"));

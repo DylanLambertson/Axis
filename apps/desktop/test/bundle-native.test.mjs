@@ -41,6 +41,8 @@ test("on: only the pty entry holds the loader, with the manifest's list (EMPTY w
   assert.match(text, /createNativeLoader\(\{ list: define_AXIS_NATIVE_LIST_default, root: /);
   for (const { meta } of [off, on]) {
     for (const [name, m] of Object.entries(meta)) {
+      // No bundle, the pty entry included, holds node-pty's own code: it is loaded at run time from the staged copy only.
+      assert.deepEqual(Object.keys(m.inputs).filter((i) => /node_modules\/node-pty\//.test(i)), [], `the ${name} bundle holds node-pty`);
       if (name === "ptyEntry") continue;
       const hits = Object.keys(m.inputs).filter((i) => /pty\/native-loader\.ts|pty\/pty-spawn\.ts|native\/node-pty-utils\.js/.test(i));
       assert.deepEqual(hits, [], `the ${name} bundle holds native terminal code`);

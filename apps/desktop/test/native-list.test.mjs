@@ -73,6 +73,16 @@ test("every other name (the Windows callers' conpty, conpty_console_list, winpty
       assert.deepEqual(loads, [], name);
     });
   }
+  // An inherited key never counts as a table entry (a polluted prototype cannot add a platform).
+  Object.prototype["darwin-arm64"] = "build/Release";
+  try {
+    withUtils(t, ["build/Release/pty.node"], (u, loads) => {
+      assert.throws(() => u.loadNativeModule("pty"), /^Error: native module refused$/, "an inherited darwin-arm64");
+      assert.deepEqual(loads, []);
+    }, "darwin", "arm64");
+  } finally {
+    delete Object.prototype["darwin-arm64"];
+  }
   for (const [platform, arch] of [["win32", "x64"], ["darwin", "arm64"], ["darwin", "x64"], ["linux", "arm64"], ["linux", "toString"]]) {
     withUtils(t, ["build/Release/pty.node", `prebuilds/${platform}-${arch}/pty.node`], (u, loads) => {
       assert.throws(() => u.loadNativeModule("pty"), /^Error: native module refused$/, `${platform}-${arch}`);
