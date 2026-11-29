@@ -29,6 +29,7 @@
 import { posix } from "node:path";
 import ts from "typescript6";
 import { SPAWN_BUILTIN, SPAWN_FILES, stagedPathOf } from "./egress-rules.mjs";
+import { sqliteForms } from "./sqlite-rules.mjs";
 import { egressClientPinRefusals, endpointPinRefusals } from "./web-rules.mjs";
 import { prototypeWrites } from "./prototype-lint.mjs";
 import { egressClientImportRefusals } from "./egress-client-imports.mjs";
@@ -37,7 +38,7 @@ const K = ts.SyntaxKind;
 const META_OK = new Set(["url", "dirname", "filename"]);
 
 /** Names that reach code or modules without a visible specifier. Packages have no use for any of them. */
-export const HIDDEN_NAMES = new Set(["createRequire", "getBuiltinModule", "dlopen", "eval", "mainModule", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction"]);
+export const HIDDEN_NAMES = new Set(["createRequire", "getBuiltinModule", "dlopen", "eval", "mainModule", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "loadExtension", "allowExtension", "enableLoadExtension"]); // the last three: node:sqlite native loading
 
 /**
  * The only properties staged code may read directly off the process and global objects. Any other use of these
@@ -353,6 +354,7 @@ export function scanModules(source, file = "x.ts", { vendored = false, shipped =
   bad.push(...endpointPinRefusals(stagedPathOf(file, pkg, pkgRel), source)); // web-rules.mjs rule 1: the pinned endpoint template
   bad.push(...egressClientPinRefusals(stagedPathOf(file, pkg, pkgRel), source), ...egressClientImportRefusals(sf, file, pkg, pkgRel, at)); // web-rules.mjs rule 1b
   if (shipped && stagedPathOf(file, pkg, pkgRel)?.startsWith("pty-process/") === true) bad.push(...prototypeWrites(sf, at)); // best effort, RR-89
+  if (shipped) bad.push(...sqliteForms(sf, refs, at, stagedPathOf(file, pkg, pkgRel))); // sqlite-rules.mjs: no native loading
   return { refs, bad };
 }
 
