@@ -135,13 +135,14 @@ test("N5: on macOS a name differing only in case or Unicode normalisation is one
 test("DC-4a: a directory sync failing after the rename is possibly_written: never reported as written, nor as a refusal", async (t) => {
   const seen: ValidRequest[] = [];
   const c = await setup(t, {
-    replies: [read("a.txt"), write("a.txt", "ours", digest("base")), say("done")],
+    replies: [read("a.txt"), write("a.txt", "ours", digest("base")), write("a.txt", "again", digest("base")), say("done")],
     onRequest: (_n, req) => void seen.push(req),
     wrapFs: () => (real) => ({ ...real, syncDir: () => Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" })) }),
   });
   writeFileSync(join(c.root, "a.txt"), "base");
   const runId = await runToEnd(c);
-  assert.deepEqual(tools(allEvents(c, runId)), ["read_file:ok:null", "write_file:error:possibly_written"]);
+  // The ledger is not updated by a write of unknown outcome: the same old base again is refused stale, not written over.
+  assert.deepEqual(tools(allEvents(c, runId)), ["read_file:ok:null", "write_file:error:possibly_written", "write_file:error:stale"]);
   assert.equal(readFileSync(join(c.root, "a.txt"), "utf8"), "ours", "the rename did happen; only its durability is unknown");
   const result = resultsOf(seen[2] as ValidRequest)[0] ?? "";
   assert.ok(result.startsWith(POSSIBLY_WRITTEN_RESULT), result);

@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { posix, win32 } from "node:path";
 import { cancelled, checkLimit, isUnder, openContained, resolveTarget, type ContainDeps, type ResolvedTarget, type TargetGuard } from "./contain.js";
 import { BrokerError, denied, invalid, toBrokerError } from "./errors.js";
-import { possiblyWritten, syncFile } from "./durable.js";
+import { possiblyWritten, syncFile, tempLeft } from "./durable.js";
 import type { BrokerFile } from "./fs.js";
 
 /** The base of a write to a path that must not exist yet. */
@@ -118,6 +118,8 @@ export async function swapContained(deps: ContainDeps, worktreeId: string, path:
     }
   };
   let renamed = false;
+  let tmpGone = false;
+  let failure: BrokerError | undefined;
   try {
     await tmp.write(data);
     const digest = contentDigest(data);
@@ -132,6 +134,11 @@ export async function swapContained(deps: ContainDeps, worktreeId: string, path:
         if ((e as { code?: unknown } | null)?.code === "EEXIST") throw stale();
         throw possiblyWritten();
       }
+      // The temporary name goes BEFORE the directory sync, so a crash cannot bring back a second link to the new file.
+      await fs.unlink(tmpPath).catch(() => {
+        throw possiblyWritten();
+      });
+      tmpGone = true;
       await parentStill(); // item 6: detected, reported, not undone (a moved parent is `swapped`, before its sync)
       await syncParent();
       return { bytes: data.length, rel: target.rel, digest, lostChange: false };
@@ -144,7 +151,11 @@ export async function swapContained(deps: ContainDeps, worktreeId: string, path:
       const again = await file.stat();
       if (again.id !== stat.id || again.size !== stat.size || again.mtime !== stat.mtime || again.ctime !== stat.ctime || again.nlink > 1) throw stale();
       if ((await digestOf(file, max)) !== base) throw stale();
-      if (stat.mode !== undefined) await tmp.chmod?.(stat.mode); // the replacement keeps the replaced file's permissions
+      if (stat.mode !== undefined) {
+        // The replacement keeps the replaced file's permissions; a file system that cannot set them refuses.
+        if (tmp.chmod === undefined) throw denied("fs-error", "the file system cannot set a mode");
+        await tmp.chmod(stat.mode);
+      }
       await syncFile(tmp);
       await closeTmp();
       await parentStill();
@@ -165,10 +176,15 @@ export async function swapContained(deps: ContainDeps, worktreeId: string, path:
       await file.close().catch(() => undefined);
     }
   } catch (e) {
-    throw toBrokerError(e);
+    failure = toBrokerError(e);
+    throw failure;
   } finally {
     await closeTmp().catch(() => undefined);
-    // A create leaves the temporary name next to the new link; a refused or failed call leaves only it. Either way it goes.
-    if (!renamed) await fs.unlink(tmpPath).catch(() => undefined);
+    // A refused or failed call leaves only the temporary name, and it goes. A removal that fails is said (temp-left),
+    // except after a link or rename was attempted, where the answer is already possibly-written.
+    if (!renamed && !tmpGone) {
+      const removed = await fs.unlink(tmpPath).then(() => true, (u: unknown) => (u as { code?: unknown } | null)?.code === "ENOENT");
+      if (!removed && failure?.reason !== "possibly-written") throw tempLeft();
+    }
   }
 }

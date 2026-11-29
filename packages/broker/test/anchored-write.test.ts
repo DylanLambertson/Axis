@@ -16,12 +16,19 @@ after(() => {
   for (const fd of fds) closeSync(fd);
   cleanupWorlds();
 });
-type Anchor = RootAnchor & { closed: boolean };
+type Anchor = RootAnchor & { closed: boolean; pending: number };
 function anchorOf(dir: string): Anchor {
   const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
   fds.push(fd);
   const st = fstatSync(fd, { bigint: true });
-  const a: Anchor = { fd, id: `${st.dev}:${st.ino}`, closed: false, live: () => !a.closed, enter: () => () => undefined };
+  const a: Anchor = {
+    fd, id: `${st.dev}:${st.ino}`, closed: false, pending: 0, live: () => !a.closed,
+    enter: () => {
+      a.pending++;
+      let done = false;
+      return () => void (done || ((done = true), a.pending--));
+    },
+  };
   return a;
 }
 function arena() {
@@ -45,10 +52,17 @@ const temps = (dir: string): string[] => readdirSync(dir).filter((n) => n.starts
 const err = (c: string): Error => Object.assign(new Error(c), { code: c });
 
 /** Records every path the writer hands the file system, and can fail or hook one step of the temporary file. */
-function traced(o: { failTemp?: "write" | "sync"; noSync?: boolean; fail?: "rename" | "link" | "unlink" | "syncDir"; collide?: number; onWrite?: () => void } = {}) {
+function traced(o: { failTemp?: "write" | "sync"; noSync?: boolean; fail?: "rename" | "link" | "unlink" | "syncDir" | Array<"rename" | "link" | "unlink">; collide?: number; onWrite?: () => void; onSync?: () => void; anchor?: Anchor } = {}) {
   const paths: string[] = [];
+  const unpending: string[] = [];
   let collisions = o.collide ?? 0;
-  const rec = (p: string): string => (paths.push(p), p);
+  const fails = (s: string): boolean => (Array.isArray(o.fail) ? (o.fail as string[]).includes(s) : o.fail === s);
+  const rec = (p: string): string => {
+    paths.push(p);
+    // Every lookup through a descriptor is made while it is registered as pending with the owner.
+    if (o.anchor !== undefined && p.startsWith("/proc/self/fd/") && o.anchor.pending === 0) unpending.push(p);
+    return p;
+  };
   const fs: BrokerFs = {
     ...nodeBrokerFs,
     realpath: (p) => nodeBrokerFs.realpath(rec(p)),
@@ -74,15 +88,15 @@ function traced(o: { failTemp?: "write" | "sync"; noSync?: boolean; fail?: "rena
           if (o.failTemp === "write") throw err("EIO");
           return f.write(d);
         },
-        ...(o.noSync === true ? {} : { sync: () => (o.failTemp === "sync" ? Promise.reject(err("EIO")) : (f.sync as NonNullable<BrokerFile["sync"]>)()) }),
+        ...(o.noSync === true ? {} : { sync: () => (o.onSync?.(), o.failTemp === "sync" ? Promise.reject(err("EIO")) : (f.sync as NonNullable<BrokerFile["sync"]>)()) }),
       };
       return t;
     },
-    rename: (a, b) => (o.fail === "rename" ? Promise.reject(err("EIO")) : (nodeBrokerFs.rename as NonNullable<BrokerFs["rename"]>)(rec(a), rec(b))),
-    link: (a, b) => (o.fail === "link" ? Promise.reject(err("EIO")) : (nodeBrokerFs.link as NonNullable<BrokerFs["link"]>)(rec(a), rec(b))),
-    unlink: (p) => (o.fail === "unlink" ? Promise.reject(err("EIO")) : (nodeBrokerFs.unlink as NonNullable<BrokerFs["unlink"]>)(rec(p))),
+    rename: (a, b) => (fails("rename") ? Promise.reject(err("EIO")) : (nodeBrokerFs.rename as NonNullable<BrokerFs["rename"]>)(rec(a), rec(b))),
+    link: (a, b) => (fails("link") ? Promise.reject(err("EIO")) : (nodeBrokerFs.link as NonNullable<BrokerFs["link"]>)(rec(a), rec(b))),
+    unlink: (p) => (rec(p), fails("unlink") ? Promise.reject(err("EACCES")) : (nodeBrokerFs.unlink as NonNullable<BrokerFs["unlink"]>)(p)),
   };
-  return { fs, paths };
+  return { fs, paths, unpending };
 }
 
 test("a replace and a create through the anchor: content, the replaced file's mode kept, a new file private, no temporary left", { skip }, async () => {
@@ -199,4 +213,62 @@ test("nothing but the broker itself imports the anchored replace (it is DC-4's c
   };
   walk(join(root, "packages"));
   assert.deepEqual(hits.sort(), ["packages/broker/src/contain-anchored-write.ts", "packages/broker/src/index.ts", "packages/broker/test/anchored-write.test.ts"]);
+});
+
+test("the base is checked after the temporary file is synced, every handle path is used while registered as pending, no descriptor leaks", { skip }, async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.txt"), "old");
+  const t = traced({ onSync: () => writeFileSync(join(w.wt, "a.txt"), "theirs"), anchor: w.anchor });
+  assert.equal(await reason(replaceAnchored(w.deps(t.fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 })), "stale", "a change during the sync is seen");
+  assert.deepEqual(t.unpending, []);
+  const fdCount = (): number => readdirSync("/proc/self/fd").length;
+  const before = fdCount();
+  mkdirSync(join(w.wt, "d"));
+  writeFileSync(join(w.wt, "d/b.txt"), "theirs");
+  for (const fail of [undefined, "rename", "syncDir", "unlink"] as const) {
+    const u = traced({ anchor: w.anchor, ...(fail === undefined ? {} : { fail }) });
+    await replaceAnchored(w.deps(u.fs), "wt1", "d/b.txt", Buffer.from(`x${fail}`), { base: dg(readFileSync(join(w.wt, "d/b.txt"), "utf8")), maxBytes: 1024 }).catch(() => undefined);
+    await replaceAnchored(w.deps(u.fs), "wt1", `d/n-${fail}.txt`, Buffer.from("n"), { base: ABSENT, maxBytes: 1024 }).catch(() => undefined);
+    assert.deepEqual(u.unpending, [], String(fail));
+  }
+  assert.equal(fdCount(), before, "the parent, temporary, current and root handles are all closed");
+});
+
+test("once the rename or link was attempted, a failed cleanup never turns the answer into temp-left", { skip }, async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.txt"), "old");
+  assert.equal(await reason(replaceAnchored(w.deps(traced({ fail: ["rename", "unlink"] }).fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 })), "possibly-written");
+  assert.equal(await reason(replaceAnchored(w.deps(traced({ fail: ["link", "unlink"] }).fs), "wt1", "n.txt", Buffer.from("new"), { base: ABSENT, maxBytes: 1024 })), "possibly-written");
+  // A create linked but whose temporary name cannot go: written, with a second link; possibly-written, not temp-left.
+  assert.equal(await reason(replaceAnchored(w.deps(traced({ fail: "unlink" }).fs), "wt1", "m.txt", Buffer.from("m"), { base: ABSENT, maxBytes: 1024 })), "possibly-written");
+});
+
+test("a create whose directory sync fails is possibly-written with its temporary name already gone (one link)", { skip }, async () => {
+  const w = arena();
+  mkdirSync(join(w.wt, "d"));
+  assert.equal(await reason(replaceAnchored(w.deps(traced({ fail: "syncDir" }).fs), "wt1", "d/n.txt", Buffer.from("n"), { base: ABSENT, maxBytes: 1024 })), "possibly-written");
+  assert.deepEqual(temps(join(w.wt, "d")), []);
+  assert.equal(statSync(join(w.wt, "d/n.txt")).nlink, 1);
+});
+
+test("a mode changed between the walk and the base check refuses stale: the replacement would carry the old mode", { skip }, async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.sh"), "old");
+  chmodSync(join(w.wt, "a.sh"), 0o644);
+  const t = traced({ onWrite: () => chmodSync(join(w.wt, "a.sh"), 0o755) });
+  assert.equal(await reason(replaceAnchored(w.deps(t.fs), "wt1", "a.sh", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 })), "stale");
+  assert.equal(readFileSync(join(w.wt, "a.sh"), "utf8"), "old");
+});
+
+test("the root renamed away during the write refuses before the rename, as any anchored open does", { skip }, async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.txt"), "old");
+  const t = traced({ onWrite: () => renameSync(w.wt, `${w.wt}.moved`) });
+  try {
+    assert.equal(await reason(replaceAnchored(w.deps(t.fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 })), "swapped");
+    assert.equal(readFileSync(join(`${w.wt}.moved`, "a.txt"), "utf8"), "old");
+    assert.deepEqual(temps(`${w.wt}.moved`), []);
+  } finally {
+    renameSync(`${w.wt}.moved`, w.wt);
+  }
 });

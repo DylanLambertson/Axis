@@ -4,7 +4,7 @@
 // system that cannot sync refuses before anything is replaced.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { ABSENT, BrokerError, contentDigest, nodeBrokerFs, swapContained, type BrokerFile, type BrokerFs } from "../src/index.js";
 import { makeWorld } from "./helpers.js";
@@ -30,7 +30,7 @@ const noTemp = (dir: string): void => assert.deepEqual(readdirSync(dir).filter((
 type Step = "write" | "chmod" | "sync" | "close" | "rename" | "link" | "syncDir" | "unlink";
 
 /** nodeBrokerFs that logs the temporary file's steps and the swap's own calls, and can fail one of them. */
-function recording(o: { fail?: Step; noSync?: boolean; noSyncDir?: boolean } = {}): { fs: BrokerFs; log: Step[] } {
+function recording(o: { fail?: Step; noSync?: boolean; noSyncDir?: boolean; noChmod?: boolean } = {}): { fs: BrokerFs; log: Step[] } {
   const log: Step[] = [];
   const step = async <T>(s: Step, fn: () => Promise<T>): Promise<T> => {
     log.push(s);
@@ -45,7 +45,7 @@ function recording(o: { fail?: Step; noSync?: boolean; noSyncDir?: boolean } = {
       const t: BrokerFile = {
         stat: () => f.stat(), read: (n) => f.read(n), truncate: (n) => f.truncate(n), fdPath: () => f.fdPath(),
         write: (d) => step("write", () => f.write(d)),
-        chmod: (m) => step("chmod", () => (f.chmod as NonNullable<BrokerFile["chmod"]>)(m)),
+        ...(o.noChmod === true ? {} : { chmod: (m: number) => step("chmod", () => (f.chmod as NonNullable<BrokerFile["chmod"]>)(m)) }),
         close: () => step("close", () => f.close()),
         ...(o.noSync === true ? {} : { sync: () => step("sync", () => (f.sync as NonNullable<BrokerFile["sync"]>)()) }),
       };
@@ -70,7 +70,7 @@ test("a replace syncs the temporary file before closing and renaming it, and the
   writeFileSync(join(w.wt, "a.txt"), "old");
   const r = recording();
   await swapContained(w.deps(r.fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 });
-  order(r.log, "write", "sync", "close", "rename", "syncDir");
+  order(r.log, "write", "chmod", "sync", "close", "rename", "syncDir");
   assert.equal(readFileSync(join(w.wt, "a.txt"), "utf8"), "new");
   noTemp(w.wt);
 });
@@ -79,7 +79,7 @@ test("a create syncs the temporary file before the link, and the directory after
   const w = arena();
   const r = recording();
   await swapContained(w.deps(r.fs), "wt1", "n.txt", Buffer.from("fresh"), { base: ABSENT, maxBytes: 1024 });
-  order(r.log, "write", "sync", "close", "link", "syncDir");
+  order(r.log, "write", "sync", "close", "link", "unlink", "syncDir");
   assert.equal(readFileSync(join(w.wt, "n.txt"), "utf8"), "fresh");
   noTemp(w.wt);
 });
@@ -118,4 +118,24 @@ test("a file system that cannot sync refuses: a missing file sync before the ren
   const noDir = recording({ noSyncDir: true });
   assert.equal(await reason(swapContained(w.deps(noDir.fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 })), "fs-error");
   assert.deepEqual(noDir.log, [], "refused before the temporary file exists");
+});
+
+test("a file system that cannot set the mode refuses the replace, so the file is never silently made private", async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.sh"), "old");
+  chmodSync(join(w.wt, "a.sh"), 0o755);
+  const r = recording({ noChmod: true });
+  assert.equal(await reason(swapContained(w.deps(r.fs), "wt1", "a.sh", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 })), "fs-error");
+  assert.equal(readFileSync(join(w.wt, "a.sh"), "utf8"), "old");
+  assert.equal(statSync(join(w.wt, "a.sh")).mode & 0o777, 0o755);
+  noTemp(w.wt);
+});
+
+test("a refused swap whose temporary file cannot be removed says temp-left; after a link or rename the answer stays possibly-written", async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.txt"), "old");
+  assert.equal(await reason(swapContained(w.deps(recording({ fail: "unlink" }).fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("other"), maxBytes: 1024 })), "temp-left");
+  assert.equal(readdirSync(w.wt).filter((n) => n.startsWith(".axis-swap-")).length, 1, "the leftover is real and was reported");
+  const v = arena();
+  assert.equal(await reason(swapContained(v.deps(recording({ fail: "unlink" }).fs), "wt1", "n.txt", Buffer.from("n"), { base: ABSENT, maxBytes: 1024 })), "possibly-written", "linked, its temporary name stuck");
 });
