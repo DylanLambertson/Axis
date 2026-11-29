@@ -68,6 +68,26 @@ suite('Axis home replies (OS-8)', () => {
 		const time = agents();
 		time.agents[0].updatedAt = '2026-13-01T00:00:00.000Z';
 		refused(() => readWorkers(time, P), 'an impossible update time');
+		const created = agents();
+		created.agents[0].createdAt = '2026-11-28';
+		refused(() => readWorkers(created, P), 'a creation time that is not the exact ISO form');
+		const group = agents();
+		group.agents[0].groupId = 'not an id!';
+		refused(() => readWorkers(group, P), 'a group id outside the id pattern');
+		const grouped = agents();
+		grouped.agents[0].groupId = 'grp-billing';
+		assert.strictEqual(readWorkers(grouped, P)[0]!.groupId, 'grp-billing');
+		const mode = agents();
+		mode.agents[0].launch.mode = 'auto';
+		refused(() => readWorkers(mode, P), 'a composer launch mode outside the closed set');
+		const connection = agents();
+		connection.agents[0].launch.connection = 'Not A Name';
+		refused(() => readWorkers(connection, P), 'a composer connection outside its pattern');
+		for (const bad of ['', '   ', '\u00a0', 'Fix\u2003er', ' Fixer', 'Fixer ', 'Fix\u202fer']) {
+			const named = agents();
+			named.agents[0].name = bad;
+			refused(() => readWorkers(named, P), `the name ${JSON.stringify(bad)}: the protocol refuses it`);
+		}
 		const long = agents();
 		long.agents[0].name = 'n'.repeat(MAX_WORKER_NAME + 1);
 		refused(() => readWorkers(long, P), 'an over-long name');
@@ -95,6 +115,26 @@ suite('Axis home replies (OS-8)', () => {
 		const waiting = runs();
 		waiting.runs[0].awaitingApproval = true;
 		refused(() => readComposerRuns(waiting), 'only a live run can wait for an approval');
+		const dup = runs();
+		dup.runs.push(structuredClone(dup.runs[0]));
+		refused(() => readComposerRuns(dup), 'a duplicate run id');
+		const never = runs();
+		never.runs[0].startedAt = null;
+		refused(() => readComposerRuns(never), 'a failed run that never started');
+		const queued = runs();
+		Object.assign(queued.runs[0], { state: 'QUEUED', startedAt: null, endedAt: null, live: true });
+		assert.strictEqual(readComposerRuns(queued)[0]!.state, 'QUEUED', 'a queued run may not have started');
+		for (const [field, value] of [['providerId', { nested: true }], ['providerId', 'Anthropic Inc'], ['modelId', 'spaces \u202e'], ['usage', { inputTokens: 'lots', outputTokens: 0, requests: 0 }], ['usage', { inputTokens: 1, outputTokens: 2 }]] as const) {
+			const bad = runs();
+			bad.runs[0][field] = value;
+			refused(() => readComposerRuns(bad), `${field} ${JSON.stringify(value)}: checked though not shown`);
+		}
+		const used = runs();
+		used.runs[0].usage = { inputTokens: 10, outputTokens: 5, requests: 2 };
+		assert.deepStrictEqual(Object.keys(readComposerRuns(used)[0]!).includes('usage'), false, 'usage is checked, never kept');
+		const extended = runs();
+		extended.runs[0].startedAt = '+012026-11-28T09:00:00.000Z';
+		refused(() => readComposerRuns(extended), 'an extended-year date: the pattern refuses what the round trip alone would accept');
 		const mode = runs();
 		mode.runs[0].mode = 'god';
 		refused(() => readComposerRuns(mode), 'a mode outside the closed set');
@@ -128,17 +168,17 @@ suite('Axis home replies (OS-8)', () => {
 		const dupAgent = structuredClone(okListed);
 		dupAgent.approvalsWaiting.byAgent[1].agentId = null;
 		refused(() => readAttention(dupAgent, P), 'an agent listed twice');
-		const moreShort = structuredClone(okListed);
-		moreShort.approvalsWaiting.more = true;
-		refused(() => readAttention(moreShort, P), 'more only past a full list');
-		const zero = structuredClone(okListed);
-		zero.approvalsWaiting.byAgent[0].n = 0;
-		refused(() => readAttention(zero, P), 'a listed agent with no waiting run');
+		// Each case below is invalid in exactly one way, so it is refused by the rule it names.
+		const moreShort = { ...summary(), approvalsWaiting: { total: { n: 5, capped: false }, byAgent: [{ agentId: null, n: 1 }, { agentId: 'agent-fixer', n: 2 }], more: true } };
+		refused(() => readAttention(moreShort, P), 'more only past a full list (the listed 3 are fewer than the total 5)');
+		const zero = { ...summary(), approvalsWaiting: { total: { n: 3, capped: false }, byAgent: [{ agentId: null, n: 0 }, { agentId: 'agent-fixer', n: 3 }], more: false } };
+		refused(() => readAttention(zero, P), 'a listed agent with no waiting run (the rows still add up)');
 		const extraKey = structuredClone(okListed);
 		extraKey.approvalsWaiting.byAgent[0].note = 'x';
 		refused(() => readAttention(extraKey, P), 'an unknown field in a listed agent');
-		const agentsTooMany = summary();
-		agentsTooMany.approvalsWaiting.byAgent = Array.from({ length: 65 }, () => ({ agentId: null, n: 1 }));
-		refused(() => readAttention(agentsTooMany, P), 'too many agents listed');
+		const full = Array.from({ length: 64 }, (_, i) => ({ agentId: `agent-${i}`, n: 1 }));
+		assert.strictEqual(readAttention({ ...summary(), approvalsWaiting: { total: { n: 64, capped: false }, byAgent: full, more: false } }, P).approvalsWaiting.n, 64, '64 distinct agents read');
+		const tooMany = [...full, { agentId: 'agent-64', n: 1 }];
+		refused(() => readAttention({ ...summary(), approvalsWaiting: { total: { n: 65, capped: false }, byAgent: tooMany, more: false } }, P), '65 distinct agents adding up: over the cap only');
 	});
 });

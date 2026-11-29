@@ -65,6 +65,18 @@ test("daemon calls: literal allowed pairs only, all in use, only in the shell-co
   assert.match(read("packages/shell-core/src/daemon/axisDaemonClient.ts"), /export type AxisReadContract = 'axis\.projects' \| 'axis\.worktrees' \| 'axis\.cli-runs' \| 'axis\.approvals' \| 'axis\.agents' \| 'axis\.runs' \| 'axis\.attention';/, "request() cannot name axis.audit");
 });
 
+test("daemon calls: the allow-list match is exact: a prefix, a longer name, another case or another method is refused, and the list option is checked", () => {
+  const API = "packages/shell-core/src/daemon/axisDaemonApi.ts";
+  const base = read(API);
+  for (const [contract, method] of [["axis.agents", "listX"], ["axis.agents", "lis"], ["Axis.agents", "list"], ["axis.agents", "LIST"], ["axis.agents", "create"], ["axis.runs", "start"], ["axis.attention", "summaryX"], ["axis.agents ", "list"]]) {
+    const found = scanDaemonCalls(API, `${base}\nexport const near = (c: any) => c.request('${contract}', '${method}', {});\n`, CORE, { requireReaders: true }).violations;
+    assert.ok(found.some((v) => v.includes(`${contract} ${method} is not on the allow-list`)), `${contract} ${method}: ${found.join("; ")}`);
+  }
+  assert.throws(() => scanDaemonCalls(API, "", CORE, { allowed: "axis.agents list" }), /frozen list of exact/, "a string allow-list would match substrings");
+  assert.throws(() => scanDaemonCalls(API, "", CORE, { allowed: ["axis.agents list"] }), /frozen list of exact/, "an unfrozen list");
+  assert.throws(() => scanDaemonCalls(API, "", CORE, { allowed: Object.freeze(["axis.agents"]) }), /frozen list of exact/, "a pair without a method");
+});
+
 test("R1 and R4: no file reaches the preload global, a message port, the network or a navigation (PORT_MODULES is empty)", () => {
   assert.deepEqual([...PORT_MODULES], [], "the connect path adds exactly one module, with review");
   assert.deepEqual(FILES.filter((f) => !PORT_MODULES.includes(f)).flatMap((f) => scanPortReach(f, read(f))), []);

@@ -125,6 +125,7 @@ function intoReadReply(call) {
  */
 export function scanDaemonCalls(file, text, core, { requireReaders = false, allowed = ALLOWED } = {}) {
   if (typeof core !== "string" || core === "") throw new Error("scanDaemonCalls needs the core's path");
+  if (!Array.isArray(allowed) || !Object.isFrozen(allowed) || !allowed.every((p) => typeof p === "string" && /^axis\.[a-z-]+ [a-zA-Z]+$/.test(p))) throw new Error("scanDaemonCalls needs a frozen list of exact \"contract method\" pairs");
   const { sf, errors } = parse(file, text);
   const violations = [...errors];
   const pairs = [];

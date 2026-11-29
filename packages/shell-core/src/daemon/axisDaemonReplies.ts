@@ -246,6 +246,10 @@ const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const CLI_ENTRY = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const MODEL_ID = /^[\x21-\x7e]{1,256}$/;
 const CONNECTION_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const PROVIDER_ID = /^[a-z][a-z0-9-]{0,63}$/;
+/** The space separators a worker name refuses (the protocol's `AGENT_NAME_SPACES`), on top of edge whitespace. */
+const NAME_SPACES = /[\u{a0}\u{2000}-\u{200a}\u{202f}\u{205f}]/u;
+
 
 /** A time of the protocol's `timestampSchema`: the exact pattern, and a real date (`2026-99-99...` is refused). */
 export function readIsoTime(value: unknown): string {
@@ -277,13 +281,18 @@ export function readWorkers(reply: unknown, projectId: string): IAxisWorkerInfo[
 		const a = record(item, keys, keys);
 		readIsoTime(a.createdAt);
 		readIsoTime(a.updatedAt);
+		// A name as the protocol accepts it: 1 to 64 characters, no edge whitespace, no invisible spaces; then cleaned.
+		const name = text(a.name, MAX_WORKER_NAME);
+		if (name.length === 0 || name !== name.trim() || NAME_SPACES.test(name)) {
+			invalid();
+		}
 		if (id(a.projectId) !== projectId) {
 			invalid();
 		}
 		return {
 			id: id(a.id),
 			projectId: id(a.projectId),
-			name: cleanDisplayText(text(a.name, MAX_WORKER_NAME), MAX_WORKER_NAME),
+			name: cleanDisplayText(name, MAX_WORKER_NAME),
 			kind: readLaunchKind(a.launch),
 			homeWorkspaceId: id(a.homeWorkspaceId),
 			groupId: nullable(a.groupId, id),
@@ -304,6 +313,15 @@ export function readComposerRuns(reply: unknown): IAxisComposerRun[] {
 		const endedAt = nullable(r.endedAt, readIsoTime);
 		const live = bool(r.live);
 		const awaitingApproval = bool(r.awaitingApproval);
+		// Read whole and checked, though the home does not show them: a reply that is not exactly the contract shape is dropped.
+		nullable(r.providerId, v => match(v, PROVIDER_ID));
+		nullable(r.modelId, v => match(v, MODEL_ID));
+		if (r.usage !== null) {
+			const u = record(r.usage, ['inputTokens', 'outputTokens', 'requests'], ['inputTokens', 'outputTokens', 'requests']);
+			count(u.inputTokens);
+			count(u.outputTokens);
+			count(u.requests);
+		}
 		if ((endedAt !== null) !== TERMINAL.has(state) || (startedAt === null && state !== 'QUEUED' && state !== 'CANCELLED') || (awaitingApproval && !live)) {
 			invalid();
 		}

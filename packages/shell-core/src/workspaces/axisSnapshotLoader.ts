@@ -72,11 +72,17 @@ export function emptySnapshot(staleError?: AxisCallErrorCode): IAxisSnapshot {
 
 const UNAVAILABLE = Object.freeze({ state: 'unavailable' }) as AxisSection<never>;
 
-/** A section read on its own: its value, or `unavailable` when the read fails for any reason. */
+/**
+ * A section read on its own: its value, or `unavailable` when the read fails. A cancelled read is not a failed one: it
+ * rethrows, so the whole load takes the stale path and a cancelled load is never kept as a good read.
+ */
 async function section<T>(read: () => Promise<T>): Promise<AxisSection<T>> {
 	try {
 		return { state: 'ok', value: await read() };
-	} catch {
+	} catch (error) {
+		if (error instanceof AxisDaemonCallError && error.code === 'E_CANCELLED') {
+			throw error;
+		}
 		return UNAVAILABLE;
 	}
 }
@@ -136,8 +142,8 @@ export class AxisSnapshotLoader {
 			const staleError = error instanceof AxisDaemonCallError ? error.code : 'E_INTERNAL';
 			// The last good rows stay on screen, marked stale; their approvals do not: a card from an old read must not be
 			// answerable (OS-5 review B1), so `approvals` is unknown until a read works again.
-			// Nor do the home's sections: a count or a run state from an old read must not look current, so each says
-			// unavailable until a read works again; the rows stay, marked stale.
+			// Nor do the home's sections: each says unavailable until a read works again. The rows stay with their CLI run
+			// states and change counts as last read; `staleError` marks them, and the home view says they are not current.
 			return this.lastDaemon ? {
 				...this.lastDaemon,
 				approvals: undefined,

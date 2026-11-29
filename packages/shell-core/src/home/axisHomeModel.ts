@@ -14,6 +14,8 @@ import { type AxisRunState, type AxisRunStatus, type IAxisCliRun, type IAxisComp
 export type AxisHomeTone = 'run' | 'wait' | 'warn' | 'bad' | 'ok' | 'quiet' | 'idle';
 
 export interface IAxisHomeRun {
+	/** `<kind>:<runId>`: run ids are unique within a kind, not across CLI and composer runs. */
+	readonly key: string;
 	readonly runId: string;
 	readonly kind: 'cli' | 'composer';
 	readonly kindText: string;
@@ -59,6 +61,13 @@ export interface IAxisHomeProject {
 
 export interface IAxisHomeView {
 	readonly projects: readonly IAxisHomeProject[];
+	/** The last read failed: the rows (CLI run states, change counts) are the last good ones, not current. */
+	readonly stale: boolean;
+	/** More projects exist than the home reads (the poll's limit); the home must say so. */
+	readonly truncatedProjects: boolean;
+	/** The sentences for those two. */
+	readonly staleText: string;
+	readonly truncatedText: string;
 	/** Approvals waiting across every project, or `unavailable` when the pending list could not be read. */
 	readonly pendingApprovals: AxisSection<string>;
 	/** Composer runs could not be read: their rows are missing from every workspace, and the home says so once. */
@@ -95,32 +104,32 @@ const COMPOSER_STATE: Readonly<Record<AxisRunState, readonly [() => string, Axis
 
 function cliRun(run: IAxisCliRun): IAxisHomeRun {
 	const [text, tone] = CLI_STATUS[run.status];
-	return { runId: run.runId, kind: 'cli', kindText: localize('axis.home.kind.cli', "CLI"), statusText: text(), tone };
+	return { key: `cli:${run.runId}`, runId: run.runId, kind: 'cli', kindText: localize('axis.home.kind.cli', "CLI"), statusText: text(), tone };
 }
 
 function composerRun(run: IAxisComposerRun): IAxisHomeRun {
 	const kindText = localize('axis.home.kind.composer', "Composer");
 	if (run.awaitingApproval) {
-		return { runId: run.runId, kind: 'composer', kindText, statusText: localize('axis.home.composer.approval', "Waiting for your approval"), tone: 'wait' };
+		return { key: `composer:${run.runId}`, runId: run.runId, kind: 'composer', kindText, statusText: localize('axis.home.composer.approval', "Waiting for your approval"), tone: 'wait' };
 	}
 	const [text, tone] = COMPOSER_STATE[run.state];
-	return { runId: run.runId, kind: 'composer', kindText, statusText: text(), tone };
+	return { key: `composer:${run.runId}`, runId: run.runId, kind: 'composer', kindText, statusText: text(), tone };
 }
 
 function attentionItems(a: { readonly approvalsWaiting: IAxisCount; readonly failedRuns: IAxisCount; readonly quietCliRuns: IAxisCount; readonly driftFlags: IAxisCount; readonly unreadMessages: IAxisCount }): IAxisHomeAttentionItem[] {
 	const items: IAxisHomeAttentionItem[] = [];
-	const add = (kind: IAxisHomeAttentionItem['kind'], c: IAxisCount, one: string, many: string, tone: AxisHomeTone) => {
+	// Each sentence is one message with the count as {0}, so a translation orders and formats it (the brand is {1}).
+	const add = (kind: IAxisHomeAttentionItem['kind'], c: IAxisCount, one: (n: string) => string, many: (n: string) => string, tone: AxisHomeTone) => {
 		if (c.n > 0) {
-			items.push({ kind, text: (c.capped || c.n !== 1 ? many : one).replace('{0}', countText(c)), tone });
+			items.push({ kind, text: (c.capped || c.n !== 1 ? many : one)(countText(c)), tone });
 		}
 	};
-	// Each sentence is one message with the count as {0}, so a translation orders and formats it (the brand is {1}).
 	const B = BRAND.productName;
-	add('approvals', a.approvalsWaiting, localize('axis.home.attention.approval', "{0} approval waiting"), localize('axis.home.attention.approvals', "{0} approvals waiting"), 'wait');
-	add('failed', a.failedRuns, localize('axis.home.attention.failed', "{0} failed run"), localize('axis.home.attention.faileds', "{0} failed runs"), 'bad');
-	add('quiet', a.quietCliRuns, localize('axis.home.attention.quiet', "{0} quiet CLI run"), localize('axis.home.attention.quiets', "{0} quiet CLI runs"), 'wait');
-	add('drift', a.driftFlags, localize('axis.home.attention.drift', "{0} workspace possibly changed outside {1}", undefined, B), localize('axis.home.attention.drifts', "{0} workspaces possibly changed outside {1}", undefined, B), 'warn');
-	add('messages', a.unreadMessages, localize('axis.home.attention.message', "{0} unread message"), localize('axis.home.attention.messages', "{0} unread messages"), 'idle');
+	add('approvals', a.approvalsWaiting, n => localize('axis.home.attention.approval', "{0} approval waiting", n), n => localize('axis.home.attention.approvals', "{0} approvals waiting", n), 'wait');
+	add('failed', a.failedRuns, n => localize('axis.home.attention.failed', "{0} failed run", n), n => localize('axis.home.attention.faileds', "{0} failed runs", n), 'bad');
+	add('quiet', a.quietCliRuns, n => localize('axis.home.attention.quiet', "{0} quiet CLI run", n), n => localize('axis.home.attention.quiets', "{0} quiet CLI runs", n), 'wait');
+	add('drift', a.driftFlags, n => localize('axis.home.attention.drift', "{0} workspace possibly changed outside {1}", n, B), n => localize('axis.home.attention.drifts', "{0} workspaces possibly changed outside {1}", n, B), 'warn');
+	add('messages', a.unreadMessages, n => localize('axis.home.attention.message', "{0} unread message", n), n => localize('axis.home.attention.messages', "{0} unread messages", n), 'idle');
 	return items;
 }
 
@@ -128,16 +137,21 @@ function changesText(dirty: { readonly staged: number; readonly unstaged: number
 	if (dirty === undefined) {
 		return undefined;
 	}
-	const changed = dirty.staged + dirty.unstaged;
-	if (changed === 0 && dirty.untracked === 0) {
+	if (dirty.staged === 0 && dirty.unstaged === 0 && dirty.untracked === 0) {
 		return localize('axis.home.changes.none', "No changes");
 	}
-	const files = changed === 1 ? localize('axis.home.changes.one', "{0} changed file", changed) : localize('axis.home.changes.many', "{0} changed files", changed);
-	const untracked = localize('axis.home.changes.untracked', "{0} untracked", dirty.untracked);
-	if (changed > 0 && dirty.untracked > 0) {
-		return localize('axis.home.changes.both', "{0}, {1}", files, untracked);
+	// The daemon counts staged and unstaged changes apart (a file both staged and modified is in both), so they are shown apart.
+	const parts: string[] = [];
+	if (dirty.staged > 0) {
+		parts.push(localize('axis.home.changes.staged', "{0} staged", dirty.staged));
 	}
-	return changed > 0 ? files : untracked;
+	if (dirty.unstaged > 0) {
+		parts.push(localize('axis.home.changes.modified', "{0} modified", dirty.unstaged));
+	}
+	if (dirty.untracked > 0) {
+		parts.push(localize('axis.home.changes.untracked', "{0} untracked", dirty.untracked));
+	}
+	return parts.join(localize('axis.home.changes.separator', ", "));
 }
 
 function syncText(ahead: number | undefined, behind: number | undefined): string | undefined {
@@ -189,6 +203,10 @@ export function homeViewOf(snapshot: IAxisSnapshot): IAxisHomeView {
 			state: 'ok',
 			value: waiting.length === 0 ? localize('axis.home.approvals.none', "No approvals waiting") : waiting.length === 1 ? localize('axis.home.attention.approval', "{0} approval waiting", 1) : localize('axis.home.attention.approvals', "{0} approvals waiting", waiting.length),
 		},
+		stale: snapshot.staleError !== undefined,
+		truncatedProjects: snapshot.truncatedProjects,
+		staleText: localize('axis.home.stale', "The service did not answer the last read: what is shown may be out of date."),
+		truncatedText: localize('axis.home.truncated', "Only the first projects are shown; more are registered."),
 		composerRunsUnavailable: snapshot.composerRuns.state === 'unavailable',
 		unavailableText: localize('axis.home.unavailable', "This could not be read from the service."),
 	};
