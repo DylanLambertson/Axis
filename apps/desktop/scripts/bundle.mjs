@@ -17,14 +17,18 @@ export function chromiumLicences(root = appDir) {
 }
 
 /** Builds everything into `out`; returns esbuild's metafiles by bundle name. */
-export async function bundle(out = join(appDir, "dist", "app")) {
+/**
+ * `smoke`: the smoke bundle, whose main holds the smoke modes (main/smoke-modes.ts) behind `__AXIS_SMOKE_BUILD__`. Every other
+ * build defines it false, so esbuild removes those branches and their imports: the production main has no probe code.
+ */
+export async function bundle(out = join(appDir, "dist", "app"), { smoke = false } = {}) {
   rmSync(out, { recursive: true, force: true });
   mkdirSync(join(out, "renderer"), { recursive: true });
   // absWorkingDir: the path comments esbuild writes are relative to the app, not to `out`, so the output is the same wherever it is built.
   const common = { bundle: true, metafile: true, logLevel: "warning", legalComments: "linked", sourcemap: false, absWorkingDir: appDir };
   const node = { ...common, platform: "node", format: "cjs", target: "node24", external: ["electron"] };
   const meta = {};
-  meta.main = (await build({ ...node, entryPoints: [join(appDir, "main", "entry.ts")], outfile: join(out, "main.cjs") })).metafile;
+  meta.main = (await build({ ...node, entryPoints: [join(appDir, "main", "entry.ts")], outfile: join(out, "main.cjs"), define: { __AXIS_SMOKE_BUILD__: smoke ? "true" : "false" }, minifySyntax: true })).metafile;
   meta.preload = (await build({ ...node, entryPoints: [join(appDir, "preload", "preload.ts")], outfile: join(out, "preload.cjs") })).metafile;
   // The two files main forks (OS-3.1): each is tiny, the guard and then its entry bundle by import(), so V8 parses next to nothing
   // before the SIGUSR1 listener exists. The entry bundles are separate files beside them.
@@ -41,6 +45,8 @@ export async function bundle(out = join(appDir, "dist", "app")) {
       jsx: "automatic",
       define: { "process.env.NODE_ENV": '"production"' },
       minify: true,
+      // A classic script is sloppy by default: `this` in a plain function would be the window.
+      banner: { js: '"use strict";' },
       entryPoints: [join(appDir, "renderer", "main.tsx")],
       outfile: join(out, "renderer", "renderer.js"),
     })
@@ -54,5 +60,5 @@ export async function bundle(out = join(appDir, "dist", "app")) {
 
 if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
   const at = process.argv.indexOf("--out");
-  await bundle(at === -1 ? undefined : resolve(process.argv[at + 1]));
+  await bundle(at === -1 ? undefined : resolve(process.argv[at + 1]), { smoke: process.argv.includes("--smoke") });
 }

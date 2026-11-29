@@ -19,6 +19,8 @@ import { hostCommandLimits, type CommandLimits } from "./bindings/agent-command.
 import type { HostConfig } from "./config.js";
 import { createAttestationVerifier } from "./control/attestation.js";
 import { createWindowEpochs, endWindowEpoch, epochGuardedVerifier } from "./window-epochs.js";
+import { precheckingRegistrar } from "./gate/trust-precheck.js";
+import { RULES } from "./policy/rules.js";
 import type { ControlClient } from "./control/client.js";
 import { createConnectLimiter } from "./control/connect-limiter.js";
 import { createConnectRouter } from "./control/connect-router.js";
@@ -53,6 +55,7 @@ import type { ChannelMux } from "./transport/mux.js";
 import { createEgressClient, type EgressClient } from "./net/egress-client.js";
 import type { SecretBackend } from "./bindings/integrations.js";
 import { composeTerminals, installTerminals, recordRunTerminals, runScope, withTerminalFanOut, type HostTerminals, type TerminalDataBroker } from "./terminals/compose.js";
+import { composeFiles } from "./files-compose.js";
 
 /**
  * The composition root (ticket H12, design section 3 steps 10 and 11, plan section 1 and questions 18 and 19). It is the one
@@ -173,7 +176,9 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
   if (typeof commandBounds === "string") refuseComposition(commandBounds);
   const { control, pty } = options;
   // DC-3a/DC-3c: terminals only with all four pty parts and a trust registry with onRevoked (fixed here); otherwise not served.
-  const { terminals, config, ports } = composeTerminals(options.config, options.ports, pty, options.observeTerminals, options.terminalDataBroker);
+  const { terminals, config: withTerminals, ports } = composeTerminals(options.config, options.ports, pty, options.observeTerminals, options.terminalDataBroker);
+  // DC-1a PR 5b: axis.files/1 only where the root can be anchored (Linux); otherwise not served.
+  const config = composeFiles(withTerminals);
   const snapshotterFactory = options.snapshotter;
   const logger: Logger | undefined = ports.logger;
   const scanner = createSecretScanner({ mode: options.scanMode ?? "refuse" });
@@ -374,7 +379,8 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
       lifecycle: windowLifetimes,
     });
     cleanups.push(() => daemon.stop());
-    const recorded = recordingRegistrar(createHandlerRegistrar(daemon, services.anchors));
+    // OS-3b: every trust-gated tier-4 method's content hook is wrapped with the trust pre-check (gate/trust-precheck.ts).
+    const recorded = recordingRegistrar(journal === undefined ? createHandlerRegistrar(daemon, services.anchors) : precheckingRegistrar(createHandlerRegistrar(daemon, services.anchors), { journal, trust: services.trust }, RULES));
     const withheld = options.withholdHandlers;
     // Test seam: a contract listed in `withholdHandlers` is not registered, and the coverage check below must then fail startup.
     const registrar: HandlerRegistrar = withheld === undefined ? recorded.registrar : Object.freeze({ register: ((c, v, h, o) => (withheld.has(c) ? undefined : recorded.registrar.register(c, v, h, o))) as HandlerRegistrar["register"] });

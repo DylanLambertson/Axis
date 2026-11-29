@@ -69,7 +69,7 @@ export interface PipelineState {
   /** The approval was spent (the action started). */
   spent?: boolean;
   withdrawn?: boolean;
-  /** A side-effecting handler started and did not fail on its own: it returned, or it was aborted mid-call. */
+  /** A side-effecting handler started and did not fail on its own: it returned, was aborted mid-call, or called `effectPossible()`. */
   effectPossible?: boolean;
 }
 
@@ -99,7 +99,8 @@ const abortCode = (reason: unknown): ErrorCode => (reason === TIMED_OUT ? "E_TIM
  * promise is what holds the in-flight slot and the idempotency key.
  *
  * The key is finalised after the body, whatever happened: stored on success,
- * freed on error, cancel or timeout, except after a side-effecting handler started and returned or was aborted: that stays unknown.
+ * freed on error, cancel or timeout, except after a side-effecting handler started and returned, was aborted or called
+ * `effectPossible()`: that stays unknown.
  */
 export async function runPipeline(p: PipelineInput): Promise<Outcome> {
   const state: PipelineState = {};

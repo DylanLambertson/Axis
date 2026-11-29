@@ -1,6 +1,6 @@
 # Hunks and a built selection in `axis.review/1` (DC-2)
 
-Status: contract note for ticket DC-2 (`docs/design/own-shell-plan.md`), round 2, for review before any code. Additive
+Status: accepted contract note for ticket DC-2 (`docs/design/own-shell-plan.md`); the code had its own security review. Additive
 within `axis.review/1`: two new methods; `diff`, `content` and `complete` and their strict replies are unchanged (no
 `versionId` is added to them; see `docs/packages/protocol.md` on changing a strict reply).
 

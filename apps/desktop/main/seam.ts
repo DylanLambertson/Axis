@@ -8,8 +8,10 @@
 // - The anchor store is read before the first spawn (a keychain prompt must not use up the daemon's anchor wait); the pty process
 //   starts first, then the daemon; each child is reported to the control hand-over so both get a fresh channel on every (re)start.
 // - Shutdown: the daemon first, then the pty process, bounded.
-// - The answers: anchor and settings; `trust.check` is "the identity's window is live" (OS-3.2); `native.confirm` is refused
-//   until slice 3.2b's dialog.
+// - The answers: anchor and settings; `trust.check` is "the identity's window is live" (OS-3.2); `native.confirm` is main's
+//   modal dialog on that window (OS-3.2b, native-dialog.ts).
+// - The secret store (PV-N0c-2, secret-broker-main.md §2.2): ONE per app, records in `<base>/secrets`; its bounded start runs
+//   beside the anchor read, before the fork; `secrets.*` requests go to it, every other request to the answers.
 import { dirname, isAbsolute, join } from "node:path";
 import {
   AckedHandover,
@@ -21,16 +23,22 @@ import {
   createAnchorFile,
   createAnchorStore,
   createMainAnswers,
+  createMainSecrets,
+  createSecretFiles,
   createPtySpawn,
   preparePtyScratchRoot,
   ptyScratchRoot,
   resolvePtyPrograms,
+  secretsDirPath,
   shouldStartDaemon,
   shutdownInOrder,
   type AnchorCipher,
   type DaemonChild,
   type MainAnswers,
+  type NativeDialogPort,
   type PtyForkedChild,
+  type SecretCipher,
+  type SecretFiles,
   type SupervisedConfig,
   type SupervisorTimers,
   daemonEnvironment,
@@ -80,6 +88,10 @@ export interface SeamDeps<P> {
   readonly closePort: (port: P) => void;
   /** `safeStorage` as the anchor cipher (available after `ready`). */
   readonly cipher: AnchorCipher;
+  /** PV-N0c-2: `safeStorage` as the secret store's cipher (secret-cipher.ts). */
+  readonly secretCipher: SecretCipher;
+  /** Tests only: the record folder. The product derives `<base>/secrets` from `config.dataDir`. */
+  readonly secretFiles?: SecretFiles;
   readonly randomBytes: (n: number) => Uint8Array;
   readonly hmacSha256: (key: Uint8Array, text: string) => Uint8Array;
   readonly now: () => number;
@@ -92,10 +104,15 @@ export interface SeamDeps<P> {
    * broker's table of connected windows; `live` is the registry. Without it no window can be named and `trust.check` is false.
    */
   readonly windows?: SeamWindows;
+  /** OS-3.2b: the native dialog (native-dialog.ts). Without it every `native.confirm` is refused at once. */
+  readonly dialog?: NativeDialogPort;
+  /** OS-3b: the host's answers to main's project messages (late-bound: main's project actions are made after the seam). */
+  readonly onProjectAnswer?: Parameters<typeof createMainAnswers>[0]["onProjectAnswer"];
 }
 
 export interface SeamWindows {
-  codeWindowOf(windowId: string): number | undefined;
+  /** The connected app window for `windowId`, in `windowEpoch` when given (undefined once that lifetime ended). */
+  codeWindowOf(windowId: string, windowEpoch?: number): number | undefined;
   /**
    * The identity's window is a registered, live app window, in the lifetime `windowEpoch` the identity was signed for (when it
    * carries one). NOT an authorization: the daemon's own gate still decides.
@@ -111,7 +128,7 @@ export interface MainSeam {
   readonly answers: MainAnswers;
   /** The pty process's end state, for the renderer to SHOW (informational: no authority reads it). */
   ptyStatus(): "ok" | "handover_failed" | "unavailable";
-  /** Settles once the anchor store was read and the pty process started; the daemon is spawned right after. */
+  /** Settles once the anchor store was read, the secret store started (or its bound passed) and the pty process started; the daemon is spawned right after. */
   readonly started: Promise<void>;
   /** The daemon first, then the pty process; bounded. Never rejects. */
   shutdown(): Promise<void>;
@@ -268,18 +285,28 @@ export function startMainSeam<P>(deps: SeamDeps<P>): MainSeam | undefined {
   const answers = createMainAnswers({
     // `<base>/anchor/audit-anchor.v1`, next to (never inside) the daemon's data directory, encrypted with safeStorage.
     anchors: createAnchorStore(deps.cipher, createAnchorFile(anchorFilePath(config.dataDir))),
-    // Slice 3.1: no app window can be named, so every native confirmation is refused at once (the queue's closed reason).
-    dialog: { confirm: async () => false },
-    windows: { codeWindowOf: (w) => deps.windows?.codeWindowOf(w) },
+    // OS-3.2b: main's modal dialog on the named app window; without one, every confirmation is refused at once.
+    dialog: deps.dialog ?? { confirm: async () => false },
+    windows: { codeWindowOf: (w, epoch) => deps.windows?.codeWindowOf(w, epoch) },
     // No Workspace Trust in the own shell: main's half of T3 is "the identity's window is live" (OS-3.2); the daemon's own record
     // (T1, the binding, T4) still decides.
     trust: deps.windows === undefined ? { trustModel: () => undefined } : { windowLive: (w, epoch) => deps.windows?.live(w, epoch) === true },
     // No settings store yet (OS-4): every setting is unset, so main answers `settings.result` with `null` and the daemon applies its own
     // defaults (`axis.git.runHooks` off; no `axis.cliAgents` entry, so a CLI run is refused).
     settings: { inspect: () => ({}) },
+    ...(deps.onProjectAnswer === undefined ? {} : { onProjectAnswer: deps.onProjectAnswer }),
     platform: config.platform,
     now: deps.now,
     onEvent: (e) => log.warn(`axis daemon: ${e.event}${"reason" in e ? ` reason=${e.reason}` : ""}`),
+  });
+
+  // ONE secret store per app; its records sit next to (never inside) the daemon's data directory.
+  const secrets = createMainSecrets({
+    cipher: deps.secretCipher,
+    files: deps.secretFiles ?? createSecretFiles(secretsDirPath(config.dataDir)),
+    platform: config.platform,
+    timers,
+    onEvent: (e) => log.warn(`axis secrets: ${e}`),
   });
 
   const supervisor = new DaemonSupervisor({
@@ -288,7 +315,9 @@ export function startMainSeam<P>(deps: SeamDeps<P>): MainSeam | undefined {
     hmacSha256: deps.hmacSha256,
     now: deps.now,
     timers,
-    onRequest: (message, reply) => answers.onRequest(message, reply),
+    onRequest: (message, reply) => {
+      if (!secrets.onRequest(message, reply)) answers.onRequest(message, reply);
+    },
     onHandover: (message) => note("daemon", message, daemonHandle),
     // The daemon never starts without a live pty process (OS-3h). A start attempt releases a hold left by a failed hand-over (so a
     // daemon that crashes later is not stranded: review S1), and a pty process that failed for good fails the start, reported.
@@ -337,8 +366,8 @@ export function startMainSeam<P>(deps: SeamDeps<P>): MainSeam | undefined {
     },
   });
 
-  // Read the anchor store first, start the pty process, then spawn the daemon.
-  const started = Promise.all([answers.prepare(), Promise.resolve().then(() => pty.start())]).then(
+  // Read the anchor store and start the secret store (bounded), start the pty process, then spawn the daemon.
+  const started = Promise.all([answers.prepare(), secrets.start(), Promise.resolve().then(() => pty.start())]).then(
     () => undefined,
     () => undefined,
   );

@@ -14,7 +14,7 @@ import { STAGE_ROOT, checkStagedFile } from "../../scripts/code-oss/stage-verify
 import { DEFAULT_ENTRY, checkMetafile } from "../../scripts/code-oss/check-daemon-graph.mjs";
 import { EGRESS_CLIENT_FILE, EGRESS_CLIENT_IMPORTERS, EGRESS_CLIENT_SHA256, EGRESS_DNS_IMPORT, STAGED_NOTICE, egressClientEdgeRefusal, egressClientPinRefusals, listenerBuiltinRefusal, sourceSha256 } from "../../scripts/code-oss/web-rules.mjs";
 import { egressBuiltinRefusal } from "../../scripts/code-oss/egress-rules.mjs";
-import { violation } from "./imports.test.mjs";
+import { violation } from "./imports-rules.mjs";
 
 const packagesDir = fileURLToPath(new URL("../../packages/", import.meta.url));
 const CLIENT_SRC = join(packagesDir, "daemon-host", "src", "net", "egress-client.ts");

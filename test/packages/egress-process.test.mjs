@@ -12,7 +12,7 @@ import { classifySpecifier } from "../../scripts/code-oss/stage-scan.mjs";
 import { STAGE_ROOT, checkStagedFile } from "../../scripts/code-oss/stage-verify.mjs";
 import { DEFAULT_ENTRY, checkMetafile } from "../../scripts/code-oss/check-daemon-graph.mjs";
 import { SPAWN_FILES, egressBuiltinRefusal, stagedPathOf } from "../../scripts/code-oss/egress-rules.mjs";
-import { sourceFiles, violation } from "./imports.test.mjs";
+import { sourceFiles, violation } from "./imports-rules.mjs";
 
 const packagesDir = fileURLToPath(new URL("../../packages/", import.meta.url));
 const split = (staged) => [staged.split("/")[0], staged.split("/").slice(1).join("/")];

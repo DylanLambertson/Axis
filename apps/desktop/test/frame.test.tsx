@@ -15,7 +15,7 @@ import { platformOf } from "../renderer/frame/keyboard.js";
 import { RouteScreen } from "../renderer/frame/Screens.js";
 import { hashOf, routeOf, routeTitle } from "../renderer/frame/routes.js";
 
-const ROWS: IAxisSnapshot = { origin: "daemon", projects: [{ id: "p", name: "repo", trusted: true }], entries: [], approvals: [], notRegistered: false, truncatedProjects: false, staleError: undefined };
+const ROWS: IAxisSnapshot = { origin: "daemon", projects: [{ id: "p", name: "repo", trusted: true }], entries: [], approvals: [], notRegistered: false, truncatedProjects: false, staleError: undefined, workers: [], attention: [], composerRuns: { state: 'ok', value: [] } };
 const count = (html: string, needle: string) => html.split(needle).length - 1;
 
 test("routes: a closed set in the hash; anything else is home", () => {

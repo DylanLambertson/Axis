@@ -121,7 +121,7 @@ export function createProjectActions(o: ProjectActionsOptions): ProjectActions {
   let disposed = false;
   let seq = 0;
 
-  const request = (body: { type: "projects.inspect"; path: string } | { type: "projects.register"; path: string; commonDir: string; trusted: boolean } | { type: "projects.trust"; projectId: string; path: string; commonDir?: string; trusted: boolean }): Promise<Answer | undefined> =>
+  const request = (body: { type: "projects.inspect"; path: string } | { type: "projects.register"; path: string; commonDir: string; gitDirId: string; trusted: boolean } | { type: "projects.trust"; projectId: string; path: string; commonDir?: string; gitDirId?: string; trusted: boolean }): Promise<Answer | undefined> =>
     new Promise((resolve) => {
       const requestId = `pa-${++seq}-${randomBytes(6).toString("hex")}`;
       const timer = setTimeout(() => settle(undefined), o.requestTimeoutMs ?? PROJECT_REQUEST_TIMEOUT_MS);
@@ -208,7 +208,7 @@ export function createProjectActions(o: ProjectActionsOptions): ProjectActions {
       if ("refused" in r) return ended(r, key);
       if (r.index === 1 || (r.index === 2 && offerTrust)) {
         const trusted = r.index === 2;
-        return result(await request({ type: "projects.register", path: folder, commonDir: i.commonDir, trusted }), trusted ? "added" : "added_read_only");
+        return result(await request({ type: "projects.register", path: folder, commonDir: i.commonDir, gitDirId: i.gitDirId, trusted }), trusted ? "added" : "added_read_only");
       }
       coolDown(key);
       return "cancelled";
@@ -224,7 +224,7 @@ export function createProjectActions(o: ProjectActionsOptions): ProjectActions {
       coolDown(key);
       return "cancelled";
     }
-    return result(await request({ type: "projects.trust", projectId: i.registered.projectId, path: folder, commonDir: i.commonDir, trusted: true }), "trusted");
+    return result(await request({ type: "projects.trust", projectId: i.registered.projectId, path: folder, commonDir: i.commonDir, gitDirId: i.gitDirId, trusted: true }), "trusted");
   }
 
   return {

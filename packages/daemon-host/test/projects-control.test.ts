@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -50,16 +50,25 @@ function rig(t: TestContext, o: { journal?: false } = {}) {
 }
 
 const inspect = (path: string) => ({ type: "projects.inspect" as const, requestId: "r1", path });
-const register = (path: string, trusted = false, commonDir = join(path, ".git")) => ({ type: "projects.register" as const, requestId: "r2", path, commonDir, trusted });
-const trust = (projectId: string, path: string, trusted: boolean) =>
-  ({ type: "projects.trust" as const, requestId: "r3", projectId, path, trusted, ...(trusted ? { commonDir: join(path, ".git") } : {}) });
+/** The `.git`'s `<dev>:<ino>`, as `projects/binding.ts` reads it (0 when there is none, which never matches a real one). */
+const gid = (path: string): string => {
+  try {
+    const st = statSync(join(path, ".git"), { bigint: true });
+    return `${st.dev}:${st.ino}`;
+  } catch {
+    return "0:0";
+  }
+};
+const register = (path: string, trusted = false, commonDir = join(path, ".git"), gitDirId = gid(path)) => ({ type: "projects.register" as const, requestId: "r2", path, commonDir, gitDirId, trusted });
+const trust = (projectId: string, path: string, trusted: boolean, gitDirId = gid(path)) =>
+  ({ type: "projects.trust" as const, requestId: "r3", projectId, path, trusted, ...(trusted ? { commonDir: join(path, ".git"), gitDirId } : {}) });
 
 test("inspect shows the binding, the remote in display form and the registration; it writes nothing", { skip: SKIP }, async (t) => {
   const r = rig(t);
   const p = git(join(r.root, "repo"));
   writeFileSync(join(p, ".git", "config"), "[remote \"origin\"]\n\turl = https://u:p@h/x.git\n");
   const before = r.db.prepare("SELECT count(*) AS n FROM audit_events").get();
-  assert.deepEqual(await r.ask(inspect(p)), { type: "projects.inspected", requestId: "r1", ok: true, commonDir: join(p, ".git"), remoteKnown: true, remote: { name: "origin", url: "https://h/x.git" }, remotes: 1 });
+  assert.deepEqual(await r.ask(inspect(p)), { type: "projects.inspected", requestId: "r1", ok: true, commonDir: join(p, ".git"), gitDirId: gid(p), remoteKnown: true, remote: { name: "origin", url: "https://h/x.git" }, remotes: 1 });
   assert.deepEqual(r.db.prepare("SELECT count(*) AS n FROM audit_events").get(), before, "an inspection registers and trusts nothing");
   const added = await r.ask(register(p));
   const again = await r.ask(inspect(p));
@@ -287,4 +296,73 @@ test("review 2 nit: a timed-out excluded root is not remembered: the next regist
   hang = false;
   await pc.handle(register(p));
   assert.equal(answers[1]?.["ok"], true, "the roots were read again");
+});
+
+// OS-3b: the `.git` identity at register and at a trust grant. Mutants: G1 register not comparing gitDirId; G2 a trust grant not
+// comparing it; G3 inspect not returning it.
+test("OS-3b: a .git swapped between main's dialog and the write (same path, new inode) is refused at register and at trust", { skip: SKIP }, async (t) => {
+  const r = rig(t);
+  const p = git(join(r.root, "repo"));
+  const seen = (await r.ask(inspect(p)))["gitDirId"] as string;
+  assert.equal(seen, gid(p), "G3: inspect returns the identity main echoes");
+  // Swap the .git: same path, a new directory (a new inode).
+  renameSync(join(p, ".git"), join(r.root, "old-git"));
+  git(p);
+  assert.notEqual(gid(p), seen);
+  const refused = await r.ask(register(p, true, join(p, ".git"), seen));
+  assert.deepEqual([refused["code"], refused["reason"]], ["E_INVALID_ARGUMENT", "binding_changed"], "G1");
+  assert.equal(r.journal.listProjects().length, 0, "nothing registered");
+  const added = await r.ask(register(p, false));
+  const id = added["projectId"] as string;
+  const before = gid(p);
+  renameSync(join(p, ".git"), join(r.root, "old-git-2"));
+  git(p);
+  const grant = await r.ask(trust(id, p, true, before));
+  assert.deepEqual([grant["code"], grant["reason"]], ["E_INVALID_ARGUMENT", "binding_changed"], "G2");
+  assert.equal(r.journal.getProject(id)?.trusted, false);
+  // G4: the handler's own check, behind the schema's: a grant that reaches it without gitDirId is refused, never trusted.
+  const bare = await r.ask({ type: "projects.trust", requestId: "t-bare", projectId: id, path: p, commonDir: join(p, ".git"), trusted: true } as ProjectMessage);
+  assert.equal(bare["code"], "E_INVALID_ARGUMENT", "G4");
+  assert.equal(r.journal.getProject(id)?.trusted, false);
+});
+
+test("OS-3b: an old sender without gitDirId is refused by the schema, never accepted unchecked", async () => {
+  const { inboundMessageSchema } = await import("../src/index.js");
+  // The wire's bound is the journal's (30 digits a part).
+  const reg = (gitDirId: string) => inboundMessageSchema.safeParse({ type: "projects.register", requestId: "r1", path: "/r", commonDir: "/r/.git", gitDirId, trusted: true }).success;
+  assert.equal(reg(`${"9".repeat(30)}:${"9".repeat(30)}`), true);
+  assert.equal(reg(`${"9".repeat(31)}:1`), false);
+  assert.equal(reg(`1:${"9".repeat(31)}`), false);
+  assert.equal(inboundMessageSchema.safeParse({ type: "projects.register", requestId: "r2", path: "/r", commonDir: "/r/.git", trusted: true }).success, false, "register");
+  assert.equal(inboundMessageSchema.safeParse({ type: "projects.trust", requestId: "r3", projectId: "p1", path: "/r", commonDir: "/r/.git", trusted: true }).success, false, "a grant");
+  assert.equal(inboundMessageSchema.safeParse({ type: "projects.trust", requestId: "r3", projectId: "p1", path: "/r", trusted: false }).success, true, "a revoke carries none");
+  assert.equal(inboundMessageSchema.safeParse({ type: "projects.trust", requestId: "r3", projectId: "p1", path: "/r", gitDirId: "1:2", trusted: false }).success, false, "a revoke with a binding");
+});
+
+test("OS-3b: a described answer outside its schema's bounds is answered E_UNAVAILABLE, never dropped (main never waits it out)", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const pc = createProjectControl({
+    journal: { getProject: () => ({ id: "p-1", displayName: "x".repeat(10_000), path: "/r", trusted: true }) } as never,
+    control: { send: (m) => void sent.push(m as Record<string, unknown>) },
+    excludedRoots: ["/nonexistent-axis-root"],
+    binding: { platform: process.platform, uid: undefined },
+    remote: { runner: { run: async () => ({ code: 0, stdout: "", stderr: "" }) }, env: {}, platform: process.platform },
+  });
+  await pc.handle({ type: "projects.describe", requestId: "d9", projectId: "p-1" });
+  assert.deepEqual(sent, [{ type: "projects.described", requestId: "d9", ok: false, code: "E_UNAVAILABLE" }]);
+});
+
+// OS-3b: projects.describe. Mutants: D1 the id echoed; D2 an unknown id answered other than E_NOT_FOUND; D3 the trust misreported.
+test("OS-3b: describe answers a registered project's name, path and trust; an unknown id E_NOT_FOUND; no journal E_UNAVAILABLE", { skip: SKIP }, async (t) => {
+  const r = rig(t);
+  const p = git(join(r.root, "shop"));
+  const id = (await r.ask(register(p, true)))["projectId"] as string;
+  assert.deepEqual(await r.ask({ type: "projects.describe", requestId: "d1", projectId: id }), { type: "projects.described", requestId: "d1", ok: true, name: "shop", path: p, trusted: true });
+  const unknown = await r.ask({ type: "projects.describe", requestId: "d2", projectId: "p-unknown" });
+  assert.deepEqual(unknown, { type: "projects.described", requestId: "d2", ok: false, code: "E_NOT_FOUND" }, "D1/D2: no id in the answer");
+  const q = git(join(r.root, "untrusted"));
+  const uid = (await r.ask(register(q, false)))["projectId"] as string;
+  assert.equal((await r.ask({ type: "projects.describe", requestId: "d4", projectId: uid }))["trusted"], false, "D3");
+  const none = rig(t, { journal: false });
+  assert.deepEqual(await none.ask({ type: "projects.describe", requestId: "d3", projectId: id }), { type: "projects.described", requestId: "d3", ok: false, code: "E_UNAVAILABLE" });
 });

@@ -30,7 +30,7 @@ export const pageConnect = (nonce: string, keep = false): string => `new Promise
   window.axis.connect(n);
 })`;
 
-/** Evaluated in the page: the two channels that are closed until their tickets. */
+/** Evaluated in the page: the terminal channel (closed until DC-3b) and a project status (OS-3b: an unbound window has no folder). */
 export const PAGE_CLOSED_CHANNELS = `new Promise((res) => {
   const got = {};
   const t = setTimeout(() => res(got), 5000);
@@ -38,11 +38,11 @@ export const PAGE_CLOSED_CHANNELS = `new Promise((res) => {
     const d = e.data;
     if (!d || !d.data) return;
     if (d.channel === "axis:terminalPortResult" && d.data.nonce === "t1") got.terminalPort = d.data.error;
-    if (d.channel === "axis:projectActionResult" && d.data.nonce === "p1") got.projectAction = d.data.error;
+    if (d.channel === "axis:projectActionResult" && d.data.nonce === "p1") got.projectAction = d.data.outcome ?? d.data.error;
     if (got.terminalPort !== undefined && got.projectAction !== undefined) { clearTimeout(t); res(got); }
   });
   window.axis.terminalPort("t1", "term-1");
-  window.axis.projectAction("p1", "add");
+  window.axis.projectAction("p1", "status");
 })`;
 
 /** Evaluated in the page: a request on the kept port, then whether it was answered (or the port closed) within 2 s. */
@@ -103,6 +103,23 @@ export async function runConnectProbe(deps: ConnectProbeDeps): Promise<Record<st
   await reloaded;
   r.afterReload = await contents.executeJavaScript(pageConnect("second"));
   r.closedChannels = await contents.executeJavaScript(PAGE_CLOSED_CHANNELS);
+  // OS-3.2b: axis:openExternal is an invoke, answered through Electron's own reply. The OLD document asks for a link (main's link
+  // dialog opens and is held), a reload commits; the new document's own call must get only its own answer, and nothing of the old
+  // one. (Measured separately on Electron 45: an invoke's reply is bound to the invoking document; a late one reaches neither.)
+  r.extRefusal = await contents.executeJavaScript(`window.axis.openExternal("file:///etc/hostname")`);
+  await contents.executeJavaScript(`window.__axisExt = "pending"; window.axis.openExternal("https://example.com/axis-probe").then((v) => (window.__axisExt = v)); true`);
+  await wait(500);
+  const extReloaded = new Promise<void>((resolve) => void contents.once("did-finish-load", () => resolve()));
+  contents.reload();
+  await extReloaded;
+  r.extNewSeesOld = await contents.executeJavaScript(`window.__axisExt !== undefined`);
+  r.extNew = await contents.executeJavaScript(`window.axis.openExternal("file:///etc/hostname")`);
+  // An https link reaches the opener's busy check: the old document's call was aborted and its marker cleared at the epoch end,
+  // so this one opens its own dialog (still pending after a second) instead of being refused "busy". Review S3: this is what a
+  // missing abort hook in main would break. Its dialog is aborted by the crash below.
+  await contents.executeJavaScript(`window.__axisExtNew = "pending"; window.axis.openExternal("https://example.com/axis-probe-2").then((v) => (window.__axisExtNew = v)); true`);
+  await wait(1000);
+  r.extNewHttps = await contents.executeJavaScript(`window.__axisExtNew`);
   const crashedAt = deps.events().length;
   contents.forcefullyCrashRenderer();
   await until(() => deps.events().slice(crashedAt).some((e) => e["kind"] === "window_gone"), 10_000);

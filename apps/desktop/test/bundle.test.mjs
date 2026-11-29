@@ -19,6 +19,22 @@ test("dist/app holds main, preload, the page, its stylesheet and script, and the
   }
 });
 
+test("the renderer bundle carries no test or development code: nothing of @axis/shell-core/testing (the fake daemon, OS-5b)", () => {
+  const inputs = Object.keys(meta.renderer.inputs);
+  assert.ok(inputs.some((i) => i.includes("packages/shell-core/dist/src/")), "shell-core is bundled, so the check is not vacuous");
+  assert.ok(existsSync(join(appDir, "..", "..", "packages", "shell-core", "dist", "src", "testing", "axisFakeDaemon.js")), "the fake is built");
+  assert.deepEqual(inputs.filter((i) => /shell-core\/(dist\/)?(src\/)?testing\//.test(i)), []);
+  const js = readFileSync(join(out, "renderer", "renderer.js"), "utf8");
+  assert.doesNotMatch(js, /billing-service|AxisFakeDaemonClient/, "no recorded scenario or fake class text");
+});
+
+test("the renderer bundle runs in strict mode: its first statement is the directive, so a plain function's this is undefined", () => {
+  const js = readFileSync(join(out, "renderer", "renderer.js"), "utf8");
+  assert.ok(js.startsWith('"use strict";'), js.slice(0, 40));
+  const sloppy = spawnSync(process.execPath, ["-e", `${js.slice(0, '"use strict";'.length)}\nprocess.stdout.write(String((function () { return this; })()))`], { encoding: "utf8" });
+  assert.equal(sloppy.stdout, "undefined", "the directive makes this undefined in a plain function");
+});
+
 test("the renderer bundle reaches no Node built-in and no Electron; main and preload keep Electron external", () => {
   const inputs = Object.keys(meta.renderer.inputs);
   assert.ok(inputs.some((i) => i.includes("node_modules/react-dom/")), "react-dom is bundled");
@@ -49,8 +65,9 @@ test("the page has a strict CSP: nothing by default, scripts and styles from the
 
 // OS-3.1: main reaches the daemon host only through its narrow `./main` subpath. The budget is on the code esbuild emits for main's
 // inputs (the metafile's bytesInOutput), not the file size, which also holds a path comment per module and so grows with the
-// checkout's depth. Measured at 1,122,574 bytes when this was set (zod is about 751 KB of it, needed for the control messages); the
-// budget leaves about 5% headroom and fails when exceeded.
+// checkout's depth. Measured at 1,122,574 bytes when this was first set (zod is about 751 KB of it, needed for the control messages);
+// the budget leaves about 5% headroom and fails when exceeded. OS-3.2b: the smoke probes are built only into the smoke bundle,
+// and main's build drops dead code (`minifySyntax`): measured at 1,102,930 bytes then.
 export const MAIN_BUNDLE_BUDGET = 1_180_000;
 const MAIN_DAEMON_HOST_INPUTS = [
   "src/control/messages.js",
@@ -62,10 +79,19 @@ const MAIN_DAEMON_HOST_INPUTS = [
   "src/main/connect-broker.js",
   "src/main/index.js",
   "src/main/native-queue.js",
+  // OS-3b: the own shell's project actions (never the overlay's project-actions.js).
+  "src/main/own-project-actions.js",
   "src/main/pty-handover-acked.js",
   "src/main/pty-handover.js",
   "src/main/pty-launch.js",
   "src/main/pty-supervisor.js",
+  // PV-N0c-2: the secret store, its readiness, records and folder, and its answers.
+  "src/main/secret-answers.js",
+  "src/main/secret-files.js",
+  "src/main/secret-readiness.js",
+  "src/main/secret-records.js",
+  "src/main/secret-store-types.js",
+  "src/main/secret-store.js",
   "src/main/settings-scope.js",
   "src/main/trust-model.js",
   "src/main/window-lifecycle.js",
@@ -123,5 +149,21 @@ test("the bundle is the same whatever directory it is built from (absWorkingDir)
   } finally {
     rmSync(here, { recursive: true, force: true });
     rmSync(elsewhere, { recursive: true, force: true });
+  }
+});
+
+// OS-3.2b review: a release build has no behaviour an environment variable can select. The production main holds none of the
+// smoke modes or probes; the smoke bundle does (a positive control, so a renamed marker cannot make this pass vacuously).
+const PROBE_MARKERS = ["AXIS_DESKTOP_SMOKE", "AXIS_DESKTOP_CONNECT", "AXIS_DESKTOP_TIER4", "AXIS_DESKTOP_BOUNDARY", "AXIS_DESKTOP_ANCHOR", "runConnectProbe", "runTier4Probe", "runBoundaryProbe", "windowModes", "anchorMode"];
+test("the production main bundle holds no smoke mode or probe; the smoke bundle does", async () => {
+  const prod = readFileSync(join(out, "main.cjs"), "utf8");
+  for (const m of PROBE_MARKERS) assert.equal(prod.includes(m), false, `production main.cjs contains ${m}`);
+  const smokeOut = mkdtempSync(join(tmpdir(), "axis-desktop-smoke-bundle-"));
+  try {
+    await bundle(smokeOut, { smoke: true });
+    const smoke = readFileSync(join(smokeOut, "main.cjs"), "utf8");
+    for (const m of ["AXIS_DESKTOP_SMOKE", "AXIS_DESKTOP_CONNECT", "AXIS_DESKTOP_TIER4", "windowModes"]) assert.ok(smoke.includes(m), `the smoke bundle holds ${m}`);
+  } finally {
+    rmSync(smokeOut, { recursive: true, force: true });
   }
 });

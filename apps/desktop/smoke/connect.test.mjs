@@ -5,7 +5,7 @@
 // - the renderer end of a brokered port reaches the page, and the daemon answers the protocol's hello over it with a welcome;
 // - after a reload, the OLD document's connect (sent from its pagehide, so it reaches main after the reload began) is dropped as a
 //   stale document and never reaches the broker, and the new document is served;
-// - the terminal port and the project actions answer not_available;
+// - the terminal port answers not_available, and an unbound window's project status is no_folder (OS-3b);
 // - a navigation that starts and is abandoned before it commits ends the epoch: the daemon closes that epoch's connection (it
 //   answers nothing more), and the same live document connects again in the new epoch (review S2);
 // - a crashed renderer ends its epoch and main posts window.gone (with the ended epoch), and the reloaded document connects again.
@@ -64,7 +64,13 @@ test("a real renderer connects and speaks over its port; an old document is drop
       assert.equal(r[k].protocolVersion, 1, k);
       assert.equal(r[k].pty, "ok", `${k}: the pty status, display only`);
     }
-    assert.deepEqual(r.closedChannels, { terminalPort: "not_available", projectAction: "not_available" });
+    // OS-3b: the project channel is served; a window that never added or opened a project has no binding.
+    assert.deepEqual(r.closedChannels, { terminalPort: "not_available", projectAction: "no_folder" });
+    // OS-3.2b: the old document's held openExternal answer never reaches the new document.
+    assert.equal(r.extRefusal.ok, false, `a refused link${log}`);
+    assert.deepEqual(r.extNew, r.extRefusal, `the new document gets its own answer, not the old document's${log}`);
+    assert.equal(r.extNewSeesOld, false, "nothing of the old document's call is visible to the new one");
+    assert.equal(r.extNewHttps, "pending", `the new document's own link dialog opened: the old call's busy marker was cleared at the epoch end${log}`);
     const events = r.events;
     const connects = events.filter((e) => e.kind === "ipc" && e.channel === "axis:connect");
     assert.deepEqual(connects.map((e) => e.event), ["connected", "connected", "connected", "dropped", "connected", "connected"], `one drop, between the first and second connect${log}`);

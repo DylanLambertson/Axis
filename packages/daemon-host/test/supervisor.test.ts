@@ -370,6 +370,11 @@ test("sendProject: only while running, only the three project messages, and only
   assert.equal(t.sup.sendProject({ type: "shutdown" } as never), false);
   assert.equal(t.sup.sendProject({ type: "trust.set", windowId: "w1", trusted: true } as never), false, "main's trust grants never go this way");
   assert.equal(t.last().sent.length, before + 1, "nothing else was posted");
+  // OS-3b: projects.describe goes this way too (mutant: not in PROJECT_TYPES), strictly.
+  const describe = { type: "projects.describe" as const, requestId: "r9", projectId: "p-1" };
+  assert.equal(t.sup.sendProject(describe), true);
+  assert.equal(t.sup.sendProject({ ...describe, projectId: "has space" } as never), false, "a malformed id never reaches the host");
+  assert.deepEqual(t.last().sent.at(-1), describe);
 });
 
 test("windowGone: only while running, only a code window id, and only window.gone (PV-K2 K2-g4a)", () => {
