@@ -20,8 +20,10 @@ only through `axis.review/1.content` (changed files, from the snapshot tree). `a
   of the repository: no git command reads content, and no hook, filter or fsmonitor can run.
 - **Threat model, honestly.** The reader is the user's own renderer. A renderer that is compromised but still authorised
   can read everything these methods serve, sensitive files included (section 3.5). This contract does not protect against
-  that renderer. It protects the files OUTSIDE the root, the Git directory, other projects, and the daemon (bounded work,
-  no raw paths in errors).
+  that renderer. It protects the Git directory, other projects and the daemon (bounded work, no raw paths in errors), and on
+  Linux it serves only objects reached from the admitted root through the anchored walk (section 3.9). That is capability
+  traversal, not current-tree containment: a same-user process that reparents directories during a call can make the walk
+  reach an object that is outside the root at that instant (RR-115).
 
 ## 2. Roots: a files-only, read-only adapter
 
@@ -71,9 +73,9 @@ own registry for each call instead:
   the original put back before the last check. So on Linux the admitted root is pinned as an object:
   - admission opens the root directory once (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW`), and the common directory for a
     workspace too, and runs the identity checks above THROUGH those descriptors (`/proc/self/fd/N/.git` and so on);
-  - every broker resolution, open and enumeration of the call then goes through the root descriptor (a new shared broker
-    option, `anchor`: paths are `/proc/self/fd/N/<segments>`, and the containment comparisons use the descriptor's current
-    real path). A directory placed at the root's path is never consulted;
+  - every broker resolution, open and enumeration of the call then walks from the root descriptor, one kernel-resolved
+    name at a time (a new shared broker option, `anchor`; the walk is section 3.9). A directory placed at the root's path
+    is never consulted;
   - the final check runs through the same descriptors.
 
   Containment stays in the broker; repository identity stays in host admission; the two meet only at the anchor.
@@ -97,8 +99,11 @@ own registry for each call instead:
 - **Schema (first layer, the envelope's `E_INVALID_ARGUMENT`):**
   - the full joined path at most 4,096 UTF-8 bytes and 256 segments;
   - `relativePathSchema` rules: no absolute or drive path, no `\`, no empty, `.` or `..` segment, no control, bidi or
-    zero-width character, no lone surrogate, no `.git` segment in any spelling;
-  - also refused: a leading `:` or `-` segment, and a segment over 255 bytes.
+    zero-width character, no `.git` segment in any spelling, and no `:` or `-` at the START of the path (files passes no
+    path to git, so a later segment that begins with them is an ordinary name);
+  - files' own `filesPathSchema` adds: no lone surrogate, and no segment over 255 bytes.
+  - **Entry names:** an entry's `name` is sent only when the joined request path (the directory's path plus the name)
+    passes `filesPathSchema`; otherwise `name: null` and `addressable: false`.
 - **Handler (second layer):** `@axis/broker` `lexicalSegments` for the daemon's own platform (reserved names, trailing dots
   and spaces, `:` streams, 8.3 short names on Windows). A refusal here is `E_INVALID_ARGUMENT` `invalid_path` from the
   handler, distinct from the schema's.
@@ -113,7 +118,7 @@ any caller that needs them:
 |---|---|
 | `resolveTarget(..., "inspect")` (new mode) | Accepts any kind at the final name (file, dir, symlink, other) after the same parent and symlink rules. It opens nothing and returns `before` from `lstat`. Used only for `stat` of a special file: the answer is metadata, never bytes. |
 | `openContainedDir(deps, target)` | Opens the directory with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`. Then it requires the open handle to be a directory with the identity seen at resolve time (`fstat` `dev:ino`), the parent still at the same real place, and, on Linux, the descriptor's path (`/proc/self/fd/N`) equal to the authorised real path. It returns a handle that enumerates and inspects through that descriptor (section 3.3). |
-| `anchor` (new option of `resolveRoot`, `resolveTarget`, `openContained`, `openContainedDir`; Linux) | The root as an open directory descriptor instead of a path: every lookup is `/proc/self/fd/N/<segments>`, and "under the root" compares against the descriptor's current real path. So a directory put at the root's path after admission is never consulted (section 2). Without the option the functions behave as today, so the composer and the CLI are unchanged. |
+| `anchor` (new option of `resolveRoot`, `resolveTarget`, `openContained`, `openContainedDir`; Linux) | The root as an open directory descriptor instead of a path: every lookup is the anchored walk of section 3.9, one name at a time through an open handle, never a resolution by name. So a directory put at the root's path after admission is never consulted (section 2). Without the option the functions behave as today, so the composer and the CLI are unchanged. The LEGACY write helpers (`swapContained`, the composer's broker) refuse an anchor. A later anchored writer (DC-4) needs a prerequisite of its own in DC-4a: descriptor-relative temporary-file creation, rename and cleanup through the retained parent handle. It must never be met by switching back to an absolute path. |
 
 `openContained(..., "read")` stays as it is for regular files.
 
@@ -127,7 +132,14 @@ opened descriptor itself:
   magic link to the directory the descriptor holds, whatever its path names now. Child metadata is `lstat` of
   `/proc/self/fd/N/<name>`, which looks the name up in THAT directory and never follows the final link: the `fstatat`
   Node lacks.
-  - A symlink child's `escapes` comes from `realpath` of the same handle-relative name.
+  - A symlink child's `escapes` comes from its TEXT, read with `readlink` through the listing directory's handle, and
+    classified by the shared anchored resolver of section 3.9, never by `realpath`:
+    - `escapes: false` when the re-walk from the anchor reaches an existing object through the walk;
+    - `escapes: true` when the text leaves the root lexically, or the re-walk ends in a missing name (dangling), an
+      intermediate link or a refusal.
+
+    There is no `realpath` fallback.
+  - A special child (FIFO, socket, device) is described from the parent-handle `lstat` only; nothing opens it.
   - If `/proc/self/fd` cannot be used (or `fdPath()` reports nothing), `list` refuses with `E_UNAVAILABLE`. It does not fall
     back to path checks.
 - **macOS and Windows:** Node offers no handle-relative enumeration there. `list` opens the directory by path with
@@ -135,8 +147,8 @@ opened descriptor itself:
   again after the last entry.
   - **Residual (stated, not claimed away):** a swap-and-restore of the directory between those checks can show names and
     kinds from another directory the daemon can read.
-  - The listing grants nothing: names and kinds are advisory metadata. `stat` and `read` resolve and contain each path
-    again, independently.
+  - The listing grants nothing: names and kinds are advisory metadata. `stat` and `read` resolve each path again,
+    independently, through their own walk.
   - The race is registered as a residual (RR-106), and no test claims it is
     refused.
 - **Every platform:** a per-entry `lstat` never follows. An entry whose metadata changed while it was read is shown as
@@ -146,15 +158,15 @@ opened descriptor itself:
 
 | Risk | Rule |
 |---|---|
-| **Symlinks** | `list` never follows a link. It shows `kind: "symlink"` with `escapes: true` when the target leaves the root or dangles. `stat` and `read` follow a final link only to a target inside the root, else `E_CONFLICT` `symlink_escape`. `list` of a linked directory works only when it resolves inside the root (`resolveTarget(..., "dir")`). A target is never put on the wire as a path, only as `targetInside: boolean`. |
+| **Symlinks** | `list` never follows a link. It shows `kind: "symlink"` with `escapes: true` when the target leaves the root or dangles. `stat` and `read` follow a final link only when its text stays lexically under the root and the re-walk from the anchor reaches its target (section 3.9), else `E_CONFLICT` `symlink_escape`. `list` of a linked directory works only on the same condition (`resolveTarget(..., "dir")`). A target is never put on the wire as a path, only as `targetInside: boolean`. |
 | **`.git`** | Any path whose requested OR real segments match `matchProtected(...).gitDir` is refused for all three methods: `E_CONFLICT` `git_dir`. `list` leaves out an entry named `.git` (directory or file) entirely. `.git/config` can hold credentials, and git's own state is not the Files module's to show. A symlink whose real target is inside a `.git` is refused the same way. A nested repository's or submodule's own `.git` is refused at any depth; its other files are readable. `.gitignore`, `.gitattributes` and `.gitmodules` are readable (WT-3 may flag them). |
 | **Folding** | `.git` and WT-3 match through `foldSegment`, on every host: NFKC, default-ignorable code points removed, case folded, and trailing dots and spaces dropped, plus 8.3 short names where enabled. So `.GIT` and `.Git` are the Git directory on Linux too. This is not `foldName` (NFC and case, by platform), which the broker uses for comparing real paths. The sensitive matcher (3.5) uses `foldSegment` too. |
-| **Large files** | `read` returns at most `MAX_READ_TEXT_BYTES` = 262,144 UTF-8 bytes of text, the protocol's existing per-string ceiling (`MAX_STRING_BYTES`, checked by `guarded`, by `execute`, by the envelope schema and again by the client). The ceiling counts the decoded string's UTF-8 bytes in the structured-clone walk; there is no JSON step, so no quoting or escape overhead. A larger file answers its first part with `complete: false` and its `size`. There are no range reads in v1. The reply is one string of at most 256 KiB plus a few scalars, far inside the 1 MiB message with the envelope. No global limit changes. |
-| **Decoding** | The file is opened and `fstat` decides the plan. At most `MAX_READ_TEXT_BYTES + 1` bytes are read from the descriptor, never by path, which also caps a sparse or growing file. The bytes go through a fatal UTF-8 decoder. When the read is known to be cut, it decodes in streaming mode: an unfinished final sequence is dropped (only that tail), and any malformed sequence in the bytes kept is still refused. At the true end of the file an unfinished sequence is malformed. A NUL or a malformed sequence in the bytes inspected means `binary`. Bytes after the returned part are not inspected: a file with binary content past the first 256 KiB is returned as text with `complete: false`. CRLF and a BOM are kept as they are (the BOM as U+FEFF). |
+| **Large files** | `read` returns at most `MAX_FILES_TEXT_BYTES` = 262,144 UTF-8 bytes of text, the protocol's existing per-string ceiling (`MAX_STRING_BYTES`, checked by `guarded`, by `execute`, by the envelope schema and again by the client). The ceiling counts the decoded string's UTF-8 bytes in the structured-clone walk; there is no JSON step, so no quoting or escape overhead. A larger file answers its first part with `complete: false` and its `size`. There are no range reads in v1. The reply is one string of at most 256 KiB plus a few scalars, far inside the 1 MiB message with the envelope. No global limit changes. |
+| **Decoding** | The file is opened and `fstat` decides the plan. At most `MAX_FILES_TEXT_BYTES + 1` bytes are read from the descriptor, never by path, which also caps a sparse or growing file. The bytes go through a fatal UTF-8 decoder. When the read is known to be cut, it decodes in streaming mode: an unfinished final sequence is dropped (only that tail), and any malformed sequence in the bytes kept is still refused. At the true end of the file an unfinished sequence is malformed. A NUL or a malformed sequence in the bytes inspected means `binary`. Bytes after the returned part are not inspected: a file with binary content past the first 256 KiB is returned as text with `complete: false`. CRLF and a BOM are kept as they are (the BOM as U+FEFF). |
 | **Binary files** | `{ kind: "binary", size, version }` with no bytes. |
 | **Suspicious text** | Text goes on the wire raw (a JSON string), because the editor needs the real text. `suspicious: true` when the text holds a code point of `@axis/protocol`'s `CONTENT_REFUSED` set (C0 controls, DEL, C1, U+2028/9, every format character in `CF_RANGES`, including bidi controls, zero-width characters, joiners and tags, and `INVISIBLE_RANGES`). Tab, LF and CR are left out of that set, and so is one U+FEFF at offset 0. An emoji with a zero-width joiner is therefore `suspicious`; the flag is a hint for the editor to show markers (OS-18), never a refusal. Ordinary combining marks do not count. |
 | **Protected paths (WT-3)** | The same matcher as `diff` (`matchProtected` with the host's extra rules) flags an entry `protectedPath: true` with `protectedRules` (at most 4 labels, each at most 64 characters). So the tree and the Changes list agree. A read is allowed; the flag matters for writes (DC-1b). |
-| **TOCTOU** | `stat` and `read` of a file use `openContained`. After the open, the descriptor must be a regular file with the identity (`dev:ino`) seen at check time, the path must still name it, and the parent must still resolve to the same real place. On Linux the descriptor's own path must equal the authorised real path, and the files adapter refuses (`E_UNAVAILABLE`) when Linux cannot report it. Any mismatch refuses `E_CONFLICT` `changed`. The bytes come from that descriptor. A directory uses `openContainedDir` (3.2, 3.3). |
+| **TOCTOU** | `stat` and `read` of a file use `openContained`. After the open, the descriptor must be a regular file with the identity (`dev:ino`) seen at check time, the path must still name it, and the parent must still resolve to the same real place. On Linux the descriptor's own path must equal the authorised real path, and the files adapter refuses (`E_UNAVAILABLE`) when Linux cannot report it; that comparison is a consistency check, while the guarantee is the walk's capability traversal (section 3.9). Any mismatch refuses `E_CONFLICT` `changed`. The bytes come from that descriptor. A directory uses `openContainedDir` (3.2, 3.3). |
 | **Special files** | FIFOs, sockets and devices are listed as `kind: "other"` and are never opened. `stat` answers them from `resolveTarget(..., "inspect")`; `read` refuses them (`E_INVALID_ARGUMENT` `not_regular`). The open uses `O_NONBLOCK`, so a FIFO swapped in after the check cannot block the daemon. That is not a deadline for every file system operation (a hung network mount can still stall a call until its timeout). |
 | **Names on the wire** | Every entry has a `displayName` from `@axis/protocol` `toDisplayPath`, at most 255 units: control, bidi and zero-width code points become visible `\u{hex}` escapes, a literal backslash and an ellipsis are escaped, and the cut is safe. That is the same convention as `diff`, not the older lossy U+FFFD cleaner. The UI puts it in a text-only sink. `name` is the raw name only when the full joined path would pass the request rules of 3.1 (so the client can send it back). Otherwise `name: null` and `addressable: false`: it is shown, but cannot be opened in v1. |
 
@@ -194,7 +206,7 @@ opened descriptor itself:
     `changed`.
   - A same-size in-place rewrite inside one timestamp quantum can leave `version` unchanged, so it must never decide a save
     alone.
-- **`contentDigest`** (sha256 hex of exactly the bytes returned) comes only with a `complete: true` text reply. It is the
+- **`contentDigest`** (`sha256:` and 64 lower-case hex, of exactly the bytes returned) comes only with a `complete: true` text reply. It is the
   base a DC-1b save must compare-and-swap on, as the broker's `swap.ts` does today: content digest, rehash and metadata
   check under the write lock.
 - A `complete: false` or `binary` reply carries no `contentDigest`, so it cannot authorise an ordinary editor save. DC-1b
@@ -260,9 +272,13 @@ descriptors have one owner, a fixed budget, and a settlement rule.
   - the root directory;
   - for a workspace, its common directory and its admin directory (`<commonDir>/worktrees/<name>`);
   - for the binding checks, the project root;
-  - the listing's directory handle or the read's file descriptor.
+  - the listing's directory handle and its enumeration handle (`opendir` of `/proc/self/fd/N`), or the read's file
+    descriptor;
+  - the walk's handles: at most two at once (the next component is opened, then the previous closed), and link
+    classifications in a listing run ONE at a time, each with its own two.
 
-  That is at most **6 per call**. Each successful open is registered with the owner in the same synchronous step as its
+  That is at most **8 per call** (4 admission, 2 listing, 2 walk), the peak of a deep listing with internal links. Walk
+  handles, late opens and enumeration handles are owned and settled like the others. Each successful open is registered with the owner in the same synchronous step as its
   resolution, so a partial admission (a failure after the first open) still owns what it opened.
 - **The broker borrows.** The broker receives the anchor as an object, never a number it can keep. It cannot close the
   anchor or retain it past the call. Each lookup the broker or the binding seam makes through an anchor:
@@ -280,13 +296,13 @@ descriptors have one owner, a fixed budget, and a settlement rule.
   The reply (a refusal, say) may be sent before settlement. The descriptors and the call's slot are released only after
   it. A hung file system can therefore keep a slot charged, but never starts replacement work.
 - **The budget.** All files calls share one daemon-wide limit of **32 calls in settlement or flight**. A call over the
-  limit refuses at once with `E_UNAVAILABLE` and opens nothing. So files holds at most 32 x 6 = 192 descriptors, whatever
+  limit refuses at once with `E_UNAVAILABLE` and opens nothing. So files holds at most 32 x 8 = 256 descriptors, whatever
   the 16-per-connection and 64-connection limits allow.
 - **No inheritance.** Node opens these descriptors close-on-exec. They are never passed as child stdio, and files runs no
   child process with them open. A test checks the flag in `/proc/self/fdinfo` and that an exec'd child does not inherit
   the anchor.
-- **A root renamed away.** The anchor follows A's inode, and containment uses the anchor's current real path. So reads
-  stay inside A wherever it now is. The registered-path invariant is kept beside it: at admission and at the final check,
+- **A root renamed away.** The anchor follows A's inode, and every lookup goes through it (section 3.9). So a read reaches
+  only objects through A's handle, wherever A now is; the anchor's `readlink` path is a label and a consistency check. The registered-path invariant is kept beside it: at admission and at the final check,
   `realpath(row path)` must be the registered path, and its `dev:ino` must equal the anchor's. So:
   - a persistent move or replacement refuses;
   - a move during the call that is restored before the final check serves A or refuses, never B;
@@ -295,14 +311,60 @@ descriptors have one owner, a fixed budget, and a settlement rule.
   `realpath(path) === path` check would refuse every root). Its `BindingFs` seam is given descriptor-relative operations,
   and the result is compared with the canonical registered `path` and `commonDir`. `bindingMatches` and the realpath check
   are unchanged.
-- **Every lookup anchored.** Each later lookup is re-expressed through the anchor:
-  - the resolved target of an internal symlink;
-  - the parent and the name `openContained` opens;
+- **Every lookup anchored.** Each later lookup is a step of the walk of section 3.9:
+  - the components of the requested path;
+  - the target of an internal symlink, re-walked from the anchor;
+  - the open of the leaf;
   - the after-open checks.
 
-  Nothing resolves through the anchor and then opens the original absolute path. A `/proc/self/fd` failure refuses: there
-  is no unanchored fallback. A descriptor anchor is not containment by itself, so the broker's real-parent, final-target,
-  `dev:ino`, `.git` and fd-path checks all stay.
+  Nothing resolves by name through a descriptor path, and nothing opens the original absolute path. A `/proc/self/fd`
+  failure refuses (`E_UNAVAILABLE`): there is no unanchored fallback. The `.git`, `dev:ino` and fd-path checks all stay.
+
+### 3.9 The anchored walk (Linux)
+
+`realpath`, and any resolution by name, are never applied to a descriptor path. glibc's `realpath` reads
+`/proc/self/fd/N` as a STRING (the directory's current path) and resolves the rest by name, so a rename during the call
+could steer it to another directory's layout. Only kernel-resolved lookups of ONE name relative to an open handle are used:
+`open` or `lstat` of `/proc/self/fd/<dirfd>/<name>`. There the kernel follows the magic link to the descriptor itself, then
+looks up one name in that directory.
+
+- **Component by component.** A path is walked from the anchor. Each directory component is opened
+  `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` through the previous handle, and its identity taken from that handle. The leaf is
+  opened `O_NOFOLLOW` (or `lstat`ed) through its parent's handle. Each intermediate handle is closed once the walk has
+  passed it.
+- **Symlinks.** A symlink at an INTERMEDIATE component is refused (`symlink_escape`), never followed, in every method: a
+  parent that is a link at resolve time, or one swapped in before the open, reaches nothing. Only the final name may be a
+  link. Its TEXT is read (`readlink` through the parent handle) and checked lexically:
+  - an absolute target must lie under the root's registered canonical path;
+  - `..` is resolved against the walked components and never climbs above the root;
+  - otherwise `symlink_escape`.
+
+  The walk then restarts from the anchor with the joined components, whose own components must be link-free, at most 40
+  hops. A final link to a directory is listed through only where `list` follows links (section 3.4); a read follows only
+  a final link to a file.
+- **Real paths only from handles.** Where a real path is needed (the fd-path check, the `rel` text), it comes only from
+  `readlink("/proc/self/fd/<handle>")` of that handle itself, after it is open. It is compared with the anchor's own
+  `readlink` as a consistency check and used as a label, never as the security claim.
+- **Handles across a restart.** At most two walk handles are open at any instant: the next component's is opened, then the
+  previous one closed. When the final name is a link, every walk handle is closed BEFORE the walk restarts from the anchor,
+  so a restart adds nothing to the peak of section 3.8 (a link classification in a listing holds its own two, one
+  classification at a time).
+- **The anchor on every use.** The anchor's `dev:ino` (`lstat("/proc/self/fd/<anchor>/.")`) is checked at the start of
+  every walk and before every open. A mismatch means the descriptor number was closed and reused, or replaced, and refuses.
+  So does a closed anchor (`anchor_closed`, sent as `E_UNAVAILABLE`), and so does `/proc/self/fd` being unusable.
+- **No by-name step anywhere:** not for the parent, not for a followed link's target, not for the after-open checks.
+- **What the walk guarantees, exactly: capability traversal.** Every object it opens was reached from the anchor, one
+  directory handle at a time, through names that were real, non-link directories when they were opened. It does NOT prove
+  that the whole chain still descends from the root at the instant the leaf is opened.
+  - A directory already opened (say `A/sub`) can be renamed out of A by a same-user process, its leaf opened there, and
+    `sub` put back before the after-open checks: every identity check passes.
+  - Node has no `openat2` with `RESOLVE_BENEATH`. A stronger mechanism needs a native helper, a future hardening option
+    for the native work (OS-21, OS-3p).
+  - The `readlink` real paths are labels and a cheap consistency check, never the security claim. A string prefix can be
+    fooled by moving A onto a sampled prefix.
+  - The `.git` and sensitive classifications are by the walked names, so they share this limit.
+  - This is RR-115, within the same-user scope of RR-88: a process that can rename the user's project directories can
+    already read them.
 
 ## 4. The wire
 
@@ -317,6 +379,10 @@ list { target, path, cursor? }
 stat { target, path }
   -> { kind, size, executable, version, sensitive, protectedPath, protectedRules, targetInside? (symlink) }
      No times, no inode numbers, no owner on the wire.
+
+A worst-case `list` reply (500 entries with every field at its bound, and a maximum cursor) measures 978,558 bytes in the
+message walk, of 1,048,576; a protocol test pins it. A cut read's `size` is the `fstat` size before the read; a file
+growing while it is read can make a `complete: false` text longer than `size`.
 
 read { target, path, reveal?: true }
   -> { kind: "text", text, size, complete, suspicious, version, contentDigest? (complete only) }
@@ -364,18 +430,21 @@ the files handlers use handler codes only, with one closed reason enum exported 
 - No path, name or content in logs or audit rows (`files.reveal` carries ids and a rule label).
 - No caching of content in the daemon: every read opens the file again, and `idempotency: "none"` keeps the pipeline from
   keeping replies.
-- No following of a symlink to a directory outside the root, in any method.
+- No following of an intermediate symlink, in any method, and no following of a final link whose text leaves the root
+  lexically.
 - No route into a model prompt or the messaging path: user-selected secret-file display (3.5) is a separate behaviour from
   the vault and provider credential isolation (1b/L11), which a file-name list does not establish.
 
 ## 7. Residuals
 
-This note's residuals are RR-105 and RR-106. Allocation, checked 2026-11-28 against main 04ad1baa (whose register holds
-RR-101 and RR-107) and the open branches: RR-102 to RR-104 are DC-4's, RR-108 and RR-109 PV-N2's, and RR-110 DC-3b's. Each
-number is rechecked when the code registers it.
+This note's residuals are RR-105, RR-106 and RR-115. Allocation, checked 2026-11-29 against main and the open branches:
+RR-102 to RR-104 and RR-113 are DC-4's, RR-108 and RR-109 PV-N2's, RR-110 DC-3b's, RR-111 OS-3p's, RR-112 OS-7's and RR-114
+OS-3b's. Each number is rechecked when the code registers it.
 
 - **RR-105, macOS root swap-and-restore** (section 2): a swap of the whole root around one call is not refused there.
 - **RR-106, macOS and Windows listing** (section 3.3).
+- **RR-115, directory reparenting during a call** (section 3.9): the walk is capability traversal, not current-tree
+  containment at the open; the same-user scope of RR-88.
 
 - **Hard links.** A file replaced by a hard link to a file elsewhere on the same file system, between the user's last
   listing and a read, is read: a hard link is a real name inside the root. Neither `.git` nor the sensitive rules see an
