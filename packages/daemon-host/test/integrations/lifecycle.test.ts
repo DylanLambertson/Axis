@@ -11,7 +11,7 @@ import { integrationsVault } from "../../src/bindings/integrations.js";
 import { testBackend, type TestBackend } from "../../testing/integrations-backend.js";
 import { EgressError } from "../../src/net/egress-errors.js";
 import { takeAuthorization } from "../../src/net/url-pattern.js";
-import { IntegrationLifecycle } from "../../src/integrations/lifecycle.js";
+import { CountingLifecycle } from "../../testing/integrations-lifecycle.js";
 import { createIntegrationsService, type IntegrationsSender } from "../../src/integrations/service.js";
 import { IntegrationRefusal } from "../../src/integrations/wire.js";
 
@@ -22,7 +22,7 @@ const OK: Res = { status: 200, headers: {}, body: Buffer.from(JSON.stringify([{ 
 
 interface Rig {
   backend: TestBackend;
-  lifecycle: IntegrationLifecycle;
+  lifecycle: CountingLifecycle;
   redactor: Redactor;
   rows: AuditEventInput[];
   sent: number;
@@ -38,7 +38,7 @@ function rig(): Rig {
   const backend = testBackend();
   backend.seed("integration:github", TOKEN);
   const get = backend.get.bind(backend);
-  const r: Rig = { backend, lifecycle: new IntegrationLifecycle(), redactor: new Redactor(), rows: [], sent: 0, gets: 0, holdGet: undefined, onRow: () => undefined, reply: async () => OK, service: undefined as never };
+  const r: Rig = { backend, lifecycle: new CountingLifecycle(), redactor: new Redactor(), rows: [], sent: 0, gets: 0, holdGet: undefined, onRow: () => undefined, reply: async () => OK, service: undefined as never };
   backend.get = async (name) => {
     r.gets += 1;
     if (r.holdGet !== undefined) await r.holdGet;
@@ -233,5 +233,16 @@ test("the production composition never passes a lifecycle: the TEST ONLY seam is
   assert.ok(call.includes("vault: integrationsVault(backend)"), "found the production call");
   assert.equal(/\blifecycle\b/.test(call), false, "no lifecycle key in the production call");
   assert.equal(/\bconnectors\b/.test(call), false, "no test registry either");
+  assert.equal(/\bdisconnectBoundMs\b/.test(call), false, "no test bound for the disconnect either");
   assert.equal(call.includes("..."), false, "no spread that could carry either");
+});
+
+test("exclusive: a rejected work never wedges the chain; the next work for that id still runs, in order", async () => {
+  const l = new CountingLifecycle();
+  const order: string[] = [];
+  const a = l.exclusive("github", async () => (order.push("a"), Promise.reject(new Error("a failed"))));
+  const b = l.exclusive("github", async () => (order.push("b"), "b"));
+  await assert.rejects(a, /a failed/);
+  assert.equal(await b, "b");
+  assert.deepEqual(order, ["a", "b"]);
 });

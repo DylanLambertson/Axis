@@ -51,6 +51,8 @@ export interface NativeConfirmRequest {
   readonly proof: string;
   readonly windowId: string;
   readonly summary: string;
+  /** OS-3.2b: the asking desktop identity's window epoch; main shows the dialog only while it is the window's current one. */
+  readonly windowEpoch?: number;
 }
 /** The supervisor's answer; handed to `ChallengeManager.confirmNative`, which checks the proof itself. */
 export interface NativeConfirmResult {

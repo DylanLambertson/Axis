@@ -293,7 +293,7 @@ test("app-wide: every web contents gets the policy; no client certificate, no lo
 test("EL-5 dialog: Cancel the default, no link, the confirmed URL; only Open opens exactly what was shown", async () => {
   const registry = new WindowRegistry();
   const entry = registry.add(11)!;
-  const shown: Array<{ win: string; options: ReturnType<typeof externalDialogOptions> }> = [];
+  const shown: Array<{ win: string; options: ReturnType<typeof externalDialogOptions> & { signal: AbortSignal } }> = [];
   const opened: string[] = [];
   let response = OPEN_BUTTON;
   const opener = createMainExternalOpener({
@@ -304,9 +304,10 @@ test("EL-5 dialog: Cancel the default, no link, the confirmed URL; only Open ope
   });
   assert.deepEqual(await opener.open(entry.id, "HTTPS://Example.COM/a b".replace(" ", "%20")), { ok: true });
   assert.equal(shown.length, 1);
-  assert.deepEqual(shown[0], {
+  assert.ok(shown[0]!.options.signal instanceof AbortSignal, "D10: the dialog carries an abort signal");
+  assert.deepEqual({ ...shown[0], options: { ...shown[0]!.options, signal: undefined } }, {
     win: "win",
-    options: { type: "question", message: "Open this link in your browser?", detail: "https://example.com/a%20b", buttons: ["Cancel", "Open link"], defaultId: 0, cancelId: 0, noLink: true },
+    options: { type: "question", message: "Open this link in your browser?", detail: "https://example.com/a%20b", buttons: ["Cancel", "Open link"], defaultId: 0, cancelId: 0, noLink: true, signal: undefined },
   }, "H13");
   assert.equal(shown[0]!.options.buttons[OPEN_BUTTON], "Open link", "H13");
   assert.deepEqual(opened, ["https://example.com/a%20b"], "H13: exactly the shown string");
@@ -316,4 +317,56 @@ test("EL-5 dialog: Cancel the default, no link, the confirmed URL; only Open ope
   }
   assert.deepEqual(opened.length, 1, "H13: nothing else opened");
   assert.deepEqual(await opener.open(99, "https://example.com/"), { ok: false, reason: "no_window" });
+});
+
+// OS-3.2b D10: the window's close aborts its open openExternal confirmation, and an Open that lands after it never opens.
+test("D10: closing the window aborts its link confirmation; a late Open never opens", async () => {
+  const registry = new WindowRegistry();
+  const entry = registry.add(12)!;
+  const signals: AbortSignal[] = [];
+  let release: (v: { response: number }) => void = () => {};
+  const opened: string[] = [];
+  const opener = createMainExternalOpener({
+    registry,
+    windowFor: (id) => (id === entry.id ? "win" : undefined),
+    showMessageBox: (_w, options) => (signals.push(options.signal), new Promise((res) => (release = res))),
+    openExternal: async (href) => void opened.push(href),
+  });
+  const pending = opener.open(entry.id, "https://example.com/");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(signals[0]!.aborted, false);
+  opener.windowClosed(entry.id);
+  assert.equal(signals[0]!.aborted, true, "D10: aborted on close");
+  release({ response: OPEN_BUTTON });
+  assert.deepEqual(await pending, { ok: false, reason: "declined" }, "D10: a late Open is a decline");
+  assert.deepEqual(opened, []);
+  opener.windowClosed(entry.id);
+});
+
+// Review 2 N3: the link dialog's abort controller belongs to the call that made it. Mutants: D11 an old call that ends deletes the
+// newer call's controller (that dialog is then never aborted); D12 windowClosed keeping a controller after aborting it.
+test("D11/D12: an old link call that ends never drops a newer call's abort", async () => {
+  const registry = new WindowRegistry();
+  const entry = registry.add(13)!;
+  const signals: AbortSignal[] = [];
+  const releases: Array<(v: { response: number }) => void> = [];
+  const opener = createMainExternalOpener({
+    registry,
+    windowFor: (id) => (id === entry.id ? "win" : undefined),
+    showMessageBox: (_w, options) => (signals.push(options.signal), new Promise((res) => releases.push(res))),
+    openExternal: async () => undefined,
+  });
+  const first = opener.open(entry.id, "https://example.com/1");
+  await new Promise((r) => setImmediate(r));
+  opener.windowClosed(entry.id); // a reload: the first dialog is aborted
+  const second = opener.open(entry.id, "https://example.com/2");
+  await new Promise((r) => setImmediate(r));
+  releases[0]!({ response: OPEN_BUTTON }); // the first call ends late
+  await first;
+  assert.equal(signals[1]!.aborted, false);
+  opener.windowClosed(entry.id);
+  assert.equal(signals[1]!.aborted, true, "D11: the newer dialog is still aborted at the next lifetime end");
+  releases[1]!({ response: OPEN_BUTTON });
+  await second;
+  opener.windowClosed(entry.id); // D12: nothing left to abort, and no throw
 });

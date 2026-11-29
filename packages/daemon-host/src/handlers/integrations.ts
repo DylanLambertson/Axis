@@ -9,7 +9,8 @@ import type { IntegrationsService } from "../integrations/service.js";
 import type { HandlerRegistrar } from "./anchor-guard.js";
 
 /**
- * `axis.integrations/1` list, status and read (PV-N1f read slice, docs/design/net-read-slice.md). The policy rows admit only
+ * `axis.integrations/1` list, status and read (PV-N1f read slice, docs/design/net-read-slice.md) and disconnect (PV-N2-disc,
+ * docs/design/integrations-disconnect.md: tier 1, trust `none`, a required idempotency key). The policy rows admit only
  * `user` (not web, and no plugin permission names them); the handler re-checks a desktop user as defence in depth. An
  * unregistered project is `not_found`. `read` is gated on project trust: the gate admits it, and its ticket is spent here,
  * before anything is revealed. Every refusal is `INTEGRATIONS_REFUSAL_MESSAGE` with `details: { reason }`, or `E_CANCELLED`
@@ -23,7 +24,7 @@ export interface IntegrationsHandlerDeps {
   readonly now: () => number;
 }
 
-type Served = "list" | "status" | "read";
+type Served = "list" | "status" | "read" | "disconnect";
 
 const fail = (reason: IntegrationReason): never => {
   const code = wireCode(reason);
@@ -60,6 +61,10 @@ export function createIntegrationsHandlers(deps: IntegrationsHandlerDeps): Reado
   return {
     list: checked("list", async (p: { projectId: string }) => ({ integrations: await deps.service.list(p.projectId) })),
     status: checked("status", async (p: { projectId: string; integrationId: string }) => ({ integration: await deps.service.status(p.projectId, p.integrationId) })),
+    // The service calls the context's request-scoped mark once the removal may happen, so a failure after it keeps the key unknown.
+    disconnect: checked("disconnect", async (p: { projectId: string; integrationId: string }, context) =>
+      deps.service.disconnect(p.projectId, p.integrationId, { effectPossible: () => context.effectPossible?.() }),
+    ),
     read: projectGated(
       checked("read", async (p: { projectId: string; integrationId: string; operation: string; args?: Record<string, string | number | boolean> }, context) => {
         const ticket = await deps.gate.admit({ projectId: p.projectId, caller: trustCallOf(context.identity), signal: context.signal });

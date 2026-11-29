@@ -7,6 +7,7 @@ export * from "./app-scheme.js";
 export * from "./window-registry.js";
 export * from "./web-policy.js";
 export * from "./web-request-filter.js";
+export * from "./dialog-text.js";
 export * from "./open-external.js";
 export * from "./debug-flags.js";
 export * from "./preload-contract.js";
