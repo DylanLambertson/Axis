@@ -134,6 +134,10 @@ async function ready(): Promise<void> {
     return;
   }
   const dir = bundleDir();
+  // OS-3b §9: the scripted dialog port, in the smoke bundle only (the define is false elsewhere, so this is removed).
+  const scripted = __AXIS_SMOKE_BUILD__ && SMOKE === "projects" ? (await import("./projects-probe.js")).createScriptedDialogs() : undefined;
+  /** Ends a window's lifetime as its own events would (the registry's epoch end, then the lifetime ender): the smoke's case (c). */
+  let endLifetime: (id: number) => void = () => undefined;
   const registry = new WindowRegistry();
   const windows = new Map<number, BrowserWindow>();
   registry.onClosed((id) => windows.delete(id));
@@ -147,8 +151,15 @@ async function ready(): Promise<void> {
   let broker: ConnectBroker<MessagePortMain> | undefined;
   startSeam(dir, {
     codeWindowOf: (w, epoch) => windowInEpoch(registry, (x) => broker?.codeWindowOf(x), w, epoch),
-    live: (w, epoch) => liveInEpoch(registry, (x) => broker?.codeWindowOf(x), w, epoch),
-  }, createNativeDialog<BrowserWindow>({ windowFor: liveWindow, showMessageBox: (win, options) => dialog.showMessageBox(win, options), onEvent: seamEvent }));
+    live: (() => {
+      const live = (w: string, epoch: number | undefined): boolean => liveInEpoch(registry, (x) => broker?.codeWindowOf(x), w, epoch);
+      if (!__AXIS_SMOKE_BUILD__ || scripted === undefined) return live;
+      return scripted.trustCheck(live, (w) => {
+        const id = broker?.codeWindowOf(w);
+        if (id !== undefined) endLifetime(id);
+      });
+    })(),
+  }, createNativeDialog<BrowserWindow>({ windowFor: liveWindow, showMessageBox: (win, options) => (__AXIS_SMOKE_BUILD__ && scripted !== undefined ? scripted.showNativeBox(win, options) : dialog.showMessageBox(win, options)), onEvent: seamEvent }));
   // A packaged build starts no daemon (until the packaging ADR): every connect is answered not_ready.
   const supervisor = seam?.supervisor ?? { connect: () => false };
   broker = new ConnectBroker<MessagePortMain>({
@@ -167,8 +178,8 @@ async function ready(): Promise<void> {
   const drawn = projectDialogs<BrowserWindow>({
     windowFor: liveWindow,
     isFocused: (w) => w.isFocused(),
-    showOpenDialog: (w, options) => dialog.showOpenDialog(w, { properties: [...options.properties] }),
-    showMessageBox: (w, options) => dialog.showMessageBox(w, options),
+    showOpenDialog: (w, options) => (__AXIS_SMOKE_BUILD__ && scripted !== undefined ? scripted.showOpenDialog() : dialog.showOpenDialog(w, { properties: [...options.properties] })),
+    showMessageBox: (w, options) => (__AXIS_SMOKE_BUILD__ && scripted !== undefined ? scripted.showProjectBox(w, options) : dialog.showMessageBox(w, options)),
   });
   const live = seam;
   projects = live === undefined ? undefined : createOwnProjectActions({
@@ -201,6 +212,16 @@ async function ready(): Promise<void> {
     openExternal: (href) => shell.openExternal(href),
   });
   registerOpenExternal({ ipcMain, registry, opener });
+  const ender = lifetimeEnder({
+    abort: [(windowId) => seam?.answers.windowClosed(windowId), (windowId) => opener.windowClosed(windowId), (windowId) => actions?.windowEnded(windowId)],
+    post: (windowId, epoch) => seamEvent({ kind: "window_gone", epoch, posted: gone?.windowGone(windowId, epoch) === true }),
+  });
+  if (__AXIS_SMOKE_BUILD__ && scripted !== undefined) {
+    endLifetime = (windowId) => {
+      const ended = registry.endEpoch(windowId);
+      if (ended !== undefined) ender(windowId, ended);
+    };
+  }
   const { id, window: win } = await openAppWindow({
     create: (options: Electron.BrowserWindowConstructorOptions) => {
       const w = new BrowserWindow(options);
@@ -211,10 +232,7 @@ async function ready(): Promise<void> {
     registry,
     // OS-3.2b: an ended lifetime (a reload, a dead renderer, the close) aborts that window's open dialogs first, so an answer
     // given after the end is never applied; then the daemon hears window.gone.
-    gone: lifetimeEnder({
-      abort: [(windowId) => seam?.answers.windowClosed(windowId), (windowId) => opener.windowClosed(windowId), (windowId) => actions?.windowEnded(windowId)],
-      post: (windowId, epoch) => seamEvent({ kind: "window_gone", epoch, posted: gone?.windowGone(windowId, epoch) === true }),
-    }),
+    gone: ender,
     onEvent: log,
   });
   windows.set(id, win);
@@ -229,6 +247,7 @@ async function ready(): Promise<void> {
       safeStorage,
       daemonReady: () => seam?.supervisor.state() === "running",
       events: () => seamEvents,
+      ...(scripted === undefined ? {} : { scripted }), // inside the smoke-only branch
       unregistered: async () => {
         const second = new BrowserWindow({ ...mainWindowOptions(dir, "dark", PACKAGED), show: false });
         await second.loadURL(APP_URL);

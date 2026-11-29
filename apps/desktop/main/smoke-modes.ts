@@ -3,9 +3,12 @@
 // this file behind the bundler's `__AXIS_SMOKE_BUILD__` define, so the production bundle holds none of it (test/bundle.test.mjs
 // proves no probe marker is in it). Each mode drives the page through its own preload API only.
 // - "anchor": the anchor cipher probe (smoke/anchor-cipher.test.mjs), before any window;
-// - "1": the mount report; "boundary": also the boundary probe; "connect": the connect probe; "tier4": the tier-4 probe.
+// - "1": the mount report; "boundary": also the boundary probe; "connect": the connect probe; "tier4": the tier-4 probe;
+// - "projects": the project actions' tier-4 cases (projects-probe.ts), with main's scripted dialog port.
 import type { AnchorCipher } from "@axis/daemon-host/main";
 import type { BrowserWindow } from "electron";
+import { randomUUID } from "node:crypto";
+import type { ScriptedDialogs } from "./projects-probe.js";
 import { PAGE_PROBE, smokeLine, smokeReport } from "./smoke.js";
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -37,6 +40,8 @@ export interface WindowModeDeps {
   readonly daemonReady: () => boolean;
   readonly events: () => ReadonlyArray<Record<string, unknown>>;
   readonly unregistered: () => Promise<BrowserWindow>;
+  /** OS-3b: main's scripted dialog port, present only in the "projects" mode. */
+  readonly scripted?: ScriptedDialogs;
 }
 
 export async function windowModes(d: WindowModeDeps): Promise<void> {
@@ -54,6 +59,30 @@ export async function windowModes(d: WindowModeDeps): Promise<void> {
       early: (report) => void process.stdout.write(`${TIER4_MARKER}_START ${JSON.stringify(report)}\n`),
     });
     process.stdout.write(`${TIER4_MARKER} ${JSON.stringify(result)}\n`);
+    app.quit();
+    return;
+  }
+  if (d.mode === "projects" && d.scripted !== undefined) {
+    const { PROJECTS_MARKER, runProjectsProbe } = await import("./projects-probe.js");
+    const repos = JSON.parse(process.env.AXIS_DESKTOP_PROJECTS ?? "{}") as { untrusted: string; trusted: string };
+    const result = await runProjectsProbe({
+      contents: win.webContents,
+      focus: () => {
+        if (!win.isVisible()) win.show();
+        win.moveTop();
+        win.focus();
+        win.webContents.focus();
+      },
+      scripted: d.scripted,
+      repos,
+      backend: d.platform === "linux" ? d.safeStorage.getSelectedStorageBackend() : "os",
+      daemonReady: d.daemonReady,
+      events: d.events,
+      newKey: () => randomUUID(),
+      wait,
+    });
+    process.stdout.write(`${PROJECTS_MARKER} ${JSON.stringify(result)}
+`);
     app.quit();
     return;
   }

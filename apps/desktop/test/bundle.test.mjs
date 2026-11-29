@@ -147,7 +147,7 @@ test("the bundle is the same whatever directory it is built from (absWorkingDir)
 
 // OS-3.2b review: a release build has no behaviour an environment variable can select. The production main holds none of the
 // smoke modes or probes; the smoke bundle does (a positive control, so a renamed marker cannot make this pass vacuously).
-const PROBE_MARKERS = ["AXIS_DESKTOP_SMOKE", "AXIS_DESKTOP_CONNECT", "AXIS_DESKTOP_TIER4", "AXIS_DESKTOP_BOUNDARY", "AXIS_DESKTOP_ANCHOR", "runConnectProbe", "runTier4Probe", "runBoundaryProbe", "windowModes", "anchorMode"];
+const PROBE_MARKERS = ["AXIS_DESKTOP_SMOKE", "AXIS_DESKTOP_CONNECT", "AXIS_DESKTOP_TIER4", "AXIS_DESKTOP_BOUNDARY", "AXIS_DESKTOP_ANCHOR", "runConnectProbe", "runTier4Probe", "runBoundaryProbe", "windowModes", "anchorMode", "AXIS_DESKTOP_PROJECTS", "runProjectsProbe", "createScriptedDialogs", "showNativeBox", "armTrustFlip"];
 test("the production main bundle holds no smoke mode or probe; the smoke bundle does", async () => {
   const prod = readFileSync(join(out, "main.cjs"), "utf8");
   for (const m of PROBE_MARKERS) assert.equal(prod.includes(m), false, `production main.cjs contains ${m}`);
