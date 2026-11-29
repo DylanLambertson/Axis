@@ -7,6 +7,9 @@ import {
   filesReasonSchema,
   lookupMethod,
   MAX_FILES_CURSOR,
+  MAX_FILES_DISPLAY_NAME,
+  MAX_FILES_RULE_LABEL,
+  inspectMessage,
   MAX_FILES_PAGE,
   MAX_FILES_TEXT_BYTES,
 } from "../src/index.js";
@@ -14,6 +17,8 @@ import type { Sample } from "./suite.js";
 import { accepts, rejects, runSuite, schemaOf } from "./suite.js";
 
 const T = { workspaceId: "ws-1" };
+/** The worst-case list reply measured by the message walk (bytes), pinned; the contract states it (section 4). */
+const WORST_LIST_BYTES = 978_558;
 const V = "a".repeat(64);
 const D = `sha256:${"b".repeat(64)}`;
 const CUR = `f1.${"c".repeat(32)}.${"d".repeat(16)}.${"e".repeat(20)}`;
@@ -84,6 +89,7 @@ test("request paths: the repository-relative rules, 4,096 bytes, 256 segments, 2
   const wide = (extra: string) => [...Array.from({ length: 16 }, () => "\u00e9".repeat(120)), "\u00e9".repeat(120) + extra].join("/");
   accepts(req("stat"), { target: T, path: wide("") }, "4,096 bytes of two-byte characters");
   rejects(req("stat"), { target: T, path: wide("\u00e9") }, "4,098 bytes in only 2,057 characters");
+  rejects(req("stat"), { target: T, path: wide("x") }, "exactly 4,097 bytes in 2,057 characters");
 });
 
 test("reveal is only true", () => {
@@ -108,11 +114,39 @@ test("entries: names the client can send back, consistent flags, at most 500", (
   rejects(res("list"), { entries: [entry({ name: "x\u001b" })] }, "a raw control in a name");
   rejects(res("list"), { entries: [entry({ displayName: "x\u202e" })] }, "a raw bidi control in a display name");
   rejects(res("list"), { entries: [entry({ kind: "dir" })] }, "a size on a directory");
-  rejects(res("list"), { entries: [entry({ kind: "symlink", size: undefined, executable: undefined })] }, "a symlink without escapes");
+  const link = { name: "l", displayName: "l", addressable: true, kind: "symlink", sensitive: false, protectedPath: false, protectedRules: [] };
+  accepts(res("list"), { entries: [{ ...link, escapes: false }] }, "a symlink with escapes (the control)");
+  rejects(res("list"), { entries: [link] }, "a symlink without escapes");
+  rejects(res("list"), { entries: [entry({ escapes: false })] }, "escapes on a file");
   rejects(res("list"), { entries: [entry({ protectedPath: true })] }, "protected without rules");
   const many = Array.from({ length: MAX_FILES_PAGE }, (_, i) => entry({ name: `f${i}`, displayName: `f${i}` }));
   accepts(res("list"), { entries: many }, "500 entries");
   rejects(res("list"), { entries: [...many, entry()] }, "501 entries");
+});
+
+test("a worst-case 500-entry list fits the message walk with a pinned margin", () => {
+  // Every field at its bound: a 255-byte name, a 255-unit display name of three-byte characters, four 64-unit three-byte
+  // rule labels, the largest size, and a maximum cursor.
+  const wideName = (i: number) => `${String(i).padStart(3, "0")}${"a".repeat(252)}`;
+  const label = "\u4e2d".repeat(MAX_FILES_RULE_LABEL);
+  const entries = Array.from({ length: MAX_FILES_PAGE }, (_, i) => ({
+    name: wideName(i), displayName: "\u4e2d".repeat(MAX_FILES_DISPLAY_NAME), addressable: true, kind: "file", size: Number.MAX_SAFE_INTEGER,
+    executable: true, sensitive: true, protectedPath: true, protectedRules: [label, label, label, label],
+  }));
+  const reply = { entries, nextCursor: `f1.${"c".repeat(32)}.${"d".repeat(16)}.${"A".repeat(1366)}` };
+  accepts(res("list"), reply, "the worst case");
+  const envelope = { v: 1, id: "q".repeat(64), ok: true, result: reply };
+  // The smallest byte budget that still admits it: the margin under the 1 MiB message is pinned.
+  let lo = 0;
+  let hi = 1_048_576;
+  assert.equal(inspectMessage(envelope).ok, true);
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (inspectMessage(envelope, { maxBytes: mid }).ok) hi = mid;
+    else lo = mid + 1;
+  }
+  assert.ok(lo <= WORST_LIST_BYTES, `the worst case needs ${lo} bytes, over the pinned ${WORST_LIST_BYTES}`);
+  assert.ok(1_048_576 - lo >= 60_000, `margin ${1_048_576 - lo} bytes`);
 });
 
 test("stat: no times, no inode, no target path; targetInside exactly for a symlink", () => {
