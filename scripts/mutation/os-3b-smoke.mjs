@@ -17,7 +17,8 @@ const SMOKE = [`${root}/apps/desktop/smoke/${process.env.AXIS_OS3B_SMOKE_FILE ??
 const F = { main: `${APP}/main.cjs`, daemon: `${APP}/daemon-entry.cjs` };
 const T = { main: SMOKE, daemon: SMOKE };
 const M = [
-  ["main", "(c) the trust flip does not end the lifetime (T3 never flips)", "flipped++, end(windowId), flipAnswer", "flipped++, flipAnswer"],
+  ["main", "(c) the trust flip does not end the epoch (T3 never flips)", "flipped++, end(windowId), flipAnswer", "flipped++, flipAnswer"],
+  ["daemon", "(c) the gate ignores main's T3 answer", "{ windowEpoch } : {} }, { signal: signal2 });", "{ windowEpoch } : {} }, { signal: signal2 }).catch(() => undefined);"],
   ["daemon", "(b) the pre-check ignores an untrusted project", "  if (row4.trusted !== true)\n    return false;\n", ""],
   ["daemon", "(b) no pre-check at all", "precheckingRegistrar(createHandlerRegistrar(daemon, services.anchors), { journal, trust: services.trust }, RULES3)", "createHandlerRegistrar(daemon, services.anchors)"],
 ];

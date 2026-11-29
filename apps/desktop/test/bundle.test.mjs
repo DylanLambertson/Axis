@@ -159,11 +159,14 @@ const PROBE_MARKERS = ["AXIS_DESKTOP_SMOKE", "AXIS_DESKTOP_CONNECT", "AXIS_DESKT
 test("the production main bundle holds no smoke mode or probe; the smoke bundle does", async () => {
   const prod = readFileSync(join(out, "main.cjs"), "utf8");
   for (const m of PROBE_MARKERS) assert.equal(prod.includes(m), false, `production main.cjs contains ${m}`);
+  // OS-3b: no use of the scripted dialog port survives in production (every use is guarded by the smoke-build define).
+  assert.equal(prod.includes("scripted."), false, "production main.cjs uses the scripted dialog port");
   const smokeOut = mkdtempSync(join(tmpdir(), "axis-desktop-smoke-bundle-"));
   try {
     await bundle(smokeOut, { smoke: true });
     const smoke = readFileSync(join(smokeOut, "main.cjs"), "utf8");
-    for (const m of ["AXIS_DESKTOP_SMOKE", "AXIS_DESKTOP_CONNECT", "AXIS_DESKTOP_TIER4", "windowModes"]) assert.ok(smoke.includes(m), `the smoke bundle holds ${m}`);
+    // Every marker, so a renamed probe symbol cannot make the production check above pass vacuously.
+    for (const m of PROBE_MARKERS) assert.ok(smoke.includes(m), `the smoke bundle holds ${m}`);
   } finally {
     rmSync(smokeOut, { recursive: true, force: true });
   }

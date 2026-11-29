@@ -3,11 +3,14 @@
 // runs main/projects-probe.ts with main's SCRIPTED dialog port (smoke bundle only: the picker and the boxes are scripted; the queue,
 // main's realpath, the button mapping, the sender checks, the daemon and its gate are real).
 // - (b) a registered, UNTRUSTED project's tasks.start is refused untrusted_project, and no native dialog is drawn;
-// - a trusted project's tasks.start reaches main's native dialog;
-// - (a) a tier-4 call the ending document posts as it unloads draws no dialog;
-// - (c) a push whose native confirmation was spent is refused when the window's lifetime ends at main's trust.check: the bare
-//   remote receives nothing. (The remote check alone is not the proof: the gate's own trust.check, asked after the spend and
-//   answered false, is.)
+// - a trusted project's tasks.start, with a worker the handler would use, reaches main's native dialog;
+// - (a) an OBSERVATION: a tier-4 call the ending document posts as it unloads draws no dialog. Its delivery is not proven here;
+//   the accept guard is pinned at unit level (window-epochs.test.ts "the verifier refuses an ended epoch");
+// - (c) a push whose native confirmation was SPENT: the gate asks main's trust.check after the spend, main answers false because
+//   the window's epoch ended in its registry (no window.gone, so the daemon keeps the connection and only T3 can refuse), and the
+//   gate refuses E_CONFLICT untrusted, which reaches the page. T3-false-refuses is also pinned at unit level (project-trust.test.ts
+//   "each condition refuses on its own"). The bare remote is checked too, but it is not the proof: in this harness an unrefused
+//   push still fails at the git runner.
 // Needs an unlocked secret service (AXIS_SMOKE_KEYRING=unlocked: the keyring job), a display (xvfb-run) and git; not `npm test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -75,6 +78,7 @@ test("the project actions' tier-4 cases: untrusted no dialog, trusted reaches it
     assert.equal(p.b.start.details?.reason, "untrusted_project", log);
     assert.equal(p.b.native, 0, `(b) no native dialog for a call that cannot succeed${log}`);
     // The trusted project's tasks.start reaches main's native dialog (the positive control of (b)).
+    assert.deepEqual([p.d.home, p.d.agent], [true, true], `a real worker for the trusted project${log}`);
     assert.equal(p.d.start.code, "E_APPROVAL_REQUIRED", log);
     assert.equal(p.d.native, 1, `a trusted project's tasks.start draws main's dialog${log}`);
     // (a) the ending document's last tier-4 call draws nothing.
@@ -87,9 +91,11 @@ test("the project actions' tier-4 cases: untrusted no dialog, trusted reaches it
     assert.equal(p.c.shown, true, log);
     assert.equal(p.c.resolved, true, log);
     assert.equal(p.c.flipped, 1, `(c) main's trust.check was asked after the confirmation was spent (the call reached the gate)${log}`);
-    assert.equal(p.c.flipAnswer, false, `(c) and answered false once the lifetime ended: T3 flipped between the spend and the gate${log}`);
-    assert.notEqual(p.c.retried.ok, true, `(c) the push was not served${log}`);
+    assert.equal(p.c.flipAnswer, false, `(c) and answered false once the epoch ended: T3 flipped between the spend and the gate${log}`);
+    assert.deepEqual([p.c.retried.code, p.c.retried.details?.reason], ["E_CONFLICT", "untrusted"], `(c) the gate's own refusal, answered to the page${log}`);
     assert.equal(git(bare, "for-each-ref").trim(), "", `(c) the bare remote received nothing${log}`);
+    // Every native dialog drawn: (d) one and (c) one; none for (b) or (a).
+    assert.equal(p.nativeTotal, 2, `exactly two native dialogs in the whole run${log}`);
     // Observed, never asserted: whether Electron settles a real folder picker when its window is destroyed (RR-114).
     console.log(`picker on a destroyed window: ${JSON.stringify(p.pickerOnClose)}`);
     assert.equal(r.status, 0, `main quit cleanly\n${out}`);

@@ -7,7 +7,10 @@ import type { AnchorHead, AnchorRead, AnchorStore } from "../src/main/anchor-sto
 import { createMainAnswers, type MainAnswerEvent, type MainAnswersOptions } from "../src/main/answers.js";
 import type { SettingInspect } from "../src/main/settings-scope.js";
 
-/** The Code OSS shell's Workspace Trust source, as the overlay builds it (trustSource in axisMainPorts.ts). */
+/**
+ * The Code OSS shell's Workspace Trust source, a COPY of how the overlay builds it (trustSource in axisMainPorts.ts); the overlay's
+ * own workspaceTrusted is pinned by the regex in test/code-oss/main-seam.test.mjs.
+ */
 const wt = (model: () => string | undefined, platform: "linux" | "win32" | "darwin" = "linux") => ({ pathTrusted: (path: string) => isPathTrusted(path, trustedFolders(model(), platform), platform) });
 
 const H = (c: string): string => c.repeat(64);
@@ -328,6 +331,14 @@ test("trust.check: true only for a live window and a project path (sent by the h
   const dotted = rig(new Store({ kind: "absent" }), { trust: wt(() => JSON.stringify({ uriTrustInfo: [{ uri: "file:///home/u/src", trusted: true }] })) });
   dotted.ask(check({ projectPath: "/home/u/src/../../etc" }));
   assert.equal(dotted.replies[0]!["trusted"], false, "a path with .. segments is never trusted");
+});
+
+test("trust.check: only a boolean true from the path check trusts (undefined, a string, a number and an object never do)", () => {
+  for (const answer of [undefined, "yes", 1, {}, null] as unknown[]) {
+    const x = rig(new Store({ kind: "absent" }), { trust: { pathTrusted: () => answer as boolean } });
+    x.ask(check());
+    assert.equal(x.replies[0]!["trusted"], false, JSON.stringify(answer));
+  }
 });
 
 test("trust.check: Windows and macOS compare without case, Linux with", async () => {

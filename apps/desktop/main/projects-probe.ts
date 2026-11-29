@@ -5,13 +5,14 @@
 //
 // The SCRIPTED DIALOG PORT replaces only the drawing: the folder picker, the project dialogs' and the native confirmation's
 // `showMessageBox`. The queue, the life and binding checks, main's realpath, the button mapping, the sender checks and the daemon
-// stay real. It also scripts the tier-4 case (c): one `trust.check` that ends the window's lifetime (the registry's epoch end and
-// the same lifetime ender main uses) before main answers it, from the real state.
+// stay real. It also scripts the tier-4 case (c): one `trust.check` before which the window's epoch ends in main's registry only
+// (no window.gone, so the daemon keeps the connection and only main's T3 answer can refuse), answered from the real state.
 //
 // The cases: (b) a registered, UNTRUSTED project's tasks.start is refused untrusted_project with NO native dialog; (d) a trusted
-// project's tasks.start reaches the native dialog; (a) a tier-4 call the ending document posts as it unloads draws no dialog;
-// (c) a push whose confirmation was SPENT is refused at the gate when the window's lifetime ends at main's trust.check (the test
-// proves the bare remote received nothing). Main prints one line `AXIS_DESKTOP_PROJECTS <json>`.
+// project's tasks.start with a real worker reaches the native dialog; (a) a tier-4 call the ending document posts as it unloads
+// draws no dialog (an observation: its delivery is not proven here; the accept guard is pinned at unit level); (c) a push whose
+// confirmation was SPENT asks main's trust.check after the spend, main answers false once the epoch ended, and the gate refuses
+// the call E_CONFLICT untrusted. Main prints one line `AXIS_DESKTOP_PROJECTS <json>`.
 
 export const PROJECTS_MARKER = "AXIS_DESKTOP_PROJECTS";
 
@@ -102,7 +103,7 @@ const PAGE_CONNECT = `new Promise((res) => {
       if (w) { window.__axisWait.delete(v.id); w(v); }
     };
     port.start();
-    port.postMessage({ type: "hello", protocolVersions: [1], contracts: ["axis.tasks", "axis.worktrees", "axis.git", "axis.approvals"].map((id) => ({ id, versions: [1] })) });
+    port.postMessage({ type: "hello", protocolVersions: [1], contracts: ["axis.tasks", "axis.worktrees", "axis.git", "axis.approvals", "axis.agents"].map((id) => ({ id, versions: [1] })) });
   });
   window.axis.connect(n);
 })`;
@@ -160,7 +161,7 @@ export async function runProjectsProbe(d: ProjectsProbeDeps): Promise<Record<str
     const t = (c["result"] as { task?: { taskId: string; lastSeq: number } } | undefined)?.task;
     return { taskId: t?.taskId ?? "missing", seq: t?.lastSeq ?? 1 };
   };
-  const start = (t: { taskId: string; seq: number }, n: string) => js(pageCall(`start-${n}`, "axis.tasks", "start", { taskId: t.taskId, worker: "w-none", seq: t.seq, promptDigest: "0".repeat(64) }, d.newKey()));
+  const start = (t: { taskId: string; seq: number }, n: string, worker = "w-none") => js(pageCall(`start-${n}`, "axis.tasks", "start", { taskId: t.taskId, worker, seq: t.seq, promptDigest: "0".repeat(64) }, d.newKey()));
 
   r.daemonReady = await until(d.daemonReady, 60_000);
   r.connect = await js(PAGE_CONNECT);
@@ -174,8 +175,14 @@ export async function runProjectsProbe(d: ProjectsProbeDeps): Promise<Record<str
   const t = await add(d.repos.trusted, 2, "pt");
   r.trusted = t;
   const tt = await task(t.status["projectId"], "t");
+  // A worker the handler would use: a composer agent whose home is a worktree of the trusted project.
+  const home = await js(pageCall("home", "axis.worktrees", "create", { projectId: t.status["projectId"], name: "Worker home" }, d.newKey()));
+  const agent = await js(pageCall("agent", "axis.agents", "create", { projectId: t.status["projectId"], name: "Planner", launch: { kind: "composer", connection: "conn", modelId: "m", mode: "agent" }, home: { existing: (home["result"] as { id?: string } | undefined)?.id } }, d.newKey()));
+  const workerId = (agent["result"] as { agent?: { id: string } } | undefined)?.agent?.id ?? "missing";
   const nativeD = s.stats().native;
-  r.d = { start: await start(tt, "t"), native: s.stats().native - nativeD };
+  const dStart = await start(tt, "t", workerId);
+  await until(() => s.stats().native > nativeD, 20_000);
+  r.d = { home: home["ok"], agent: agent["ok"], start: dStart, native: s.stats().native - nativeD };
   // (a) the ending document posts a tier-4 call as it unloads: no dialog is drawn for it.
   await js(pageOnUnload({ taskId: tt.taskId, worker: "w-none", seq: tt.seq, promptDigest: "0".repeat(64) }, d.newKey()));
   const nativeA = s.stats().native;
@@ -203,6 +210,7 @@ export async function runProjectsProbe(d: ProjectsProbeDeps): Promise<Record<str
   s.armTrustFlip();
   const retried = await js(pageCall("push-2", "axis.git", "push", { ...request, approval: { challengeId: challenge?.challengeId } }, key, 10_000));
   r.c = { ws: ws["ok"], plan: plan["ok"], asked: asked["code"], shown, resolved: resolved["ok"], retried, flipped: s.stats().flipped, flipAnswer: s.stats().flipAnswer };
+  r.nativeTotal = s.stats().native;
   r.drawn = s.stats().drawn;
   r.events = d.events().filter((e) => e["kind"] === "native" || e["kind"] === "window_gone" || e["kind"] === "projects");
   return r;

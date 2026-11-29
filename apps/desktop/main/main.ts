@@ -138,7 +138,10 @@ async function ready(): Promise<void> {
   const dir = bundleDir();
   // OS-3b §9: the scripted dialog port, in the smoke bundle only (the define is false elsewhere, so this is removed).
   const scripted = __AXIS_SMOKE_BUILD__ && SMOKE === "projects" ? (await import("./projects-probe.js")).createScriptedDialogs() : undefined;
-  /** Ends a window's lifetime as its own events would (the registry's epoch end, then the lifetime ender): the smoke's case (c). */
+  /**
+   * The smoke's case (c): the window's epoch ends in main's registry ONLY (no window.gone, so the daemon keeps the connection):
+   * then only main's trust.check answer (T3) can refuse the call, and its refusal reaches the page.
+   */
   let endLifetime: (id: number) => void = () => undefined;
   const registry = new WindowRegistry();
   const windows = new Map<number, BrowserWindow>();
@@ -218,10 +221,7 @@ async function ready(): Promise<void> {
     post: (windowId, epoch) => seamEvent({ kind: "window_gone", epoch, posted: gone?.windowGone(windowId, epoch) === true }),
   });
   if (__AXIS_SMOKE_BUILD__ && scripted !== undefined) {
-    endLifetime = (windowId) => {
-      const ended = registry.endEpoch(windowId);
-      if (ended !== undefined) ender(windowId, ended);
-    };
+    endLifetime = (windowId) => void registry.endEpoch(windowId);
   }
   const { id, window: win } = await openAppWindow({
     create: (options: Electron.BrowserWindowConstructorOptions) => {
