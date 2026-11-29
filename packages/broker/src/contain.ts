@@ -270,6 +270,8 @@ export async function readContained(deps: ContainDeps, worktreeId: string, path:
 }
 
 export async function writeContained(deps: ContainDeps, worktreeId: string, path: string, data: Uint8Array, o: WriteOptions): Promise<{ readonly bytes: number; readonly rel: string }> {
+  // The composer's path-based writer; an anchored root (DC-1a) is never given to it (DC-4a brings an anchored writer).
+  if (deps.anchor !== undefined) throw invalid("invalid-call", "the writer does not take an anchored root");
   const max = checkLimit(o.maxBytes);
   if (!(data instanceof Uint8Array) || data.length > max) throw denied("too-large", "the content is larger than the limit");
   cancelled(o.signal);

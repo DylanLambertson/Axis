@@ -4,7 +4,7 @@
 // realpath reads the magic link as a string, so it would follow a rename). Links are read as text and walked again.
 import { posix } from "node:path";
 import type { RootAnchor } from "./anchor.js";
-import { BrokerError, denied } from "./errors.js";
+import { BrokerError, denied, invalid } from "./errors.js";
 import type { BrokerDir, BrokerFs, FileStat } from "./fs.js";
 
 /** Most links one walk follows. */
@@ -95,6 +95,10 @@ function mapFs(e: unknown): never {
 export async function walkAnchored(fs: BrokerFs, anchor: RootAnchor, registeredRoot: string, segments: readonly string[], followFinal: boolean): Promise<Walked> {
   const { openDir, readlink } = fs;
   if (openDir === undefined || readlink === undefined) throw anchorUnavailable();
+  // A name of the walk is one directory entry: never empty, ".", "..", or with a slash or NUL (later callers too).
+  if (segments.some((n) => n === "" || n === "." || n === ".." || n.includes("/") || n.includes("\0"))) {
+    throw invalid("invalid-path", "a path segment is not a name");
+  }
   let segs = [...segments];
   for (let hops = 0; ; hops++) {
     if (hops > MAX_LINK_HOPS) throw denied("symlink-escape", "too many symlinks");

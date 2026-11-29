@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 import { constants, realpath as realpathCb } from "node:fs";
-import { link as linkP, lstat as lstatP, open as openP, opendir, readlink, realpath as realpathP, rename as renameP, unlink as unlinkP } from "node:fs/promises";
+import { link as linkP, lstat as lstatP, open as openP, opendir, readlink, rename as renameP, unlink as unlinkP } from "node:fs/promises";
 
 export type FileKind = "file" | "dir" | "symlink" | "other";
 export interface FileStat {
@@ -46,8 +46,6 @@ export interface BrokerDir {
   childBase(): string | undefined;
   /** `lstat` of a child, never following it: through the descriptor on Linux, by path elsewhere. */
   lstatChild(raw: Buffer): Promise<FileStat>;
-  /** The real path of a child (to judge a symlink), through the descriptor on Linux. */
-  realpathChild(raw: Buffer): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -128,9 +126,6 @@ export const nodeBrokerFs: BrokerFs = {
       },
       async lstatChild(raw) {
         return toStat((await lstatP(child(raw), { bigint: true })) as unknown as Stats);
-      },
-      async realpathChild(raw) {
-        return await realpathP(child(raw));
       },
       close: () => fh.close(),
     };

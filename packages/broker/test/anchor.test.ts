@@ -214,8 +214,8 @@ test("the anchor is checked on every use: a reused descriptor number with B at t
   const { openContained } = await import("../src/index.js");
   assert.equal(await reason(openContained(deps, target, "read")), "root-moved");
   assert.equal(await reason(readContained(deps, "wt1", "f.txt", { maxBytes: 100 })), "root-moved");
-  assert.equal(await reason(writeContained(deps, "wt1", "g.txt", Buffer.from("x"), { mode: "create", maxBytes: 10 })), "root-moved");
-  assert.equal(existsSync(join(w.wt, "g.txt")), false, "nothing written into B");
+  assert.equal(await reason(openContained(deps, await resolveTarget({ registry: w.registry, fs: nodeBrokerFs }, "wt1", "g.txt", "create"), "create")), "root-moved");
+  assert.equal(existsSync(join(w.wt, "g.txt")), false, "nothing created in B");
 });
 
 test("a closed anchor or an unusable /proc refuses as unavailable, with no fallback to a path lookup", { skip }, async () => {
@@ -270,4 +270,66 @@ test("without an anchor nothing changes: the composer's and the CLI's results st
     symlinkSync(join(w.wt, "src"), join(w.wt, "srclink"));
     assert.equal((await readContained(deps, "wt1", "srclink/a.txt", { maxBytes: 100 })).toString(), "plain", "an internal parent link is still followed without an anchor");
   }
+});
+
+test("the legacy writers refuse an anchor before any file system effect", async () => {
+  const w = world();
+  const fake: RootAnchor = { fd: 99, id: "0:0", live: () => true, enter: () => () => undefined };
+  const rec = recording();
+  const deps = { registry: w.registry, fs: rec.fs, anchor: fake };
+  assert.equal(await reason(writeContained(deps, "wt1", "a.txt", Buffer.from("x"), { mode: "create", maxBytes: 10 })), "invalid-call");
+  assert.equal(await reason(swapContained(deps, "wt1", "a.txt", Buffer.from("x"), { base: "absent", maxBytes: 10 })), "invalid-call");
+  assert.deepEqual(rec.calls, [], "refused before touching the file system");
+});
+
+test("a sibling sharing the root's prefix is outside: an absolute link to <root>-evil is refused", { skip: skipLinks }, async () => {
+  const w = world();
+  mkdirSync(`${w.wt}-evil`);
+  writeFileSync(join(`${w.wt}-evil`, "x"), "EVIL");
+  symlinkSync(join(`${w.wt}-evil`, "x"), join(w.wt, "sib.txt"));
+  const a = anchorOf(w.wt);
+  assert.equal(await reason(readContained({ registry: w.registry, fs: nodeBrokerFs, anchor: a }, "wt1", "sib.txt", { maxBytes: 10 })), "symlink-escape");
+});
+
+test("a chain of 40 final links is followed, 41 is refused", { skip: skipLinks }, async () => {
+  const w = world();
+  writeFileSync(join(w.wt, "end.txt"), "END");
+  const chain = (n: number, tag: string): string => {
+    let next = "end.txt";
+    for (let i = n - 1; i >= 0; i--) {
+      const name = `${tag}${i}`;
+      symlinkSync(next, join(w.wt, name));
+      next = name;
+    }
+    return next;
+  };
+  const a = anchorOf(w.wt);
+  const deps = { registry: w.registry, fs: nodeBrokerFs, anchor: a };
+  assert.equal((await readContained(deps, "wt1", chain(40, "a"), { maxBytes: 10 })).toString(), "END", "40 links");
+  assert.equal(await reason(readContained(deps, "wt1", chain(41, "b"), { maxBytes: 10 })), "symlink-escape", "41 links");
+});
+
+test("a final link swapped in before an anchored create is refused and creates nothing at its target", { skip: skipLinks }, async () => {
+  const w = world();
+  mkdirSync(join(w.wt, "sub"));
+  const a = anchorOf(w.wt);
+  const deps = { registry: w.registry, fs: nodeBrokerFs, anchor: a };
+  const target = await resolveTarget(deps, "wt1", "new.txt", "create");
+  symlinkSync("sub/created.txt", join(w.wt, "new.txt"));
+  const { openContained } = await import("../src/index.js");
+  assert.notEqual(await reason(openContained(deps, target, "create")), "no-error");
+  assert.equal(existsSync(join(w.wt, "sub", "created.txt")), false, "nothing created where the link points");
+});
+
+test("an owner that closes right after the open is reported as anchor-closed, not as a swap", { skip }, async () => {
+  const w = world();
+  writeFileSync(join(w.wt, "a.txt"), "x");
+  const a = anchorOf(w.wt);
+  const n = nodeBrokerFs as Required<BrokerFs>;
+  const fs: BrokerFs = { ...n, open: async (p, m) => {
+    const f = await n.open(p, m);
+    a.close();
+    return f;
+  } };
+  assert.deepEqual(await refusal(readContained({ registry: w.registry, fs, anchor: a }, "wt1", "a.txt", { maxBytes: 10 })), { reason: "anchor-closed", code: "E_UNAVAILABLE" });
 });

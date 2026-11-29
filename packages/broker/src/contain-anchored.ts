@@ -100,7 +100,9 @@ export async function openAnchored(deps: ContainDeps, target: ResolvedTarget, mo
       const st = await file.stat();
       if (st.kind !== "file") throw denied("not-regular", "the path is not a regular file");
       if (target.before !== undefined && target.before.id !== st.id) throw swapped("file");
-      const after = await viaAnchor(anchor, () => deps.fs.lstat(`${w.parentBase}/${w.name}`)).catch(() => {
+      const after = await viaAnchor(anchor, () => deps.fs.lstat(`${w.parentBase}/${w.name}`)).catch((e: unknown) => {
+        // An owner that closed right after the open reaches here as anchor-closed (E_UNAVAILABLE), not as a swap.
+        if (e instanceof BrokerError) throw e;
         throw swapped("file");
       });
       if (after.kind !== "file" || after.id !== st.id) throw swapped("file");
