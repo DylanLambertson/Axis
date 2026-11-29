@@ -234,6 +234,8 @@ const HOOK_REFUSAL_TEXT: Readonly<Partial<Record<ErrorCode, string>>> = {
   E_CONFLICT: "Request conflicts with current state",
   E_UNAVAILABLE: "Temporarily unavailable",
   E_INVALID_ARGUMENT: "Invalid request",
+  // OS-3b: the trust pre-check of a trust-gated tier-4 call refuses here, before any challenge or dialog.
+  E_POLICY_DENIED: "Not permitted",
 };
 const REASON_TOKEN = /^[a-z][a-z0-9_]{0,31}$/;
 

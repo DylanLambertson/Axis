@@ -14,13 +14,15 @@ async function ready(t: TestContext, options: Parameters<typeof rig>[0] = {}): P
   return r;
 }
 
-const CLOSED: ErrorCode[] = ["E_NOT_FOUND", "E_CONFLICT", "E_UNAVAILABLE", "E_INVALID_ARGUMENT"];
+// OS-3b: E_POLICY_DENIED joins them, so a trust pre-check in a content hook refuses before any challenge or dialog.
+const CLOSED: ErrorCode[] = ["E_NOT_FOUND", "E_CONFLICT", "E_UNAVAILABLE", "E_INVALID_ARGUMENT", "E_POLICY_DENIED"];
 const MESSAGE = "A run is active in /home/alice/acme-merger/ws-1.";
 const FIXED: Record<string, string> = {
   E_NOT_FOUND: "Not found",
   E_CONFLICT: "Request conflicts with current state",
   E_UNAVAILABLE: "Temporarily unavailable",
   E_INVALID_ARGUMENT: "Invalid request",
+  E_POLICY_DENIED: "Not permitted",
 };
 
 /** A hook that throws what `box.error` holds (when set), from the hook itself or from inside the lock. */
@@ -66,7 +68,7 @@ for (const where of ["hook", "lock"] as const) {
 }
 
 test("any other code from a content hook, and a plain Error, stay an opaque E_INTERNAL with content_hook_error", async (t) => {
-  const others: unknown[] = [new DaemonError("E_BACKPRESSURE", MESSAGE), new DaemonError("E_INTERNAL", MESSAGE), new DaemonError("E_POLICY_DENIED", MESSAGE), new Error(MESSAGE)];
+  const others: unknown[] = [new DaemonError("E_BACKPRESSURE", MESSAGE), new DaemonError("E_INTERNAL", MESSAGE), new Error(MESSAGE)];
   for (const error of others) {
     for (const where of ["hook", "lock"] as const) {
       const { gate, calls } = fakeGate();
@@ -84,7 +86,7 @@ test("any other code from a content hook, and a plain Error, stay an opaque E_IN
 });
 
 test("other codes and plain errors from a hook at execute time are E_INTERNAL with a content_hook_error row, nothing spent", async (t) => {
-  for (const error of [new DaemonError("E_BACKPRESSURE", MESSAGE), new DaemonError("E_POLICY_DENIED", MESSAGE), new Error(MESSAGE)]) {
+  for (const error of [new DaemonError("E_BACKPRESSURE", MESSAGE), new Error(MESSAGE)]) {
     for (const where of ["hook", "lock"] as const) {
       const { gate, calls } = fakeGate();
       const box: { error?: unknown } = {};

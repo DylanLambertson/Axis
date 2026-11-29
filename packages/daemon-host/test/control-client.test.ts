@@ -125,7 +125,7 @@ test("inbound events: init once, connect, trust.set, the project messages, shutd
   client.onInit((c) => seen.push(`init:${Object.keys(c).join(",")}`));
   client.onConnect((c) => seen.push(`connect:${c.cid}`));
   client.onTrustSet((m) => seen.push(`trust:${String(m.trusted)}`));
-  client.onProjects((m) => seen.push(`${m.type}:${m.path}`));
+  client.onProjects((m) => seen.push(`${m.type}:${"path" in m ? m.path : m.projectId}`));
   client.onShutdown(() => seen.push("shutdown"));
   client.onAnchorAck((s) => seen.push(`ack:${s}`));
   client.onWindowGone((m) => seen.push(`gone:${m.windowId}`));
@@ -135,7 +135,7 @@ test("inbound events: init once, connect, trust.set, the project messages, shutd
   b.send({ type: "connect", cid: "conn-0001", attestation: att });
   b.send({ type: "trust.set", windowId: "w", trusted: true });
   b.send({ type: "projects.inspect", requestId: "r0", path: "/p" });
-  b.send({ type: "projects.register", requestId: "r1", path: "/p", commonDir: "/p/.git", trusted: false });
+  b.send({ type: "projects.register", requestId: "r1", path: "/p", commonDir: "/p/.git", gitDirId: "1:2", trusted: false });
   b.send({ type: "projects.trust", requestId: "r2", projectId: "p-1", path: "/p", trusted: false });
   b.send({ type: "anchor.ack", seq: 4 });
   b.send({ type: "window.gone", windowId: "w3", epoch: 1 });

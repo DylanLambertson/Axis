@@ -26,7 +26,7 @@ import { createRemoteRunner, readRemote, REMOTE_TIMEOUT_MS, type RemoteReaderDep
  * Answers carry closed codes and reasons only; nothing the journal or the filesystem said is forwarded. `journal` is undefined
  * when degraded (nothing may write): every message is then `E_UNAVAILABLE`.
  */
-export type ProjectMessage = Extract<InboundMessage, { type: "projects.inspect" | "projects.register" | "projects.trust" }>;
+export type ProjectMessage = Extract<InboundMessage, { type: "projects.inspect" | "projects.register" | "projects.trust" | "projects.describe" }>;
 
 export interface ProjectControlDeps {
   readonly journal: Pick<Journal, "registerProject" | "setProjectTrust" | "getProject" | "listProjects"> | undefined;
@@ -144,6 +144,7 @@ export function createProjectControl(deps: ProjectControlDeps): { handle(message
       requestId: m.requestId,
       ok: true,
       commonDir: b.binding.commonDir,
+      gitDirId: b.binding.gitDirId,
       ...(registered === undefined ? {} : { registered: { projectId: registered.id, trusted: registered.trusted } }),
       remoteKnown: remote !== undefined,
       remote: remote?.remote ?? null,
@@ -155,7 +156,8 @@ export function createProjectControl(deps: ProjectControlDeps): { handle(message
     if (normalize(m.path) !== m.path) return fail("projects.result", m.requestId, { code: "E_INVALID_ARGUMENT" });
     const b = await bind(m.path);
     if (!b.ok) return fail("projects.result", m.requestId, refusal(b));
-    if (b.binding.commonDir !== m.commonDir) return fail("projects.result", m.requestId, { code: "E_INVALID_ARGUMENT", reason: "binding_changed" });
+    // OS-3b: the `.git` identity too, so a `.git` swapped between main's dialog and this write (same path, new inode) is refused.
+    if (b.binding.commonDir !== m.commonDir || b.binding.gitDirId !== m.gitDirId) return fail("projects.result", m.requestId, { code: "E_INVALID_ARGUMENT", reason: "binding_changed" });
     if (journal.listProjects().some((p) => p.path === m.path || p.commonDir === m.commonDir)) return fail("projects.result", m.requestId, { code: "E_CONFLICT" });
     const why = await excluded(m.path, journal);
     if (why !== undefined) return fail("projects.result", m.requestId, { code: why === "roots_unavailable" ? "E_UNAVAILABLE" : "E_INVALID_ARGUMENT", reason: why });
@@ -177,10 +179,10 @@ export function createProjectControl(deps: ProjectControlDeps): { handle(message
       }
       return send({ type: "projects.result", requestId: m.requestId, ok: true, projectId: row.id });
     }
-    if (m.commonDir === undefined) return fail("projects.result", m.requestId, { code: "E_INVALID_ARGUMENT" });
+    if (m.commonDir === undefined || m.gitDirId === undefined) return fail("projects.result", m.requestId, { code: "E_INVALID_ARGUMENT" });
     const b = await bind(row.path);
     if (!b.ok) return fail("projects.result", m.requestId, refusal(b));
-    if (b.binding.commonDir !== m.commonDir) return fail("projects.result", m.requestId, { code: "E_INVALID_ARGUMENT", reason: "binding_changed" });
+    if (b.binding.commonDir !== m.commonDir || b.binding.gitDirId !== m.gitDirId) return fail("projects.result", m.requestId, { code: "E_INVALID_ARGUMENT", reason: "binding_changed" });
     journal.setProjectTrust({ id: row.id, trusted: true, via: "dialog", commonDir: b.binding.commonDir, gitDirId: b.binding.gitDirId });
     send({ type: "projects.result", requestId: m.requestId, ok: true, projectId: row.id });
   }
@@ -189,7 +191,7 @@ export function createProjectControl(deps: ProjectControlDeps): { handle(message
   // folders could otherwise both pass (main sends one dialog at a time; this makes it true here as well).
   let queue: Promise<void> = Promise.resolve();
   let waiting = 0;
-  const one = async (m: ProjectMessage): Promise<void> => {
+  const one = async (m: Exclude<ProjectMessage, { type: "projects.describe" }>): Promise<void> => {
     const answer = m.type === "projects.inspect" ? "projects.inspected" : "projects.result";
     const journal = deps.journal;
     if (journal === undefined) return fail(answer, m.requestId, { code: "E_UNAVAILABLE" });
@@ -201,8 +203,29 @@ export function createProjectControl(deps: ProjectControlDeps): { handle(message
       fail(answer, m.requestId, failureOf(e));
     }
   };
+  /**
+   * OS-3b `projects.describe`: one registered project's name, path and trust, for main's `open` and its trust dialog. A read: it
+   * skips the queue. An unknown id and a missing journal answer `E_NOT_FOUND` and `E_UNAVAILABLE`, never echoing the id (the ids
+   * are public through `axis.projects/1.list`, so the answer reveals nothing beyond that list).
+   */
+  const describe = (m: Extract<ProjectMessage, { type: "projects.describe" }>): void => {
+    const journal = deps.journal;
+    let row: ReturnType<NonNullable<ProjectControlDeps["journal"]>["getProject"]> | undefined;
+    try {
+      row = journal?.getProject(m.projectId);
+    } catch {
+      return send({ type: "projects.described", requestId: m.requestId, ok: false, code: "E_UNAVAILABLE" });
+    }
+    if (journal === undefined) return send({ type: "projects.described", requestId: m.requestId, ok: false, code: "E_UNAVAILABLE" });
+    if (row === undefined) return send({ type: "projects.described", requestId: m.requestId, ok: false, code: "E_NOT_FOUND" });
+    send({ type: "projects.described", requestId: m.requestId, ok: true, name: row.displayName, path: row.path, trusted: row.trusted });
+  };
   return {
     handle(m) {
+      if (m.type === "projects.describe") {
+        describe(m);
+        return Promise.resolve();
+      }
       // A revoke only lowers privilege and must never be dropped: it is exempt from the bound (it still waits its turn).
       const revoke = m.type === "projects.trust" && !m.trusted;
       if (waiting >= MAX_PROJECT_MESSAGES && !revoke) {
