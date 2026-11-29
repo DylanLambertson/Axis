@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+// The discard core's publication order (DC-4c; docs/design/discard-hunks.md sections 9.1, 9.3 and 10.4): quotas before any
+// effect, the blobs before the journal, and ONE transaction holding the operation, its files and the start audit row, so
+// a sealed or failing audit records nothing; ids and counts only in the audit. Linux only.
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { AxisError } from "@axis/audit";
+import { createAuditSeal } from "../src/compose-parts.js";
+import { STORE_DIR } from "../src/bindings/backup-store.js";
+import { cleanup, coreRig, D, newDir } from "./discard-core-rig.js";
+import { releaseLocks } from "./backup-store-lock.js";
+
+const skip = process.platform === "linux" ? false : "the backup store needs /proc/self/fd (Linux)";
+after(() => {
+  releaseLocks();
+  cleanup();
+});
+const reason = async (p: Promise<unknown> | (() => unknown)): Promise<string> => {
+  try {
+    await (typeof p === "function" ? p() : p);
+    return "ok";
+  } catch (e) {
+    assert.ok(e instanceof AxisError, String(e));
+    return String(e.detail["reason"] ?? e.code);
+  }
+};
+const blobs = (dir: string): string[] => readdirSync(join(dir, STORE_DIR)).filter((n) => n.endsWith(".blob")).sort();
+const PRIVATE = "src/PRIVATE-MARKER.ts";
+
+test("a discard: the blobs, then one transaction with the operation, its files and a start row of ids and counts only", { skip }, async () => {
+  const r = await coreRig();
+  const { operationId, fileIds } = await r.core.beginDiscard({
+    workspaceId: r.workspace, hunkCount: 3, secretFindingCount: 2,
+    files: [{ path: PRIVATE, before: Buffer.from("the original"), afterDigest: D("discarded") }, { path: "b.ts", before: Buffer.from("b"), afterDigest: D("b2") }],
+  });
+  assert.deepEqual(blobs(r.dir), fileIds.map((f) => `${operationId}.${f}.blob`).sort());
+  const d = r.journal.discardReads.detail(operationId);
+  assert.deepEqual([d?.operation.state, d?.operation.secretInBackup, d?.files.length], ["open", true, 2]);
+  const [row] = r.rows();
+  assert.equal(row?.action, "worktree.discard_hunks");
+  assert.deepEqual(row?.payload, { workspaceId: r.workspace, operationId, fileCount: 2, hunkCount: 3, phase: "start", lostChangeCount: 0, secretFindingCount: 2 });
+  for (const f of fileIds) {
+    r.core.mark(operationId, f, "replacing");
+    r.core.mark(operationId, f, "written");
+  }
+  assert.equal(r.core.finish(operationId), "done");
+  assert.deepEqual(r.rows()[1]?.payload, { workspaceId: r.workspace, operationId, fileCount: 2, hunkCount: 3, phase: "done", written: 2, lostChangeCount: 0, secretFindingCount: 0 });
+  const text = JSON.stringify(r.db.prepare("SELECT payload, target FROM audit_events").all());
+  assert.equal(/PRIVATE-MARKER|sha256:|the original/.test(text), false, "no path, digest or content in any audit row");
+  assert.equal(Buffer.from(await r.core.readBlob(operationId, fileIds[0] as string)).toString(), "the original");
+});
+
+test("the audit allowlist keeps only section 10.4's keys: a path, a hunk id, content or a digest is never stored", { skip }, async () => {
+  const r = await coreRig();
+  r.log.append({ actor: "user", action: "worktree.discard_hunks", target: "workspace:w", outcome: "success", payload: { workspaceId: "w", operationId: "o", phase: "start", path: "a.ts", hunkId: "h1", content: "secret", beforeDigest: D("x") } });
+  const stored = JSON.parse(String((r.db.prepare("SELECT payload FROM audit_events ORDER BY seq DESC LIMIT 1").get() as { payload: string }).payload)) as Record<string, unknown>;
+  for (const k of ["path", "hunkId", "content", "beforeDigest"]) assert.equal(k in stored, false, k);
+  assert.equal(stored["workspaceId"], "w");
+});
+
+test("a sealed audit writer and a throwing one each roll the whole intent back: no journal row, a closed answer, blobs left for the sweep", { skip }, async () => {
+  for (const kind of ["sealed", "throwing"] as const) {
+    const dir = newDir();
+    const seal = createAuditSeal();
+    const r = await coreRig(dir, {
+      audit: (log) => ({
+        append: (e) => {
+          if (kind === "throwing") throw new Error("disk full at /secret/path");
+          seal.guard();
+          return log.append(e);
+        },
+      }),
+    });
+    seal.seal();
+    const answer = await reason(r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a.ts", before: Buffer.from("x"), afterDigest: D("y") }] }));
+    assert.equal(answer, kind === "sealed" ? "E_UNAVAILABLE" : "E_INTERNAL", kind);
+    assert.equal(r.journal.discardReads.list(r.workspace).items.length, 0, `${kind}: nothing recorded`);
+    assert.equal(blobs(dir).length, 1, `${kind}: the blob is an orphan`);
+    await r.store.close();
+    releaseLocks();
+    const again = await coreRig(dir, { workspace: r.workspace });
+    await again.store.sweep((op) => again.journal.discardReads.isLive(op));
+    assert.deepEqual(blobs(dir), [], `${kind}: the next start sweeps it`);
+  }
+});
+
+test("quotas before any effect: 16 MiB an operation, and a workspace's retained bytes counting orphan blobs", { skip }, async () => {
+  const r = await coreRig();
+  const big = (n: number): { path: string; before: Uint8Array; afterDigest: string }[] => Array.from({ length: n }, (_, i) => ({ path: `f${i}`, before: new Uint8Array(1024 * 1024), afterDigest: D(String(i)) }));
+  assert.equal(await reason(r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: big(17) })), "backup_quota");
+  assert.deepEqual(blobs(r.dir), [], "refused before any blob");
+  // Orphans: blobs with no journal row, 250 MiB of them, count against the workspace's 256 MiB.
+  for (let i = 0; i < 250; i++) await r.store.put("ORPHAN" + "x".repeat(16), `F${String(i).padStart(21, "0")}`, new Uint8Array(1024 * 1024));
+  assert.equal(await reason(r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: big(8) })), "backup_quota");
+  assert.equal(r.journal.discardReads.list(r.workspace).items.length, 0);
+  assert.equal(await reason(r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: big(5) })), "ok", "within the quota with the orphans counted");
+});
+
+test("a workspace not READY refuses before any effect", { skip }, async () => {
+  const r = await coreRig();
+  r.journal.transitionWorkspace(r.workspace, "REMOVING");
+  assert.equal(await reason(r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("x"), afterDigest: D("y") }] })), "workspace_not_ready");
+  assert.equal(await reason(r.core.beginDiscard({ workspaceId: "no-such", hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("x"), afterDigest: D("y") }] })), "workspace_not_ready");
+  assert.deepEqual(blobs(r.dir), []);
+});

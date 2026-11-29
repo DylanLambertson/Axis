@@ -7,6 +7,7 @@ export const MAX_PAYLOAD_CHARS = 8192;
 const MAX_FIELD_CHARS = 256;
 
 const POLICY_KEYS = ["tier", "sideEffect", "connectionId", "decision", "reason", "replay", "phase", "code"] as const;
+const DISCARD_AUDIT_KEYS = ["workspaceId", "operationId", "fileCount", "hunkCount", "phase", "written", "possiblyWritten", "notApplied", "uncertain", "lostChangeCount", "secretFindingCount"] as const;
 
 /**
  * Keys each action may store (ADR 0003 D5: payloads are not logged by default;
@@ -34,6 +35,10 @@ export const DEFAULT_PAYLOAD_ALLOWLIST: Readonly<Record<string, readonly string[
   // The CLI messaging endpoint switch (schema v20, PV-M7 slice 2): a fixed field and the new boolean, nothing else.
   "journal.messaging.record": ["field", "enabled"],
   "journal.recovery": ["from", "to", "reason", "kind", "workspaceId", "projectId", "count"],
+  // Discard and restore (DC-4, docs/design/discard-hunks.md section 10.4): ids, the phase and counts only; never a path, a
+  // hunk id, content or a digest.
+  "worktree.discard_hunks": DISCARD_AUDIT_KEYS,
+  "worktree.restore_backup": DISCARD_AUDIT_KEYS,
 };
 
 const isScalar = (v: JsonValue): v is string | number | boolean | null =>
