@@ -14,7 +14,8 @@
     "bundle": "node scripts/bundle.mjs",
     "notices": "node scripts/notices.mjs --write",
     "test": "tsc -b && node --conditions=test --test \"dist/tsc/test/**/*.test.js\" \"test/**/*.test.mjs\"",
-    "smoke": "node scripts/bundle.mjs --smoke && node --test --test-concurrency=1 \"smoke/*.test.mjs\""
+    "smoke": "node scripts/bundle.mjs --smoke && node scripts/bundle.mjs --dev && node --test --test-concurrency=1 \"smoke/*.test.mjs\"",
+    "dev": "node scripts/dev.mjs"
   },
   "dependencies": {
     "@axis/daemon-host": "0.0.0",

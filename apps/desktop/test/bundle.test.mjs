@@ -20,6 +20,23 @@ test("dist/app holds main, preload, the page, its stylesheet and script, and the
   }
 });
 
+test("the production renderer has no development entry, and the development bundle does (it is built from dev-main.tsx on the fake)", async () => {
+  const prod = Object.keys(meta.renderer.inputs);
+  assert.ok(prod.some((i) => i.endsWith("renderer/main.tsx")), "the production entry");
+  assert.deepEqual(prod.filter((i) => /dev-main/.test(i)), [], "no development entry in production");
+  const devOut = mkdtempSync(join(tmpdir(), "axis-desktop-dev-bundle-"));
+  try {
+    const dev = (await bundle(devOut, { dev: true })).renderer;
+    const inputs = Object.keys(dev.inputs);
+    assert.ok(inputs.some((i) => i.endsWith("renderer/dev-main.tsx")), "the development bundle is built from dev-main.tsx");
+    assert.ok(inputs.some((i) => /shell-core\/dist\/src\/testing\//.test(i)), "and carries the fake, so the production check above is not vacuous");
+    assert.match(readFileSync(join(devOut, "renderer", "renderer.js"), "utf8"), /Sample data from the development scenario/);
+  } finally {
+    rmSync(devOut, { recursive: true, force: true });
+  }
+  assert.doesNotMatch(readFileSync(join(out, "renderer", "renderer.js"), "utf8"), /Sample data from the development scenario|onerror=alert|billing-service/, "no development text in production");
+});
+
 test("the renderer bundle carries no test or development code: nothing of @axis/shell-core/testing (the fake daemon, OS-5b)", () => {
   const inputs = Object.keys(meta.renderer.inputs);
   assert.ok(inputs.some((i) => i.includes("packages/shell-core/dist/src/")), "shell-core is bundled, so the check is not vacuous");
@@ -94,7 +111,6 @@ const MAIN_DAEMON_HOST_INPUTS = [
   "src/main/secret-store-types.js",
   "src/main/secret-store.js",
   "src/main/settings-scope.js",
-  "src/main/trust-model.js",
   "src/main/window-lifecycle.js",
   "src/supervisor-env.js",
   "src/supervisor-types.js",
@@ -113,6 +129,8 @@ test("main reaches exactly the daemon host's main-side modules, and stays within
   const out = Object.values(meta.main.outputs)[0];
   const code = Object.values(out.inputs).reduce((sum, i) => sum + i.bytesInOutput, 0);
   assert.ok(code <= MAIN_BUNDLE_BUDGET, `main's code is ${code} bytes, over its budget of ${MAIN_BUNDLE_BUDGET}`);
+  // OS-3b §5: the own shell never reads the Workspace Trust model; the Code OSS overlay builds that check itself.
+  assert.ok(!inputs.includes("src/main/trust-model.js") && !inputs.includes("src/main/project-actions.js"), "main reaches neither the Workspace Trust model nor the overlay's project actions");
 });
 
 test("@axis/daemon-host exports exactly its root, ./main, ./entry, ./signal-guard and the test-only conformance list", () => {
@@ -154,18 +172,38 @@ test("the bundle is the same whatever directory it is built from (absWorkingDir)
 
 // OS-3.2b review: a release build has no behaviour an environment variable can select. The production main holds none of the
 // smoke modes or probes; the smoke bundle does (a positive control, so a renamed marker cannot make this pass vacuously).
-const PROBE_MARKERS = ["AXIS_DESKTOP_SMOKE", "AXIS_DESKTOP_CONNECT", "AXIS_DESKTOP_TIER4", "AXIS_DESKTOP_BOUNDARY", "AXIS_DESKTOP_ANCHOR", "runConnectProbe", "runTier4Probe", "runBoundaryProbe", "windowModes", "anchorMode"];
+const PROBE_MARKERS = ["AXIS_DESKTOP_SMOKE", "AXIS_DESKTOP_CONNECT", "AXIS_DESKTOP_TIER4", "AXIS_DESKTOP_BOUNDARY", "AXIS_DESKTOP_ANCHOR", "runConnectProbe", "runTier4Probe", "runBoundaryProbe", "windowModes", "anchorMode", "AXIS_DESKTOP_PROJECTS", "runProjectsProbe", "createScriptedDialogs", "showNativeBox", "armTrustFlip"];
 test("the production main bundle holds no smoke mode or probe; the smoke bundle does", async () => {
   const prod = readFileSync(join(out, "main.cjs"), "utf8");
   for (const m of PROBE_MARKERS) assert.equal(prod.includes(m), false, `production main.cjs contains ${m}`);
+  // OS-3b: no use of the scripted dialog port survives in production (every use is guarded by the smoke-build define).
+  assert.equal(prod.includes("scripted."), false, "production main.cjs uses the scripted dialog port");
   const smokeOut = mkdtempSync(join(tmpdir(), "axis-desktop-smoke-bundle-"));
   try {
     await bundle(smokeOut, { smoke: true });
     const smoke = readFileSync(join(smokeOut, "main.cjs"), "utf8");
-    for (const m of ["AXIS_DESKTOP_SMOKE", "AXIS_DESKTOP_CONNECT", "AXIS_DESKTOP_TIER4", "windowModes"]) assert.ok(smoke.includes(m), `the smoke bundle holds ${m}`);
+    // Every marker, so a renamed probe symbol cannot make the production check above pass vacuously.
+    for (const m of PROBE_MARKERS) assert.ok(smoke.includes(m), `the smoke bundle holds ${m}`);
   } finally {
     rmSync(smokeOut, { recursive: true, force: true });
   }
+});
+
+test("npm run dev starts the development bundle on throwaway state: profile and data roots under one temporary root", async () => {
+  const { devLaunch } = await import("../scripts/dev.mjs");
+  const { axisDataRoots } = await import("@axis/daemon-host/main");
+  const pkg = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8"));
+  assert.equal(pkg.scripts.dev, "node scripts/dev.mjs", "the dev script goes through the launcher");
+  const root = join(tmpdir(), "axis-dev-example");
+  const { env, args, dirs } = devLaunch(root, { HOME: "/home/real", USERPROFILE: "C:\\Users\\real", XDG_DATA_HOME: "/home/real/.local/share", LOCALAPPDATA: "C:\\Users\\real\\AppData\\Local", DISPLAY: ":0" });
+  assert.equal(env.DISPLAY, ":0", "the rest of the environment is kept");
+  assert.ok(dirs.every((d) => d.startsWith(root)));
+  assert.deepEqual(args, [`--user-data-dir=${join(root, "profile")}`, join(appDir, "dist", "dev-app", "main.cjs")]);
+  for (const platform of ["linux", "darwin"]) {
+    const roots = axisDataRoots(platform, env, env.HOME);
+    assert.ok(roots.dataDir.startsWith(root) && roots.worktreeRoot.startsWith(root), `${platform}: ${roots.dataDir}`);
+  }
+  assert.equal(env.LOCALAPPDATA, join(root, "data"), "win32 data roots follow LOCALAPPDATA");
 });
 
 /**

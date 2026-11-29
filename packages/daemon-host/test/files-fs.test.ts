@@ -77,3 +77,19 @@ test("settlement waits for a child lookup through an owned directory before it c
   await Promise.all([lookup, settling]);
   assert.deepEqual(log, ["lstat done", "closed"]);
 });
+
+test("an owned directory and file pass their sync through (a durable writer reusing them must find it), and none is made up", async () => {
+  const log: string[] = [];
+  const withSync: BrokerDir = { ...fakeDir(log, Promise.resolve()), sync: async () => void log.push("dir synced") };
+  const adm = new Admission(new FilesCallLimit(), "p");
+  const fs = admittedFs(adm, { ...nodeBrokerFs, openDir: async () => withSync });
+  const dir = await (fs.openDir as (p: string) => Promise<BrokerDir>)("/x");
+  await (dir.sync as () => Promise<void>)();
+  assert.deepEqual(log, ["dir synced"]);
+  const bare = await (admittedFs(adm, { ...nodeBrokerFs, openDir: async () => fakeDir(log, Promise.resolve()) }).openDir as (p: string) => Promise<BrokerDir>)("/x");
+  assert.equal(bare.sync, undefined, "a directory without sync stays without it, so a durable writer refuses up front");
+  const real = await admittedFs(adm).open(new URL(import.meta.url).pathname, "read");
+  assert.equal(typeof real.sync, "function");
+  await real.close();
+  await adm.settle();
+});
