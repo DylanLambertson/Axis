@@ -78,24 +78,22 @@ test("close refuses new calls at once, lets a pending put finish, and resolves o
   assert.deepEqual(readdirSync(join(d, STORE_DIR)), [`${OP}.${F1}.blob`]);
 });
 
-test("the sweep runs alone: refused while a put is active, and a put refused while it runs", { skip }, async () => {
+test("the sweep is startup only: refused after any other call, even one that has resolved, and other calls refused while it runs", { skip }, async () => {
   const d = dataDir();
-  let release = (): void => undefined;
-  const gate = new Promise<void>((r) => (release = r));
-  const slow: BrokerFs = { ...nodeBrokerFs, link: async (a, b) => (await gate, (nodeBrokerFs.link as NonNullable<BrokerFs["link"]>)(a, b)) };
-  const s = await storeAt(d, slow);
-  const put = s.put(OP, F1, Buffer.from("fresh"));
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(await reason(s.sweep(() => false)), "busy", "a blob being written is never taken for an orphan");
-  release();
-  await put;
+  const s = await storeAt(d);
+  await s.put(OP, F1, Buffer.from("fresh, its journal row not yet committed"));
+  assert.equal(await reason(s.sweep(() => false)), "busy", "a resolved put's blob is never taken for an orphan");
+  assert.deepEqual(readdirSync(join(d, STORE_DIR)), [`${OP}.${F1}.blob`]);
+  await s.close();
+  const t = await storeAt(d);
   let during = "";
-  await s.sweep(() => {
-    void s.put(OP2, F1, Buffer.from("x")).then(() => (during = "resolved"), (e: unknown) => (during = (e as StoreRefusal).reason));
+  await t.sweep(() => {
+    void t.put(OP2, F1, Buffer.from("x")).then(() => (during = "resolved"), (e: unknown) => (during = (e as StoreRefusal).reason));
     return true;
   });
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(during, "busy");
+  assert.equal((await t.put(OP2, F1, Buffer.from("x"))).bytes, 1, "admission opens once the sweep completes");
 });
 
 test("a removal syncs the overwritten file and the directory", { skip }, async () => {
@@ -142,19 +140,34 @@ test("failed puts give their bytes back: the in-flight bound does not leak", { s
   assert.notEqual(await reason(s.put(OP2, F1, new Uint8Array(1))), "busy", "40 MiB of failed puts left nothing in flight");
 });
 
-test("a sweep larger than one batch removes everything, and a cancel part way stops after a batch", { skip }, async () => {
+test("a sweep larger than one batch removes one whole batch, then stops at a cancel; the next start's sweep takes the rest", { skip }, async () => {
   const d = dataDir();
-  const s = await storeAt(d);
   const dir = join(d, STORE_DIR);
+  const seed = await storeAt(d);
+  await seed.close();
   const total = SWEEP_BATCH * 2 + 50;
   for (let i = 0; i < total; i++) writeFileSync(join(dir, `.axis-swap-${i.toString(16).padStart(32, "0")}.tmp`), "");
   const ac = new AbortController();
-  let seen = 0;
-  // A blob name makes isLive run once per entry; cancel when the first batch has been taken.
-  for (let i = 0; i < total; i++) writeFileSync(join(dir, `${OP}.${`f${i}`.padEnd(22, "x")}.blob`), "");
-  assert.equal(await reason(s.sweep(() => (++seen === SWEEP_BATCH + 10 && ac.abort(), true), ac.signal)), "cancelled");
-  const left = readdirSync(dir).filter((n) => n.endsWith(".tmp")).length;
-  assert.ok(left > 0 && left < total, `part of the leftovers swept before the cancel (${left} of ${total} left)`);
-  assert.equal((await s.sweep(() => true)).removed, left, "the next sweep takes the rest");
-  assert.equal(readdirSync(dir).filter((n) => n.endsWith(".tmp")).length, 0);
+  let unlinks = 0;
+  let dirSyncs = 0;
+  const unlink = nodeBrokerFs.unlink as NonNullable<BrokerFs["unlink"]>;
+  const openDir = nodeBrokerFs.openDir as NonNullable<BrokerFs["openDir"]>;
+  // The cancel point does not depend on the listing order (tmpfs lists newest first): the batch's last unlink cancels.
+  const counted: BrokerFs = {
+    ...nodeBrokerFs,
+    unlink: async (p) => {
+      await unlink(p);
+      if (++unlinks === SWEEP_BATCH) ac.abort();
+    },
+    openDir: async (p) => {
+      const x = await openDir(p);
+      return { ...x, sync: async () => (dirSyncs++, (x.sync as () => Promise<void>)()) };
+    },
+  };
+  const s = await storeAt(d, counted);
+  assert.equal(await reason(s.sweep(() => true, ac.signal)), "cancelled");
+  assert.equal(readdirSync(dir).length, total - SWEEP_BATCH, "exactly one batch went before the cancel");
+  assert.equal(dirSyncs, 1, "the batch was made durable with one directory sync");
+  assert.equal((await s.sweep(() => true)).removed, total - SWEEP_BATCH, "a cancelled sweep may run again");
+  assert.deepEqual(readdirSync(dir), []);
 });

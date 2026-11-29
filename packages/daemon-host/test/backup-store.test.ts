@@ -141,7 +141,7 @@ test("remove overwrites the blob in place before unlinking it, and removing it a
   await s.remove(OP, F1);
   const seen = (await kept.readFile()).toString();
   await kept.close();
-  assert.equal(seen.includes("SECRET"), false, "the old bytes were overwritten before the unlink");
+  assert.equal(seen, "\0".repeat("SECRET-BYTES".length), "every byte of the file was overwritten before the unlink");
   assert.deepEqual(names(d), []);
   await s.remove(OP, F1);
   assert.equal(await reason(s.read(OP, F1)), "backup_missing");
@@ -149,23 +149,29 @@ test("remove overwrites the blob in place before unlinking it, and removing it a
 
 test("the sweep deletes only exact-pattern orphan blobs and temporary files, never a link, a directory or another name", { skip }, async () => {
   const d = dataDir();
+  const first = await storeAt(d);
+  await first.put(OP, F1, Buffer.from("live"));
+  await first.put(OP2, F1, Buffer.from("orphan"));
+  await first.close();
+  // The sweep is a startup step: a fresh store, before any other call. A cancel before it starts may be run again.
   const s = await storeAt(d);
-  await s.put(OP, F1, Buffer.from("live"));
-  await s.put(OP2, F1, Buffer.from("orphan"));
+  const ac = new AbortController();
+  ac.abort();
+  assert.equal(await reason(s.sweep(() => false, ac.signal)), "cancelled");
   const dir = join(d, STORE_DIR);
   writeFileSync(join(dir, ".axis-swap-0123456789abcdef0123456789abcdef.tmp"), "leftover");
   writeFileSync(join(dir, ".axis-swap-0123456789abcdef.tmp"), "legacy leftover");
   writeFileSync(join(dir, "notes.txt"), "someone else's");
+  // Lookalikes of the temporary pattern stay: a short or uppercase hex, a longer suffix, a prefix before the dot.
+  const lookalikes = [".axis-swap-0123.tmp", ".axis-swap-0123456789ABCDEF.tmp", ".axis-swap-0123456789abcdef.tmpx", "x.axis-swap-0123456789abcdef.tmp", ".axis-swap-0123456789abcdef0.tmp"];
+  for (const n of lookalikes) writeFileSync(join(dir, n), "");
   writeFileSync(join(dir, `${OP2}.${F2}.blob.bak`), "not the pattern");
   symlinkSync(join(d, "x"), join(dir, `${OP2}.${F2}.blob`));
   mkdirSync(join(dir, `${OP2}.${"h".repeat(22)}.blob`));
   const r = await s.sweep((op) => op === OP);
   assert.equal(r.removed, 3);
-  assert.deepEqual(names(d), [`${OP2}.${F2}.blob`, `${OP2}.${F2}.blob.bak`, `${OP2}.${"h".repeat(22)}.blob`, `${OP}.${F1}.blob`, "notes.txt"].sort());
-  assert.equal((await s.sweep((op) => op === OP)).removed, 0, "a second sweep is a no-op");
-  const ac = new AbortController();
-  ac.abort();
-  assert.equal(await reason(s.sweep(() => false, ac.signal)), "cancelled");
+  assert.deepEqual(names(d), [`${OP2}.${F2}.blob`, `${OP2}.${F2}.blob.bak`, `${OP2}.${"h".repeat(22)}.blob`, `${OP}.${F1}.blob`, "notes.txt", ...lookalikes].sort());
+  assert.equal(await reason(s.sweep((op) => op === OP)), "busy", "a completed sweep is not run again on this store");
   assert.equal(readFileSync(join(dir, `${OP}.${F1}.blob`), "utf8"), "live");
   assert.deepEqual([...(await s.usage()).entries()], [[OP, 4]]);
 });
