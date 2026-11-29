@@ -3,3 +3,4 @@
 // Never imported by the package root, so the production renderer cannot reach it (apps/desktop/test/bundle.test.mjs).
 export { AxisFakeDaemonClient, type IAxisFakeCall, type IAxisFakeOptions } from './axisFakeDaemon.js';
 export { AXIS_FAKE_SCENARIOS, CAPPED_SCENARIO, DEMO_SCENARIO, EMPTY_SCENARIO, HOSTILE_TEXT_SCENARIO, type AxisFakeReply, type AxisFakeScenario } from './axisFakeScenarios.js';
+export { AXIS_FAKE_PROJECT_OUTCOMES, AxisFakeProjectBridge } from './axisFakeProjectBridge.js';

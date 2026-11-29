@@ -5,7 +5,7 @@
 // key handler reads, opens the palette, and puts focus back afterwards: where it was, or the main region, never the body.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { screenStateOf, type AxisDaemonStatus, type AxisSecureStorage, type IAxisDaemonClient, type IAxisNotice, type IAxisSnapshot } from "@axis/shell-core";
+import { screenStateOf, type AxisOwnProjectClient, type AxisDaemonStatus, type AxisSecureStorage, type IAxisDaemonClient, type IAxisNotice, type IAxisSnapshot } from "@axis/shell-core";
 import { CommandRegistry, chordAria, chordKeys, parseChord, type Platform } from "@axis/ui";
 import { CommandPalette } from "./components/CommandPalette.js";
 import { Frame } from "./frame/Frame.js";
@@ -15,6 +15,7 @@ import { useDaemon } from "./data/useDaemon.js";
 import { MODULES } from "./modules.js";
 import { useModules } from "./modules/useModules.js";
 import type { ModuleEntry } from "@axis/shell-sdk";
+import { announcementOf, useProjectActions } from "./projects/useProjectActions.js";
 import { NAV_ROUTES, hashOf, routeOf, routeTitle, type RouteId } from "./frame/routes.js";
 
 export interface AppProps {
@@ -34,6 +35,8 @@ export interface AppProps {
   readonly banner?: IAxisNotice;
   /** The module table: the app's own (renderer/modules.ts) unless a test passes another. */
   readonly modules?: readonly ModuleEntry[];
+  /** The project actions' client over the one bridge (main.tsx); none without a preload. */
+  readonly projects?: AxisOwnProjectClient | undefined;
 }
 
 export const PALETTE_COMMAND = "axis.palette.open";
@@ -66,6 +69,10 @@ export function App(props: AppProps) {
     () => screenStateOf({ status: status ?? { kind: "down" }, snapshot, secureStorage: props.secureStorage ?? "unknown" }),
     [status, snapshot, props.secureStorage],
   );
+
+  const actions = useProjectActions(props.projects, snapshot, daemon.reload);
+  // A new page announces its own title: the last outcome's sentence is forgotten when the route changes.
+  actions?.forRoute(route);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -136,13 +143,13 @@ export function App(props: AppProps) {
         activity={ACTIVITY[screen.kind]!}
         readOnly={screen.readOnly}
         notices={[...(props.banner === undefined ? [] : [props.banner]), ...(route === "states" ? [] : screen.notices)]}
-        announcement={title}
+        announcement={announcementOf(title, actions)}
         onNavigate={navigate}
         moduleItems={modules.navItems}
         palette={{ keys: chordKeys(PALETTE_CHORD, platform), aria: chordAria(PALETTE_CHORD, platform), onOpen: openPalette }}
         inert={paletteOpen}
       >
-        {route === "states" ? <Gallery isMac={props.isMac} /> : <RouteScreen route={route} screen={screen} snapshot={snapshot} modules={modules} />}
+        {route === "states" ? <Gallery isMac={props.isMac} /> : <RouteScreen route={route} screen={screen} snapshot={snapshot} modules={modules} actions={actions} />}
       </Frame>
       {paletteOpen && <CommandPalette commands={commands} platform={platform} onClose={closePalette} onRun={(id) => (chosen.current = id)} />}
     </>

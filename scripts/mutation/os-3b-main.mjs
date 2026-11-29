@@ -90,7 +90,9 @@ const M = [
   ["dlg", "a cancelled pick returned", "return r.canceled || r.filePaths.length !== 1", "return r.filePaths.length !== 1"],
   ["dlg", "the picker ignores a missing window", "if (w === undefined)\n                return undefined;\n            const r = await deps.showOpenDialog", "const r = await deps.showOpenDialog"],
   ["dlg", "a press counted after the abort", "return signal.aborted ? 0 : r.response;", "return r.response;"],
-  ["ipc", "a refused action answered", "if (result === undefined)\n                    return emit(\"dropped\", IPC_CHANNELS.projectAction, \"refused\");", ""],
+  ["ipc", "a refused action answered with its (undefined) result", "if (result === undefined)\n                    return unavailable(\"refused\");", ""],
+  ["ipc", "a refused or failed action left unanswered", "reply(admitted, IPC_REPLY_CHANNELS.projectAction, { nonce: request.nonce, outcome: \"unavailable\" });", ""],
+  ["ipc", "a failed action left unanswered", "() => unavailable(\"failed\"));", "() => undefined);"],
   ["ipc", "the project answer posted without reply's re-check", "reply(admitted, IPC_REPLY_CHANNELS.projectAction, result);", "admitted.frame.postMessage(IPC_REPLY_CHANNELS.projectAction, result);"],
 ];
 runMutants({ root, files: F, tests: T, mutants: M });
