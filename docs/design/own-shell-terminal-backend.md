@@ -1,6 +1,6 @@
 # Own shell: the terminal backend (OS-3p)
 
-- **Status:** proposed. Review rounds 1 (5 major, 3 minor) and 2 (2 major, 2 minor) folded. The build and delivery decisions are recorded in §5 and §6. RR-111 (§7) is pending owner acceptance.
+- **Status:** proposed. The build and delivery decisions are recorded in §5 and §6. RR-111 (§7) is pending owner acceptance.
 - **What it decides:** the pty process's terminal backend for the own shell. Slice 3.1 ships the pty process with a spawn that refuses ("no terminal backend"). OS-3p replaces that refusal with `node-pty`.
 - **Related:**
   - `docs/design/own-shell-main-seam.md` (§6a lists this ticket's requirements; §3a is the hand-over the pty process runs);
@@ -76,7 +76,9 @@ What the tarball ships: `prebuilds/darwin-arm64` and `darwin-x64` (`pty.node`, `
 **The first Linux output (trust on first use).** There is no earlier hash for the first build to be checked against. It is promoted by one reviewed commit that records the output's sha256 in the manifest, together with what produced it:
 - the source, lock and manifest commit;
 - the container image's digest;
-- the retained build record (the CI run and its log).
+- the build record: the CI run id, the sha256 of its full log, and the toolchain versions the build logged.
+
+**The build record is kept durably, not on CI.** CI logs and artifacts expire (90 days by default), so a run URL alone is not a record. Before the promotion commit is accepted, the log is archived as an asset of a project-owned release (`native-build-records`), and the record is committed beside the manifest as an attestation file (`apps/desktop/native/attestations/`). It names the output's sha256, the CI run id, the image digest, the archived asset's name and the log's sha256. The run URL stays only as an extra pointer. Promotion is refused when the archive upload fails or its hash does not match the record. The repository owner keeps the archive, and deletes neither the asset nor the attestation for as long as that output is approved or shipped in any supported build.
 
 Normal staging accepts only that promoted hash. This trusts the first build's builder and compiler: it does not prove that the binary corresponds to the source, and a compromised first build would bless its own malicious output. That limit is part of RR-111 (§7). An image bump is a new promotion.
 
@@ -91,7 +93,7 @@ Tests of the build script: it refuses a changed image digest; it refuses a wrong
 - macOS: `prebuilds/darwin-<arch>/{pty.node,spawn-helper}` (`spawn-helper` gets its execute bit, which the tarball lacks);
 - Windows: nothing (§8).
 
-node-pty's own loader (`lib/utils.js`) SEARCHES `build/Release`, `build/Debug` and `prebuilds/<platform>-<arch>` in turn, so it could load an unlisted file placed earlier on that path (round 2, measured on the 1.1.0 loader). The staged copy therefore replaces `lib/utils.js` with a small reviewed loader of our own (in the repo, its hash in the manifest). It loads exactly ONE approved absolute path: no search, and no fallback to another candidate when the approved one fails to load.
+node-pty's own loader (`lib/utils.js`) SEARCHES `build/Release`, `build/Debug` and `prebuilds/<platform>-<arch>` in turn, so it could load an unlisted file placed earlier on that path (as measured on the 1.1.0 loader). The staged copy therefore replaces `lib/utils.js` with a small reviewed loader of our own (in the repo, its hash in the manifest). It loads exactly ONE approved absolute path: no search, and no fallback to another candidate when the approved one fails to load.
 
 **The loader:**
 - `pty-entry` loads the package ONLY by an explicit absolute path from its own directory (`createRequire(join(__dirname, "native", "node-pty", "package.json"))`). It never resolves a bare `node-pty`, and never uses `NODE_PATH` or an ancestor `node_modules`.
@@ -111,7 +113,7 @@ node-pty's own loader (`lib/utils.js`) SEARCHES `build/Release`, `build/Debug` a
 
 **When it loads:** lazily, at the FIRST terminal spawn, never at the pty process's start. The signal guard is installed long before. git and forge execution, which the same process serves, never touch it.
 
-**Failure states** (M3). The closed reason is the existing `spawn_failed`; no loader path, file name or error text is ever sent or logged beyond a closed event:
+**Failure states.** The closed reason is the existing `spawn_failed`; no loader path, file name or error text is ever sent or logged beyond a closed event:
 
 | Failure | What happens | Restart? |
 |---|---|---|
@@ -154,12 +156,12 @@ It cross-references RR-2 (escaped process groups) and RR-99 (a terminal's workin
 
 ## 9. Tests and conformance gates
 
-**The smoke test (corrected, M1):** terminal OUTPUT never reaches the control channel.
+**The smoke test:** terminal OUTPUT never reaches the control channel.
 - A granted, attached data-channel viewer receives a marker the shell prints, and acknowledges output credits.
 - The test asserts ZERO terminal bytes on control; control proves only spawned, exit and group state.
 - Until DC-3b is implemented, a privileged smoke harness drives the same channels, without enabling any renderer access and without a fake broker attestation in production code.
 
-**Native conformance (M5).** These are required tests against `node-pty` 1.1.0 and Electron 45.3.2. They are never skipped for a missing Code OSS tree or a missing toolchain, and a failing native proof blocks enabling the backend. Each has a discriminating mutant:
+**Native conformance.** These are required tests against `node-pty` 1.1.0 and Electron 45.3.2. They are never skipped for a missing Code OSS tree or a missing toolchain, and a failing native proof blocks enabling the backend. Each has a discriminating mutant:
 
 | Required proof | Mutant that must fail it |
 |---|---|
