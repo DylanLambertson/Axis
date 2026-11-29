@@ -7,7 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { STAGE_ROOT, stage } from "../../scripts/code-oss/stage-packages.mjs";
+import { STAGE_ROOT, isModulePackageDir, stage } from "../../scripts/code-oss/stage-packages.mjs";
 import { verifyStaged } from "../../scripts/code-oss/stage-verify.mjs";
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
@@ -71,4 +71,11 @@ test("no test-only or generated input is staged", { skip }, () => {
       assert.doesNotMatch(f.path, /\.test\.ts$/, f.path);
     }
   });
+});
+
+test("only a well-formed module directory is left out of staging; anything else goes on to the name check", () => {
+  for (const n of ["module-files", "module-changes", "module-a1-b2", `module-${"a".repeat(31)}`]) assert.equal(isModulePackageDir(n), true, n);
+  for (const n of ["module-Foo_x", "module-", "module-1x", "module-files/", "modules", "my-module-x", "ui", "shell-core", "Module-files", `module-${"a".repeat(32)}`]) {
+    assert.equal(isModulePackageDir(n), false, n);
+  }
 });

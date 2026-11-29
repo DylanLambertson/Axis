@@ -55,6 +55,9 @@ function driver(win, reports) {
         theme: document.documentElement.dataset.theme,
         reveal: /reveal/i.test(main.innerText) || attrs.some((n) => /reveal/i.test(n)),
         nav: [...document.querySelectorAll(".axis-rail__item")].map((b) => b.textContent),
+        status: (main.querySelector(".axis-files__live") || {}).textContent || "",
+        where: (main.querySelector(".axis-files__where") || {}).textContent || "",
+        file: (main.querySelector(".axis-files__file") || {}).textContent || "",
       };
     })()`);
   return { js, has, until, click, open, shoot, look, reports };
@@ -68,6 +71,12 @@ async function walk(win, theme, reports) {
   await d.open(page, "/m/files/pick", "scenario=demo");
   await d.until("the start page", () => d.has("fix/proration-rounding"));
   r.pick = { ...(await d.look()), bytes: await d.shoot(`files-pick-${theme}`) };
+  // At 420 CSS px a long branch name must not squeeze the Open button into a column.
+  win.setContentSize(420, 900);
+  await settle(300);
+  r.narrow = { ...(await d.look()), go: await d.js(`[...document.querySelectorAll(".axis-files__go")].map((b) => ({ h: Math.round(b.getBoundingClientRect().height), w: Math.round(b.getBoundingClientRect().width), name: b.textContent }))`), bytes: await d.shoot(`files-pick-420-${theme}`) };
+  win.setContentSize(1100, 900);
+  await settle(300);
   await d.click("Open");
   await d.until("the tree", () => d.has("README.md"));
   r.hash = await d.js("location.hash");
@@ -91,6 +100,8 @@ async function walk(win, theme, reports) {
   await d.until("the second page", () => d.has("bad�name"));
   r.paged = await d.look();
   await d.click("src");
+  await d.until("src shown", () => d.has("proration.ts"));
+  r.focusAfterFolder = await d.js(`({ tag: document.activeElement.tagName.toLowerCase(), cls: document.activeElement.className, text: document.activeElement.textContent })`);
   await d.click("long.ts");
   await d.until("the long file", () => d.has("const line1199"));
   r.long = { ...(await d.look()), bytes: await d.shoot(`files-long-${theme}`) };

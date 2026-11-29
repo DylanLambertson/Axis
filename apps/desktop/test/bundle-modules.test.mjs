@@ -22,9 +22,9 @@ test("the files module is its own chunk under chunks/, built from its entry and 
   const mine = outputs.filter((o) => Object.keys(o.inputs).some((i) => i.startsWith(FILES) && !i.endsWith("/manifest.js")));
   assert.equal(mine.length, 1, mine.map((o) => o.file).join(", "));
   const [chunk] = mine;
-  assert.match(chunk.file, /^chunks\/[a-z]+-[A-Z0-9]{8}\.js$/);
-  assert.equal(chunk.entryPoint, `${FILES}index.js`, "the chunk is the module's entry, loaded by import()");
-  assert.deepEqual(Object.keys(chunk.inputs).sort(), ["index.js", "pick.js", "text.js", "tree.js", "treeState.js"].map((f) => FILES + f));
+  assert.match(chunk.file, /^chunks\/module-files-[A-Z0-9]{8}\.js$/, "the chunk is named for the module");
+  assert.equal(chunk.entryPoint, `${FILES}module-files.js`, "the chunk is the module's entry, loaded by import()");
+  assert.deepEqual(Object.keys(chunk.inputs).sort(), ["module-files.js", "pick.js", "text.js", "tree.js", "treeState.js"].map((f) => FILES + f));
   assert.deepEqual(chunk.imports.map((i) => i.kind), ["import-statement"], "it imports the shared chunk only");
 });
 
@@ -33,8 +33,8 @@ test("the entry holds the module's manifest and nothing else of it, and loads th
   assert.deepEqual(Object.keys(entry.inputs).filter(isModule), [`${FILES}manifest.js`], "the manifest only: data");
   const dynamic = entry.imports.filter((i) => i.kind === "dynamic-import");
   assert.equal(dynamic.length, 1);
-  assert.match(dynamic[0].path, /\/renderer\/chunks\/[a-z]+-[A-Z0-9]{8}\.js$/);
-  assert.deepEqual(meta.inputs["renderer/modules.ts"].imports.map((i) => [i.path, i.kind]).sort(), [[`${FILES}index.js`, "dynamic-import"], [`${FILES}manifest.js`, "import-statement"]], "the table: the manifest, and the literal loader");
+  assert.match(dynamic[0].path, /\/renderer\/chunks\/module-files-[A-Z0-9]{8}\.js$/);
+  assert.deepEqual(meta.inputs["renderer/modules.ts"].imports.map((i) => [i.path, i.kind]).sort(), [[`${FILES}manifest.js`, "import-statement"], [`${FILES}module-files.js`, "dynamic-import"]], "the table: the manifest, and the literal loader");
 });
 
 test("the shared chunk is React and the module SDK only: one React and one DaemonError class for the app and the module", () => {
@@ -57,7 +57,7 @@ test("modules (OS-7) with the real module: the walk sees its dynamic edge from t
 
 test("no module text in the entry: the module's sentences are in its chunk only", () => {
   const read = (f) => readFileSync(join(out, "renderer", f), "utf8");
-  const chunk = outputs.find((o) => o.entryPoint === `${FILES}index.js`).file;
+  const chunk = outputs.find((o) => o.entryPoint === `${FILES}module-files.js`).file;
   for (const sentence of ["Sensitive file: not shown.", "Files are not available on this system."]) {
     assert.ok(read(chunk).includes(sentence), sentence);
     assert.ok(!read("renderer.js").includes(sentence), sentence);

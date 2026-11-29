@@ -9,8 +9,8 @@
   },
   "exports": {
     ".": {
-      "types": "./dist/src/index.d.ts",
-      "default": "./dist/src/index.js"
+      "types": "./dist/src/module-files.d.ts",
+      "default": "./dist/src/module-files.js"
     },
     "./manifest": {
       "types": "./dist/src/manifest.d.ts",

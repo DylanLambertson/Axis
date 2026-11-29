@@ -47,3 +47,12 @@ test("the lock holds exactly one react, the root's, at the app's pin", () => {
   assert.deepEqual(reactEntries({ packages: { "node_modules/react": {}, "packages/module-files/node_modules/react": {} } }).length, 2, "a nested copy is counted");
   assert.deepEqual(reactEntries({ packages: { "node_modules/react-dom": {}, "node_modules/react-is": {} } }), [], "other names are not react");
 });
+
+test("no package names a module package as a dependency of any kind, a module included", () => {
+  for (const pkg of ["shell-core", "daemon", "module-x"]) {
+    for (const field of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+      assert.ok(check(pkg, { [field]: { "@axis/module-files": "0.0.0" } }).some((p) => p.includes("@axis/module-files")), `${pkg} ${field}`);
+    }
+  }
+  assert.deepEqual(check("shell-core", { dependencies: { "@axis/modules": "0.0.0" } }), [], "only the module-* names");
+});

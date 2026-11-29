@@ -307,12 +307,18 @@ ul { padding: 0; list-style: none; }
 .axis-files__project { display: grid; gap: var(--axis-space-2); min-width: 0; }
 .axis-files__project-name { margin: 0; font-size: var(--axis-text-lg); overflow-wrap: anywhere; }
 .axis-files__list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--axis-border); border-radius: var(--axis-radius-md); min-width: 0; }
+.axis-files__where { margin: 0; font-size: var(--axis-text-lg); overflow-wrap: anywhere; }
+.axis-files__where:focus-visible { outline: 2px solid var(--axis-accent); outline-offset: 2px; }
+.axis-files__file { margin: 0; font-size: var(--axis-text-md); overflow-wrap: anywhere; }
+/* The polite status line: read by assistive technology, not drawn. */
+.axis-files__live { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.axis-files__go { flex: none; }
 .axis-files__row { display: flex; align-items: center; justify-content: space-between; gap: var(--axis-space-2); min-height: var(--axis-control); padding: 0 var(--axis-space-3); border-top: 1px solid var(--axis-border); overflow-wrap: anywhere; min-width: 0; }
 .axis-files__row:first-child { border-top: 0; }
 .axis-files__row--dir .axis-files__open { font-weight: 600; }
 .axis-files__open { background: none; border: 0; padding: var(--axis-space-1) 0; color: var(--axis-accent-text); text-align: start; cursor: pointer; overflow-wrap: anywhere; min-width: 0; }
 .axis-files__open:hover { text-decoration: underline; }
-.axis-files__name { overflow-wrap: anywhere; }
+.axis-files__name { overflow-wrap: anywhere; min-width: 0; flex: 1 1 auto; }
 .axis-files__note { color: var(--axis-text-secondary); font-size: var(--axis-text-sm); }
 .axis-files__state { margin: 0; color: var(--axis-text-secondary); overflow-wrap: anywhere; }
 .axis-files__state--sensitive { color: var(--axis-warn); }

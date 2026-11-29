@@ -315,7 +315,7 @@ async function splitFixture(work, lazyName = "lazy") {
 test("the shipped files are exactly these: the renderer is renderer.js, its legal file, the page and its style, and its chunks (bundle-modules.test.mjs)", () => {
   const files = listFiles(out).filter((f) => f !== "LICENSES.chromium.html");
   const chunks = files.filter((f) => f.startsWith("renderer/chunks/"));
-  assert.deepEqual(chunks.map((f) => f.replace(/-[A-Z0-9]{8}\./, "-#.")).sort(), ["renderer/chunks/chunk-#.js", "renderer/chunks/chunk-#.js.LEGAL.txt", "renderer/chunks/src-#.js"], "one shared chunk and its legal file, and one module chunk");
+  assert.deepEqual(chunks.map((f) => f.replace(/-[A-Z0-9]{8}\./, "-#.")).sort(), ["renderer/chunks/chunk-#.js", "renderer/chunks/chunk-#.js.LEGAL.txt", "renderer/chunks/module-files-#.js"], "one shared chunk and its legal file, and one module chunk");
   assert.deepEqual(files.filter((f) => !chunks.includes(f)), [
     "THIRD-PARTY-NOTICES.txt",
     "daemon-entry.cjs",

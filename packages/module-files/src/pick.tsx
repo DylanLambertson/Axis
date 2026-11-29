@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // The files module's start page: the projects and their workspaces, each opening its tree. It reads the projects and
-// worktrees lists through the module's context only; names are the core's cleaned text, shown as text nodes. A workspace
-// with no id (the repository's own checkout) is not listed: the tree route opens a workspace by its id.
+// worktrees lists through the module's context only; names are the core's cleaned text, shown as text nodes only (an
+// accessible name points at that text by id; no daemon string is put in an attribute). A workspace with no id (the
+// repository's own checkout) is not listed: the tree route opens a workspace by its id. A refused workspace list fails only
+// its project's row; a refused page or row offers "Try again".
 import { useEffect, useState } from "react";
 import type { ModuleContext } from "@axis/shell-sdk";
 import { TEXT, failureText } from "./text.js";
@@ -21,63 +23,92 @@ export interface PickRow {
 }
 export type PickState = { readonly kind: "loading" } | { readonly kind: "failed"; readonly text: string } | { readonly kind: "ready"; readonly rows: readonly PickRow[] };
 
+/**
+ * The start page's data: the projects, then each project's workspaces, one list at a time (the core lets a module have four
+ * calls in flight). `live` says whether the page still wants the answer; a page that closed takes nothing.
+ */
+export async function loadPick(ctx: Pick<ModuleContext, "daemon">, live: () => boolean = () => true): Promise<PickState | undefined> {
+  let projects: readonly Project[];
+  try {
+    projects = (await ctx.daemon.request("axis.projects/1", "list", {})) as readonly Project[];
+  } catch (error) {
+    return live() ? { kind: "failed", text: failureText(error) } : undefined;
+  }
+  const rows: PickRow[] = [];
+  for (const project of projects) {
+    if (!live()) return undefined;
+    try {
+      const all = (await ctx.daemon.request("axis.worktrees/1", "list", { projectId: project.id })) as readonly Workspace[];
+      rows.push({ project, workspaces: all.flatMap((w) => (typeof w.id === "string" ? [{ id: w.id, branch: w.branch }] : [])) });
+    } catch (error) {
+      rows.push({ project, workspaces: { failed: failureText(error) } });
+    }
+  }
+  return live() ? { kind: "ready", rows } : undefined;
+}
+
 export function PickView({ ctx }: { readonly ctx: ModuleContext }) {
   const [state, setState] = useState<PickState>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
-    void (async () => {
-      try {
-        const projects = (await ctx.daemon.request("axis.projects/1", "list", {})) as readonly Project[];
-        const rows: PickRow[] = [];
-        // One list at a time: the core lets a module have four calls in flight.
-        for (const project of projects) {
-          try {
-            const all = (await ctx.daemon.request("axis.worktrees/1", "list", { projectId: project.id })) as readonly Workspace[];
-            rows.push({ project, workspaces: all.flatMap((w) => (typeof w.id === "string" ? [{ id: w.id, branch: w.branch }] : [])) });
-          } catch (error) {
-            rows.push({ project, workspaces: { failed: failureText(error) } });
-          }
-          if (!live) return;
-        }
-        if (live) setState({ kind: "ready", rows });
-      } catch (error) {
-        if (live) setState({ kind: "failed", text: failureText(error) });
-      }
-    })();
+    setState({ kind: "loading" });
+    void loadPick(ctx, () => live).then((next) => next !== undefined && setState(next));
     return () => {
       live = false;
     };
-  }, [ctx]);
-  return <PickBody state={state} onOpen={(id) => ctx.router.open("tree", id)} />;
+  }, [ctx, attempt]);
+  return <PickBody state={state} onOpen={(id) => ctx.router.open("tree", id)} onRetry={() => setAttempt((n) => n + 1)} />;
 }
 
+const retryButton = (onRetry: () => void) => (
+  <button type="button" className="axis-btn" onClick={onRetry}>
+    {TEXT.retry}
+  </button>
+);
+
 /** The start page from its state alone. */
-export function PickBody({ state, onOpen }: { readonly state: PickState; readonly onOpen: (workspaceId: string) => void }) {
-  if (state.kind === "loading") return <p className="axis-files__state">{TEXT.loading}</p>;
-  if (state.kind === "failed")
+export function PickBody({ state, onOpen, onRetry }: { readonly state: PickState; readonly onOpen: (workspaceId: string) => void; readonly onRetry: () => void }) {
+  if (state.kind === "loading")
     return (
       <p className="axis-files__state" role="status">
-        {state.text}
+        {TEXT.loading}
       </p>
+    );
+  if (state.kind === "failed")
+    return (
+      <div className="axis-files">
+        <p className="axis-files__state" role="status">
+          {state.text}
+        </p>
+        <div className="axis-files__bar">{retryButton(onRetry)}</div>
+      </div>
     );
   if (state.rows.length === 0) return <p className="axis-files__state">{TEXT.noProjects}</p>;
   return (
     <div className="axis-files">
-      {state.rows.map(({ project, workspaces }) => (
-        <section key={project.id} className="axis-files__project" aria-label={project.name}>
-          <h2 className="axis-files__project-name">{project.name}</h2>
+      {state.rows.map(({ project, workspaces }, p) => (
+        <section key={project.id} className="axis-files__project" aria-labelledby={`axis-files-p${p}`}>
+          <h2 className="axis-files__project-name" id={`axis-files-p${p}`}>
+            {project.name}
+          </h2>
           {!Array.isArray(workspaces) ? (
-            <p className="axis-files__state" role="status">
-              {(workspaces as { readonly failed: string }).failed}
-            </p>
+            <div className="axis-files__bar">
+              <p className="axis-files__state" role="status">
+                {(workspaces as { readonly failed: string }).failed}
+              </p>
+              {retryButton(onRetry)}
+            </div>
           ) : workspaces.length === 0 ? (
             <p className="axis-files__state">{TEXT.noWorkspaces}</p>
           ) : (
             <ul className="axis-files__list">
-              {workspaces.map((w) => (
+              {workspaces.map((w, i) => (
                 <li key={w.id} className="axis-files__row">
-                  <span>{w.branch ?? TEXT.workspace}</span>
-                  <button type="button" className="axis-btn" onClick={() => onOpen(w.id)}>
+                  <span className="axis-files__name" id={`axis-files-p${p}w${i}`}>
+                    {w.branch ?? TEXT.workspace}
+                  </span>
+                  <button type="button" className="axis-btn axis-files__go" id={`axis-files-p${p}w${i}-open`} aria-labelledby={`axis-files-p${p}w${i}-open axis-files-p${p}w${i}`} onClick={() => onOpen(w.id)}>
                     {TEXT.open}
                   </button>
                 </li>

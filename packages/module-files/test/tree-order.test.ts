@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DaemonError } from "@axis/shell-sdk";
 import { TEXT } from "../src/text.js";
-import { TreeController, parentOf, type Entry, type TreeState } from "../src/treeState.js";
+import { AXIS_FILES_MAX_ENTRIES, TreeController, parentOf, type Entry, type TreeState } from "../src/treeState.js";
 
 interface Call {
   readonly method: string;
@@ -14,7 +14,7 @@ interface Call {
   reject(e: unknown): void;
 }
 
-function rig() {
+function rig(maxEntries?: number) {
   const calls: Call[] = [];
   const states: TreeState[] = [];
   const ctx = {
@@ -26,7 +26,7 @@ function rig() {
         }),
     },
   };
-  const tree = new TreeController(ctx, "ws-1", (s) => states.push(s));
+  const tree = maxEntries === undefined ? new TreeController(ctx, "ws-1", (s) => states.push(s)) : new TreeController(ctx, "ws-1", (s) => states.push(s), maxEntries);
   return { tree, calls, states, last: () => states[states.length - 1]! };
 }
 const flush = () => new Promise((r) => setImmediate(r));
@@ -159,4 +159,85 @@ test("a refused listing can be asked again; a closed view takes no answer", asyn
   calls[2]!.resolve(text("late"));
   await flush();
   assert.equal(states.length, seen, "nothing after dispose");
+});
+
+test("a refused next page for a folder left before it answered is dropped", async () => {
+  const { tree, calls, last } = rig();
+  tree.go("a");
+  calls[0]!.resolve({ entries: [file("a1")], nextCursor: "c1" });
+  await flush();
+  tree.more();
+  tree.go("b");
+  calls[2]!.resolve({ entries: [file("b1")], nextCursor: "c2" });
+  await flush();
+  calls[1]!.reject(new DaemonError("E_BACKPRESSURE"));
+  await flush();
+  const l = last().listing;
+  assert.ok(l.kind === "ready" && l.more === "idle", "b's listing does not take a's refusal");
+});
+
+test("a folder keeps at most the cap of entries, then no next page", async () => {
+  assert.equal(AXIS_FILES_MAX_ENTRIES, 5000);
+  const { tree, calls, last } = rig(5);
+  tree.go("");
+  calls[0]!.resolve({ entries: ["a", "b", "c"].map((n) => file(n)), nextCursor: "c1" });
+  await flush();
+  tree.more();
+  calls[1]!.resolve({ entries: ["d", "e", "f"].map((n) => file(n)), nextCursor: "c2" });
+  await flush();
+  const l = last().listing;
+  assert.deepEqual(l.kind === "ready" && [l.entries.map((e) => e.name).join(""), l.capped, l.nextCursor], ["abcde", true, undefined]);
+  tree.more();
+  assert.equal(calls.length, 2, "no next page past the cap");
+  // Exactly at the cap with no further page: not capped.
+  const exact = rig(3);
+  exact.tree.go("");
+  exact.calls[0]!.resolve({ entries: ["a", "b", "c"].map((n) => file(n)) });
+  await flush();
+  const e = exact.last().listing;
+  assert.ok(e.kind === "ready" && e.capped === undefined && e.entries.length === 3);
+  // At the cap with a next page: capped, no cursor.
+  const more = rig(3);
+  more.tree.go("");
+  more.calls[0]!.resolve({ entries: ["a", "b", "c"].map((n) => file(n)), nextCursor: "c1" });
+  await flush();
+  const m = more.last().listing;
+  assert.ok(m.kind === "ready" && m.capped === true && m.nextCursor === undefined);
+});
+
+test("a disposed controller stays dead: nothing sent, nothing taken", async () => {
+  const { tree, calls, states } = rig();
+  tree.go("");
+  tree.dispose();
+  const seen = states.length;
+  tree.go("src");
+  tree.retry();
+  tree.up();
+  tree.open(file("a"));
+  tree.open(dir("d"));
+  tree.more();
+  assert.equal(calls.length, 1, "no call after dispose");
+  calls[0]!.resolve({ entries: [], nextCursor: "c" });
+  await flush();
+  assert.equal(states.length, seen);
+});
+
+test("the trail of folder display names follows go, open and up; the file shown is named by its display name", async () => {
+  const { tree, calls, last } = rig();
+  tree.go("");
+  tree.open({ ...dir("SRC"), displayName: "src" });
+  tree.open({ ...dir("LIB"), displayName: "lib" });
+  assert.deepEqual([last().path, last().trail], ["SRC/LIB", ["src", "lib"]]);
+  tree.open({ ...file("A"), displayName: "a.ts" });
+  assert.equal(last().file, "a.ts");
+  tree.open({ ...file(".env"), displayName: ".env", sensitive: true });
+  assert.equal(last().file, ".env");
+  tree.up();
+  assert.deepEqual([last().path, last().trail, last().file], ["SRC", ["src"], undefined], "a new folder names no file");
+  tree.retry();
+  assert.deepEqual([last().path, last().trail], ["SRC", ["src"]]);
+  tree.up();
+  tree.up();
+  assert.deepEqual([last().path, last().trail], ["", []]);
+  assert.equal(calls.filter((c) => c.method === "list").length, 6, "the root stays: up at the root sends nothing");
 });

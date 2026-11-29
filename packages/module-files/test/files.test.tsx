@@ -8,9 +8,10 @@ import { dirname, resolve } from "node:path";
 import { DaemonError, ModuleError, readManifest } from "@axis/shell-sdk";
 import { manifest } from "../src/manifest.js";
 import { TEXT, failureText, sizeText } from "../src/text.js";
-import { TreeBody, actionOf, childPath, shownOf, type Entry, type Listing, type Shown } from "../src/tree.js";
-import { PickBody } from "../src/pick.js";
-import { activate } from "../src/index.js";
+import { TreeBody, actionOf, announcementOf, childPath, shownOf, type Entry, type Listing, type Shown } from "../src/tree.js";
+import { PickBody, loadPick } from "../src/pick.js";
+import type { TreeState } from "../src/treeState.js";
+import { activate } from "../src/module-files.js";
 import { propValues, render, text, walk } from "./render.js";
 
 // The runner starts each test file as its own process, so argv[1] is this compiled file (dist/test/); a module's files
@@ -19,7 +20,17 @@ const SRC = resolve(dirname(process.argv[1]!), "../../src") + "/";
 const source = (f: string) => readFileSync(SRC + f, "utf8");
 const HOSTILE = '<img src=x onerror="alert(1)"> ‮';
 const noop = () => {};
-const tree = (listing: Listing, shown: Shown = { kind: "none" }) => render(<TreeBody listing={listing} shown={shown} onOpen={noop} onMore={noop} onRetry={noop} />);
+const state = (listing: Listing, shown: Shown = { kind: "none" }, extra: Partial<TreeState> = {}): TreeState => ({ path: "", trail: [], listing, shown, ...extra });
+/** The whole tree page, its heading and status line included. */
+const page = (s: TreeState, onRetry: () => void = noop) => render(<TreeBody state={s} onOpen={noop} onMore={noop} onRetry={onRetry} />);
+/** The page below its heading and status line (what the folder and the file pane show). */
+const tree = (listing: Listing, shown: Shown = { kind: "none" }, extra: Partial<TreeState> = {}) => {
+  const [root] = page(state(listing, shown, extra));
+  assert.ok(root !== undefined && typeof root !== "string");
+  const r = root;
+  assert.deepEqual([(r.children[0] as { tag: string }).tag, (r.children[1] as { props: { role?: string } }).props.role], ["h2", "status"]);
+  return [{ ...r, children: r.children.slice(2) }];
+};
 const entry = (e: Partial<Entry> & Pick<Entry, "kind">): Entry => ({ name: "n", displayName: "shown name", sensitive: false, ...e });
 const ready = (entries: Entry[], extra: Partial<Extract<Listing, { kind: "ready" }>> = {}): Listing => ({ kind: "ready", entries, more: "idle", ...extra });
 
@@ -29,7 +40,7 @@ test("a failed call shows a closed sentence chosen by its code, never the error'
   assert.equal(failureText(new DaemonError("E_NOT_FOUND")), TEXT.gone);
   assert.equal(failureText(new DaemonError("E_UNAVAILABLE")), TEXT.notConnected);
   assert.equal(failureText(new DaemonError("unavailable")), TEXT.notConnected);
-  for (const code of ["E_INTERNAL", "E_POLICY_DENIED", "invalid_reply", "E_TIMEOUT"] as const) assert.equal(failureText(new DaemonError(code)), TEXT.unreadable, code);
+  for (const code of ["E_INTERNAL", "invalid_reply", "E_TIMEOUT"] as const) assert.equal(failureText(new DaemonError(code)), TEXT.unreadable, code);
   assert.equal(failureText(new ModuleError("module_disabled")), TEXT.unreadable);
   const forged = Object.assign(new Error(HOSTILE), { code: "E_BACKPRESSURE" });
   assert.equal(failureText(forged), TEXT.unreadable, "only the SDK's error classes carry a code");
@@ -95,13 +106,13 @@ test("a sensitive file is the closed sentence with no control at all; binary and
 
 test("failures and the busy state are closed sentences in a status line; paging keeps the entries", () => {
   let retried = 0;
-  const failed = render(<TreeBody listing={{ kind: "failed", text: failureText(new DaemonError("E_VERSION_UNSUPPORTED")) }} shown={{ kind: "none" }} onOpen={noop} onMore={noop} onRetry={() => retried++} />);
-  assert.equal(text(failed), "Files are not available on this system.Try again");
+  const failed = page(state({ kind: "failed", text: failureText(new DaemonError("E_VERSION_UNSUPPORTED")) }), () => retried++);
+  assert.equal(text(failed), "FilesFiles are not available on this system.Files are not available on this system.Try again");
   const retry = [...walk(failed)].filter((n) => n.tag === "button");
   assert.deepEqual(retry.map((b) => text(b.children)), [TEXT.retry], "a refused listing can be asked again");
   (retry[0]!.props.onClick as () => void)();
   assert.equal(retried, 1);
-  assert.deepEqual([...walk(failed)].filter((n) => n.props.role === "status").map((n) => n.children), [["Files are not available on this system."]]);
+  assert.deepEqual([...walk(failed)].filter((n) => n.props.role === "status").map((n) => n.children), [["Files are not available on this system."]], "one status line says it");
   const busy = tree(ready([entry({ kind: "file" })], { nextCursor: "c", more: { failed: failureText(new DaemonError("E_BACKPRESSURE")) } }));
   assert.ok(text(busy).includes("shown name") && text(busy).endsWith(TEXT.busy), "the page stays; the next page says busy");
   const loading = tree(ready([], { nextCursor: "c", more: "loading" }));
@@ -111,14 +122,14 @@ test("failures and the busy state are closed sentences in a status line; paging 
 
 test("the start page: projects and workspaces by their cleaned names, each workspace opening the tree by its id", () => {
   const opened: string[] = [];
-  const out = render(<PickBody state={{ kind: "ready", rows: [{ project: { id: "p1", name: HOSTILE }, workspaces: [{ id: "w1", branch: "main" }, { id: "w2", branch: null }] }, { project: { id: "p2", name: "empty" }, workspaces: [] }] }} onOpen={(id) => opened.push(id)} />);
+  const out = render(<PickBody state={{ kind: "ready", rows: [{ project: { id: "p1", name: HOSTILE }, workspaces: [{ id: "w1", branch: "main" }, { id: "w2", branch: null }] }, { project: { id: "p2", name: "empty" }, workspaces: [] }] }} onOpen={(id) => opened.push(id)} onRetry={noop} />);
   assert.ok(text(out).includes(HOSTILE) && text(out).includes("main") && text(out).includes(TEXT.workspace) && text(out).includes(TEXT.noWorkspaces));
   for (const b of [...walk(out)].filter((n) => n.tag === "button")) (b.props.onClick as () => void)();
   assert.deepEqual(opened, ["w1", "w2"]);
-  assert.equal(text(render(<PickBody state={{ kind: "ready", rows: [] }} onOpen={noop} />)), TEXT.noProjects);
-  const one = render(<PickBody state={{ kind: "ready", rows: [{ project: { id: "p1", name: "a" }, workspaces: { failed: TEXT.busy } }, { project: { id: "p2", name: "b" }, workspaces: [{ id: "w9", branch: "main" }] }] }} onOpen={noop} />);
+  assert.equal(text(render(<PickBody state={{ kind: "ready", rows: [] }} onOpen={noop} onRetry={noop} />)), TEXT.noProjects);
+  const one = render(<PickBody state={{ kind: "ready", rows: [{ project: { id: "p1", name: "a" }, workspaces: { failed: TEXT.busy } }, { project: { id: "p2", name: "b" }, workspaces: [{ id: "w9", branch: "main" }] }] }} onOpen={noop} onRetry={noop} />);
   assert.ok(text(one).includes(TEXT.busy) && text(one).includes("main"), "one refused list fails its project only");
-  assert.equal(text(render(<PickBody state={{ kind: "failed", text: TEXT.notConnected }} onOpen={noop} />)), TEXT.notConnected);
+  assert.equal(text(render(<PickBody state={{ kind: "failed", text: TEXT.notConnected }} onOpen={noop} onRetry={noop} />)), TEXT.notConnected + TEXT.retry);
 });
 
 test("the manifest reads, its id matches the package, and activate binds exactly its two routes", () => {
@@ -134,7 +145,7 @@ test("the manifest reads, its id matches the package, and activate binds exactly
 
 test("source pins: no reveal anywhere, no raw HTML, one <pre> holding the text, and an entry's name only sent back", () => {
   const files = readdirSync(SRC).filter((f) => /\.tsx?$/.test(f));
-  assert.deepEqual(files.sort(), ["index.ts", "manifest.ts", "pick.tsx", "text.ts", "tree.tsx", "treeState.ts"]);
+  assert.deepEqual(files.sort(), ["manifest.ts", "module-files.ts", "pick.tsx", "text.ts", "tree.tsx", "treeState.ts"]);
   for (const f of files) {
     const s = source(f).replace(/^\/\/.*$/gm, "");
     assert.doesNotMatch(s, /reveal/i, `${f}: the reveal parameter is never named`);
@@ -151,5 +162,102 @@ test("source pins: no reveal anywhere, no raw HTML, one <pre> holding the text, 
   // The read sends the action's path and nothing else: the reveal parameter never appears (above), and no spread of a value.
   assert.match(st, /ctx\.daemon\.request\("axis\.files\/1", "read", \{ target: \{ workspaceId: this\.workspaceId \}, path: action\.path \}\)/);
   assert.equal(st.match(/<pre\b/g), null, "the state holds no markup");
+  assert.match(t, /controller\.go\(""\);\n    return \(\) => controller\.dispose\(\);\n  \}, \[ctx, workspaceId\]\);/, "the view disposes its controller when it closes");
   assert.doesNotMatch(t, /\{\s*(e|entry)\.name\s*\}/, "never a JSX child");
+});
+
+test("the start page's data: a workspace with no id is not listed; one refused list fails only its row; a refused page or a closed one", async () => {
+  const replies: Record<string, unknown> = {
+    "axis.projects/1 list": [{ id: "p1", name: "one" }, { id: "p2", name: "two" }, { id: "p3", name: "three" }],
+    "p1": [{ branch: "main" }, { id: "w1", branch: "fix" }],
+    "p2": new DaemonError("E_BACKPRESSURE"),
+    "p3": [{ id: "w3", branch: null }],
+  };
+  const sent: unknown[] = [];
+  const ctx = {
+    daemon: {
+      request: async (contract: string, method: string, params: object) => {
+        sent.push([contract, method, params]);
+        const key = contract === "axis.projects/1" ? `${contract} ${method}` : (params as { projectId: string }).projectId;
+        const r = replies[key];
+        if (r instanceof Error) throw r;
+        return r;
+      },
+    },
+  };
+  assert.deepEqual(await loadPick(ctx), {
+    kind: "ready",
+    rows: [
+      { project: { id: "p1", name: "one" }, workspaces: [{ id: "w1", branch: "fix" }] },
+      { project: { id: "p2", name: "two" }, workspaces: { failed: TEXT.busy } },
+      { project: { id: "p3", name: "three" }, workspaces: [{ id: "w3", branch: null }] },
+    ],
+  });
+  assert.deepEqual(sent.slice(1), [["axis.worktrees/1", "list", { projectId: "p1" }], ["axis.worktrees/1", "list", { projectId: "p2" }], ["axis.worktrees/1", "list", { projectId: "p3" }]]);
+  replies["axis.projects/1 list"] = new DaemonError("E_UNAVAILABLE");
+  assert.deepEqual(await loadPick(ctx), { kind: "failed", text: TEXT.notConnected });
+  replies["axis.projects/1 list"] = [{ id: "p1", name: "one" }];
+  assert.equal(await loadPick(ctx, () => false), undefined, "a page that closed takes nothing");
+  replies["axis.projects/1 list"] = [];
+  assert.deepEqual(await loadPick(ctx), { kind: "ready", rows: [] });
+  assert.equal(await loadPick(ctx, () => false), undefined, "nor an empty answer");
+});
+
+test("the start page offers Try again when refused, whole or per row; each Open button is named with its workspace", () => {
+  let retried = 0;
+  const failed = render(<PickBody state={{ kind: "failed", text: TEXT.busy }} onOpen={noop} onRetry={() => retried++} />);
+  const buttons = [...walk(failed)].filter((n) => n.tag === "button");
+  assert.deepEqual(buttons.map((b) => text(b.children)), [TEXT.retry]);
+  (buttons[0]!.props.onClick as () => void)();
+  const row = render(<PickBody state={{ kind: "ready", rows: [{ project: { id: "p1", name: "a" }, workspaces: { failed: TEXT.notConnected } }] }} onOpen={noop} onRetry={() => retried++} />);
+  const rowButtons = [...walk(row)].filter((n) => n.tag === "button");
+  assert.deepEqual(rowButtons.map((b) => text(b.children)), [TEXT.retry]);
+  (rowButtons[0]!.props.onClick as () => void)();
+  assert.equal(retried, 2);
+  const ready = render(<PickBody state={{ kind: "ready", rows: [{ project: { id: "p1", name: HOSTILE }, workspaces: [{ id: "w1", branch: "fix/a" }, { id: "w2", branch: "fix/b" }] }] }} onOpen={noop} onRetry={noop} />);
+  const nodes = [...walk(ready)];
+  const ids = new Map(nodes.filter((n) => typeof n.props.id === "string").map((n) => [n.props.id as string, n]));
+  const opens = nodes.filter((n) => n.tag === "button");
+  const names = opens.map((b) => (b.props["aria-labelledby"] as string).split(" ").map((id) => text(ids.get(id)!.children)).join(" "));
+  assert.deepEqual(names, ["Open fix/a", "Open fix/b"], "unique accessible names, from the cleaned text by id");
+  const section = nodes.find((n) => n.tag === "section")!;
+  assert.equal(text(ids.get(section.props["aria-labelledby"] as string)!.children), HOSTILE);
+  assert.ok(!propValues(ready).some((v) => v.includes("onerror") || v.includes("fix/")), "no daemon string in an attribute: ids are the page's own");
+});
+
+test("a link's, a special file's or an unnamed entry's name is never shown, only its display name", () => {
+  const out = tree(ready([entry({ kind: "symlink", name: "LINK-NAME", displayName: "link", escapes: true }), entry({ kind: "other", name: "FIFO-NAME", displayName: "fifo" })]));
+  assert.ok(text(out).includes("link") && text(out).includes("fifo"));
+  assert.ok(!text(out).includes("LINK-NAME") && !text(out).includes("FIFO-NAME"));
+  assert.ok(!propValues(out).some((v) => v.includes("-NAME")));
+});
+
+test("where the page is: the folder's trail and the shown file's display name, as text; a capped folder says so with no next page", () => {
+  const out = page(state(ready([]), { kind: "text", text: "x", suspicious: false }, { path: "SRC/LIB", trail: ["src", HOSTILE], file: "a.ts" }));
+  const nodes = [...walk(out)];
+  assert.deepEqual(nodes.find((n) => n.tag === "h2")!.children, [`Files / src / ${HOSTILE}`], "one text node of cleaned names");
+  assert.equal(nodes.find((n) => n.tag === "h2")!.props.tabIndex, -1, "the heading takes focus on a folder change");
+  assert.deepEqual(nodes.find((n) => n.tag === "h3")!.children, ["a.ts"]);
+  assert.ok(!text(out).includes("SRC/LIB"), "the path of names is never shown");
+  assert.equal(page(state(ready([]), { kind: "none" }, { file: "a.ts" })).length, 1);
+  assert.equal([...walk(page(state(ready([]), { kind: "none" }, { file: "a.ts" })))].filter((n) => n.tag === "h3").length, 0, "no file named when none is shown");
+  const capped = tree(ready([entry({ kind: "file" })], { capped: true }));
+  assert.ok(text(capped).includes(TEXT.capped));
+  assert.equal([...walk(capped)].filter((n) => n.tag === "button" && text(n.children) === TEXT.more).length, 0);
+});
+
+test("the status line says one closed sentence for the page's state", () => {
+  const r = ready([]);
+  assert.equal(announcementOf({ kind: "loading" }, { kind: "none" }), TEXT.loading);
+  assert.equal(announcementOf({ kind: "failed", text: TEXT.busy }, { kind: "none" }), TEXT.busy);
+  assert.equal(announcementOf(r, { kind: "none" }), TEXT.folderShown);
+  assert.equal(announcementOf(ready([], { more: { failed: TEXT.busy } }), { kind: "none" }), TEXT.busy);
+  assert.equal(announcementOf(r, { kind: "loading" }), TEXT.loading);
+  assert.equal(announcementOf(ready([], { more: { failed: TEXT.busy } }), { kind: "loading" }), TEXT.busy, "a settled refusal outranks a pending read");
+  assert.equal(announcementOf(ready([], { more: { failed: TEXT.busy } }), { kind: "text", text: "x", suspicious: false }), TEXT.fileShown, "a settled file outranks it");
+  assert.equal(announcementOf(r, { kind: "text", text: HOSTILE, suspicious: false }), TEXT.fileShown, "never the file's text");
+  assert.equal(announcementOf(r, { kind: "sensitive" }), TEXT.sensitive);
+  assert.equal(announcementOf(r, { kind: "notShown", size: 2048 }), "Not shown here (2 KB)");
+  assert.equal(announcementOf(r, { kind: "failed", text: TEXT.gone }), TEXT.gone);
+  assert.equal(failureText(new DaemonError("E_INVALID_ARGUMENT")), TEXT.notOpenable, "refused here: worded as what is true");
 });

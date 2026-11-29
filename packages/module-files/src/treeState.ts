@@ -4,7 +4,10 @@
 // - Each folder shown is one generation: a page that answers after the folder changed (or the view closed) is dropped.
 // - Only the latest file asked for is shown: an earlier read that answers later is dropped; a sensitive file or a new
 //   folder also ends any read in flight.
-// - One next-page call at a time; a refused listing can be asked again (`retry`).
+// - One next-page call at a time; a refused listing can be asked again (`retry`); a folder keeps at most
+//   AXIS_FILES_MAX_ENTRIES entries (then a closed note and no next page).
+// - Where the view is (the folders' display names) and which file is shown (its display name) are the core's cleaned text.
+// - A disposed controller stays dead: it sends nothing and takes no answer.
 // - An entry's `name` is only sent back, in the next path (actionOf); a symlink, a special file or an unnamed entry is never
 //   opened; a sensitive file is the closed state with no read; the read sends the target and the path only.
 import type { ModuleContext } from "@axis/shell-sdk";
@@ -28,7 +31,7 @@ export type Read = { readonly kind: "text"; readonly text: string; readonly size
 export type Listing =
   | { readonly kind: "loading" }
   | { readonly kind: "failed"; readonly text: string }
-  | { readonly kind: "ready"; readonly entries: readonly Entry[]; readonly nextCursor?: string; readonly more: "idle" | "loading" | { readonly failed: string } };
+  | { readonly kind: "ready"; readonly entries: readonly Entry[]; readonly nextCursor?: string; readonly capped?: true; readonly more: "idle" | "loading" | { readonly failed: string } };
 /** What the file pane shows. */
 export type Shown =
   | { readonly kind: "none" }
@@ -40,9 +43,17 @@ export type Shown =
 
 export interface TreeState {
   readonly path: string;
+  /** The display names of the folders from the root to here (cleaned text; never sent). */
+  readonly trail: readonly string[];
   readonly listing: Listing;
   readonly shown: Shown;
+  /** The display name of the file the pane is about, when there is one. */
+  readonly file?: string;
 }
+
+/** The most entries a folder keeps (ten full pages): past it, a closed note and no next page. */
+export const AXIS_FILES_MAX_ENTRIES = 5000;
+const EMPTY: TreeState = { path: "", trail: [], listing: { kind: "loading" }, shown: { kind: "none" } };
 
 /** A child path: the parent's path and an entry's name (never its display name). */
 export const childPath = (parent: string, name: string): string => (parent === "" ? name : `${parent}/${name}`);
@@ -70,12 +81,14 @@ export const parentOf = (path: string): string | undefined => (path === "" ? und
 export class TreeController {
   private gen = 0;
   private lastRead = 0;
-  private current: TreeState = { path: "", listing: { kind: "loading" }, shown: { kind: "none" } };
+  private disposed = false;
+  private current: TreeState = EMPTY;
 
   constructor(
     private readonly ctx: Pick<ModuleContext, "daemon">,
     private readonly workspaceId: string,
     private readonly onState: (state: TreeState) => void,
+    private readonly maxEntries: number = AXIS_FILES_MAX_ENTRIES,
   ) {}
 
   get state(): TreeState {
@@ -83,36 +96,44 @@ export class TreeController {
   }
 
   private set(next: TreeState): void {
+    if (this.disposed) return;
     this.current = next;
     this.onState(next);
   }
 
-  /** Shows the folder `path` (a new generation): its first page, and no file. */
-  go(path: string): void {
+  /** Shows the folder `path` (a new generation), named by `trail`: its first page, and no file. */
+  go(path: string, trail: readonly string[] = []): void {
+    if (this.disposed) return;
     const mine = ++this.gen;
     this.lastRead++;
-    this.set({ path, listing: { kind: "loading" }, shown: { kind: "none" } });
+    this.set({ path, trail, listing: { kind: "loading" }, shown: { kind: "none" } });
     this.ctx.daemon.request("axis.files/1", "list", { target: { workspaceId: this.workspaceId }, path }).then(
-      (page) => this.gen === mine && this.set({ ...this.current, listing: ready((page as Page).entries, page as Page) }),
+      (page) => this.gen === mine && this.set({ ...this.current, listing: this.ready((page as Page).entries, page as Page) }),
       (error: unknown) => this.gen === mine && this.set({ ...this.current, listing: { kind: "failed", text: failureText(error) } }),
     );
   }
 
   /** Asks for the folder again (after a refused listing). */
   retry(): void {
-    this.go(this.current.path);
+    this.go(this.current.path, this.current.trail);
+  }
+
+  /** The parent folder, or nothing at the root. */
+  up(): void {
+    const parent = parentOf(this.current.path);
+    if (parent !== undefined) this.go(parent, this.current.trail.slice(0, -1));
   }
 
   /** The next page, when there is one and none is loading. */
   more(): void {
     const l = this.current.listing;
-    if (l.kind !== "ready" || l.nextCursor === undefined || l.more === "loading") return;
+    if (this.disposed || l.kind !== "ready" || l.nextCursor === undefined || l.more === "loading") return;
     const mine = this.gen;
     this.set({ ...this.current, listing: { ...l, more: "loading" } });
     this.ctx.daemon.request("axis.files/1", "list", { target: { workspaceId: this.workspaceId }, path: this.current.path, cursor: l.nextCursor }).then(
       (page) => {
         const now = this.current.listing;
-        if (this.gen === mine && now.kind === "ready") this.set({ ...this.current, listing: ready([...now.entries, ...(page as Page).entries], page as Page) });
+        if (this.gen === mine && now.kind === "ready") this.set({ ...this.current, listing: this.ready([...now.entries, ...(page as Page).entries], page as Page) });
       },
       (error: unknown) => {
         const now = this.current.listing;
@@ -123,29 +144,36 @@ export class TreeController {
 
   open(entry: Entry): void {
     const action = actionOf(entry, this.current.path);
-    if (action.kind === "none") return;
+    if (this.disposed || action.kind === "none") return;
     if (action.kind === "enter") {
-      this.go(action.path);
+      this.go(action.path, [...this.current.trail, entry.displayName]);
       return;
     }
     const seq = ++this.lastRead;
     if (action.kind === "sensitive") {
-      this.set({ ...this.current, shown: { kind: "sensitive" } });
+      this.set({ ...this.current, shown: { kind: "sensitive" }, file: entry.displayName });
       return;
     }
     const latest = () => this.lastRead === seq;
-    this.set({ ...this.current, shown: { kind: "loading" } });
+    this.set({ ...this.current, shown: { kind: "loading" }, file: entry.displayName });
     this.ctx.daemon.request("axis.files/1", "read", { target: { workspaceId: this.workspaceId }, path: action.path }).then(
       (read) => latest() && this.set({ ...this.current, shown: shownOf(read as Read) }),
       (error: unknown) => latest() && this.set({ ...this.current, shown: { kind: "failed", text: failureText(error) } }),
     );
   }
 
-  /** The view closed: every answer still in flight is dropped. */
+  /** The view closed: every answer still in flight is dropped, and nothing more is sent or taken. */
   dispose(): void {
+    this.disposed = true;
     this.gen++;
     this.lastRead++;
   }
-}
 
-const ready = (entries: readonly Entry[], page: Page): Listing => ({ kind: "ready", entries, ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }), more: "idle" });
+  /** A folder's listing from its entries so far: at most `maxEntries`, then capped with no next page. */
+  private ready(entries: readonly Entry[], page: Page): Listing {
+    if (entries.length >= this.maxEntries && (entries.length > this.maxEntries || page.nextCursor !== undefined)) {
+      return { kind: "ready", entries: entries.slice(0, this.maxEntries), capped: true, more: "idle" };
+    }
+    return { kind: "ready", entries, ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }), more: "idle" };
+  }
+}

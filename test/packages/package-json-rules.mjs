@@ -24,6 +24,11 @@ export function manifestProblems(pkg, json, reactPin, modules = MODULE_PACKAGES)
         else if (version !== reactPin) problems.push(`${field}.${name}: must be exactly ${reactPin}, the app's pin`);
         continue;
       }
+      // No package depends on a module (only the renderer's module table loads one; staging leaves modules out).
+      if (name.startsWith("@axis/module-")) {
+        problems.push(`${field}.${name}: no package depends on a module`);
+        continue;
+      }
       if (field === "devDependencies") continue; // build tools live at the root; a package's own dev entries are not shipped
       if (name !== "zod" && !name.startsWith("@axis/")) problems.push(`${field}.${name}`);
     }

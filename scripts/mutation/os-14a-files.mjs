@@ -3,7 +3,8 @@
 // Mutation run for the files module (OS-14a PR 2): its sentences, what opening an entry does, what each state shows, and the
 // source pins (no reveal parameter, one <pre> text node, an entry's name only sent back), over the compiled module and its
 // sources; the module import rule (`react` exactly); the package.json rule (react only as a module's pinned peer) and the
-// one-React lock check; and the staging hook leaving the module packages out.
+// one-React lock check; the staging hook leaving the module packages out; the start page's data and retry; the folder cap;
+// the page's location, file name and status line.
 //
 //   npm run build && node scripts/mutation/os-14a-files.mjs "$PWD"
 //
@@ -20,7 +21,9 @@ const F = {
   c: `${D}/treeState.js`,
   ws: `${S}/tree.tsx`,
   cs: `${S}/treeState.ts`,
-  i: `${D}/index.js`,
+  i: `${D}/module-files.js`,
+  pk: `${D}/pick.js`,
+  ir: `${root}/test/packages/imports-rules.mjs`,
   mr: `${root}/scripts/lint/module-rules.mjs`,
   pj: `${root}/test/packages/package-json-rules.mjs`,
   st: `${root}/scripts/code-oss/stage-packages.mjs`,
@@ -33,6 +36,8 @@ const T = {
   ws: MOD,
   cs: MOD,
   i: MOD,
+  pk: MOD,
+  ir: ["test/packages/module-boundary.test.mjs"],
   mr: ["test/packages/module-boundary.test.mjs"],
   pj: ["test/packages/package-json.test.mjs", "test/packages/imports.test.mjs"],
   st: ["test/packages/stage-real.test.mjs"],
@@ -54,20 +59,20 @@ const M = [
   ["w", "W8 the file text as markup", '_jsx("pre", { className: "axis-files__text", children: shown.text })', '_jsx("pre", { className: "axis-files__text", dangerouslySetInnerHTML: { __html: shown.text } })'],
   ["w", "W9 the text outside the <pre>", '_jsx("pre", { className: "axis-files__text", children: shown.text })', '_jsx("div", { className: "axis-files__text", children: shown.text })'],
   ["w", "W10 a reveal control on the sensitive state", 'return _jsx("p", { className: "axis-files__state axis-files__state--sensitive", children: TEXT.sensitive });', 'return _jsxs("p", { className: "axis-files__state axis-files__state--sensitive", children: [TEXT.sensitive, _jsx("button", { type: "button", children: "Show" })] });'],
-  ["w", "W11 a cut file's size not said", "`${TEXT.notShown} (${sizeText(shown.size)})`", "TEXT.notShown"],
+  ["w", "W11 a cut file's size not said", 'children: `${TEXT.notShown} (${sizeText(shown.size)})` })', "children: TEXT.notShown })"],
   ["w", "W12 the next page button stays enabled while loading", 'disabled: listing.more === "loading"', "disabled: false"],
   ["w", "W14 no retry for a refused listing", 'onClick: onRetry, children: TEXT.retry', 'children: TEXT.retry'],
   ["w", "W15 the suspicious note not said", "shown.suspicious && ", "false && "],
   ["i", "W13 the tree opened with no workspace", "workspaceId === undefined ? null : createElement(TreeView, { ctx, workspaceId })", "createElement(TreeView, { ctx, workspaceId })"],
   // The order rules.
-  ["c", "O1 a stale first page shown", "(page) => this.gen === mine && this.set({ ...this.current, listing: ready(page.entries, page) })", "(page) => this.set({ ...this.current, listing: ready(page.entries, page) })"],
+  ["c", "O1 a stale first page shown", "(page) => this.gen === mine && this.set({ ...this.current, listing: this.ready(page.entries, page) })", "(page) => this.set({ ...this.current, listing: this.ready(page.entries, page) })"],
   ["c", "O2 a stale refusal shown", '(error) => this.gen === mine && this.set({ ...this.current, listing: { kind: "failed"', '(error) => this.set({ ...this.current, listing: { kind: "failed"'],
-  ["c", "O3 a stale next page joined", '            if (this.gen === mine && now.kind === "ready")\n                this.set({ ...this.current, listing: ready(', '            if (now.kind === "ready")\n                this.set({ ...this.current, listing: ready('],
+  ["c", "O3 a stale next page joined", '            if (this.gen === mine && now.kind === "ready")\n                this.set({ ...this.current, listing: this.ready(', '            if (now.kind === "ready")\n                this.set({ ...this.current, listing: this.ready('],
   ["c", "O4 two next pages at once", ' || l.more === "loading")', ")"],
   ["c", "O5 an earlier read shown over a later one", "const latest = () => this.lastRead === seq;", "const latest = () => true;"],
   ["c", "O6 a new folder keeps the read in flight", "        const mine = ++this.gen;\n        this.lastRead++;\n", "        const mine = ++this.gen;\n"],
-  ["c", "O7 a closed view still takes answers", "        this.gen++;\n        this.lastRead++;\n    }", "    }"],
-  ["c", "O8 retry asks nothing", "        this.go(this.current.path);", ""],
+  ["c", "O7 a closed view still takes answers (generations only)", "        this.gen++;\n        this.lastRead++;\n    }", "    }", "dispose() also sets the disposed flag that set() checks first (O13 kills its removal); the generation bumps are a second layer"],
+  ["c", "O8 retry asks nothing", "        this.go(this.current.path, this.current.trail);", ""],
   ["c", "O9 a sensitive file keeps the read in flight", "const seq = ++this.lastRead;", "const seq = this.lastRead;"],
   // Source pins.
   ["cs", "S1 the reveal parameter sent (source)", "path: action.path })", "path: action.path, reveal: true })"],
@@ -84,7 +89,31 @@ const M = [
   ["pj", "J5 every package a module", "const isModule = modules.has(pkg);", "const isModule = true;"],
   ["pj", "J6 a nested react not counted", "/(^|\\/)node_modules\\/react$/", "/^node_modules\\/react$/"],
   // Staging.
-  ["st", "G1 module packages staged", "    if (/^module-[a-z][a-z0-9-]{0,30}$/.test(e.name)) continue;\n", ""],
-  ["st", "G2 more than module packages left out", "    if (/^module-[a-z][a-z0-9-]{0,30}$/.test(e.name)) continue;", "    if (/^(module-[a-z][a-z0-9-]{0,30}|ui)$/.test(e.name)) continue;"],
+  ["st", "G1 module packages staged", "    if (isModulePackageDir(e.name)) continue;\n", ""],
+  ["st", "G2 more than module packages left out", "/^module-[a-z][a-z0-9-]{0,30}$/.test(name)", "/^(module-[a-z][a-z0-9-]{0,30}|ui)$/.test(name)"],
 ];
+M.push(
+  ["st", "G3 any module-* directory left out, malformed included", "/^module-[a-z][a-z0-9-]{0,30}$/.test(name)", 'name.startsWith("module-")'],
+  // The start page.
+  ["pk", "P1 a workspace with no id listed", '(typeof w.id === "string" ? [{ id: w.id, branch: w.branch }] : [])', "[{ id: w.id, branch: w.branch }]"],
+  ["pk", "P2 one refused list fails the whole page", "            rows.push({ project, workspaces: { failed: failureText(error) } });", "            throw error;"],
+  ["pk", "P3 a closed page still takes the answer", 'return live() ? { kind: "ready", rows } : undefined;', 'return { kind: "ready", rows };'],
+  ["pk", "P4 no Try again on the start page", 'onClick: onRetry, children: TEXT.retry', "children: TEXT.retry"],
+  ["pk", "P5 Open buttons not named by their workspace", '"aria-labelledby": `axis-files-p${p}w${i}-open axis-files-p${p}w${i}`, ', ""],
+  // The tree: master's survivors and the new rules.
+  ["c", "O10 a stale next-page refusal shown", '            if (this.gen === mine && now.kind === "ready")\n                this.set({ ...this.current, listing: { ...now, more: { failed', '            if (now.kind === "ready")\n                this.set({ ...this.current, listing: { ...now, more: { failed'],
+  ["c", "O11 no cap on a folder's entries", "if (entries.length >= this.maxEntries &&", "if (false &&"],
+  ["c", "O12 the cap keeps every entry", "entries: entries.slice(0, this.maxEntries), capped: true", "entries, capped: true"],
+  ["c", "O13 a disposed controller comes back", "        this.disposed = true;\n", ""],
+  ["c", "O14 the trail takes the raw name", "[...this.current.trail, entry.displayName]", "[...this.current.trail, entry.name]"],
+  ["w", "W16 a link's raw name shown", '_jsx("span", { className: "axis-files__name", children: entry.displayName })', '_jsx("span", { className: "axis-files__name", children: entry.name ?? entry.displayName })'],
+  ["w", "W17 the heading does not say where", '[TEXT.root, ...state.trail].join(" / ")', "TEXT.root"],
+  ["w", "W18 the shown file not named", '_jsx("h3", { className: "axis-files__file", children: state.file })', "null"],
+  ["w", "W19 a refused next page not said while a read loads", 'if (listing.kind === "ready" && typeof listing.more === "object")', "if (false)"],
+  ["ws", "W20 the view never disposes its controller (source)", "    return () => controller.dispose();\n", "    return () => {};\n"],
+  ["t", "T5 a local refusal worded as a service failure", 'if (code === "E_INVALID_ARGUMENT" || code === "E_POLICY_DENIED")', "if (false)"],
+  // No package imports or depends on a module.
+  ["ir", "I1 a package may import a module", '  if (/^@axis\\/module-/.test(spec)) return', "  if (false) return"],
+  ["pj", "J7 a package may depend on a module", 'if (name.startsWith("@axis/module-")) {', "if (false) {"],
+);
 runMutants({ root, files: F, tests: T, mutants: M });

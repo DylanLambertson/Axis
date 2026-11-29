@@ -18,7 +18,7 @@ const MARKER = "AXIS_FILES_PROBE ";
 const here = dirname(fileURLToPath(import.meta.url));
 const THEMES = ["dark", "light"];
 const HOSTILE = "<img src=x onerror=alert(1)>.md";
-const ALLOWED_ELEMENTS = ["button", "div", "h1", "h2", "li", "nav", "ol", "p", "pre", "section", "span", "ul"];
+const ALLOWED_ELEMENTS = ["button", "div", "h1", "h2", "h3", "li", "nav", "ol", "p", "pre", "section", "span", "ul"];
 
 let seen;
 async function result() {
@@ -71,7 +71,7 @@ test("the files module in both themes: every state renders with a screenshot and
   const r = await result();
   for (const theme of THEMES) {
     const t = r[theme];
-    for (const k of ["pick", "root", "hostile", "readme", "sensitive", "binary", "cut", "paged", "long", "many", "nofiles", "busy", "busyAfter", "boom", "afterBoom", "slowThen"]) clean(t[k], `${k} ${theme}`, theme);
+    for (const k of ["pick", "narrow", "root", "hostile", "readme", "sensitive", "binary", "cut", "paged", "long", "many", "nofiles", "busy", "busyAfter", "boom", "afterBoom", "slowThen"]) clean(t[k], `${k} ${theme}`, theme);
     for (const k of ["pick", "root", "readme", "sensitive", "long", "nofiles", "busy", "boom"]) assert.ok(t[k].bytes > 10_000, `${k} ${theme}: a real screenshot`);
     assert.deepEqual(t.reports, [], `${theme}: CSP and Trusted Types stay quiet`);
   }
@@ -146,5 +146,23 @@ test("ModuleScreen: a component that really throws is the failure sentence insid
     assert.deepEqual(t.slowFirst, { loading: true, view: false }, "loading while the module starts");
     assert.ok(t.slowThen.text.includes("Slow module view"), "then its view, with no reload");
     assert.equal(t.lateFirst, true, "a late failure starts as loading, then the failure sentence (the probe waited for it)");
+  }
+});
+
+test("accessibility: where the page is and which file, focus after a folder change, one status line, and the 420 px start page", async () => {
+  for (const theme of THEMES) {
+    const t = (await result())[theme];
+    assert.equal(t.root.where, "Files");
+    assert.equal(t.long.where, "Files / src");
+    assert.equal(t.readme.file, "README.md");
+    assert.equal(t.sensitive.file, ".env");
+    assert.equal(t.hostile.file, HOSTILE, "the hostile name is text");
+    assert.deepEqual([t.focusAfterFolder.tag, t.focusAfterFolder.cls, t.focusAfterFolder.text], ["h2", "axis-files__where", "Files / src"], "focus goes to the folder heading");
+    assert.equal(t.readme.status, "File shown.");
+    assert.equal(t.sensitive.status, "Sensitive file: not shown.");
+    assert.equal(t.root.status, "Folder shown.");
+    assert.equal(t.busy.status, "Busy: another list or file is still loading. Try again in a moment.");
+    assert.ok(t.narrow.go.length >= 2 && t.narrow.go.every((b) => b.h <= 34 && b.w >= 40 && b.name === "Open"), JSON.stringify(t.narrow.go));
+    assert.ok(t.narrow.bytes > 10_000);
   }
 });

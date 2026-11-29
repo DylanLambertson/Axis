@@ -9,15 +9,15 @@
 //   (revealing is a separate, audited action; this module never sends that parameter).
 // - Binary content, and text the service did not send whole, is "Not shown here" with its size.
 // - A refused call shows its closed sentence (failureText), never the error's text; the core's in-flight cap is "Busy".
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type Ref } from "react";
 import type { ModuleContext } from "@axis/shell-sdk";
 import { TEXT, sizeText } from "./text.js";
-import { TreeController, parentOf, type Entry, type Listing, type Shown, type TreeState } from "./treeState.js";
+import { TreeController, type Entry, type Listing, type Shown, type TreeState } from "./treeState.js";
 
 export { actionOf, childPath, shownOf, type Entry, type Listing, type Shown } from "./treeState.js";
 
 export function TreeView({ ctx, workspaceId }: { readonly ctx: ModuleContext; readonly workspaceId: string }) {
-  const [state, setState] = useState<TreeState>({ path: "", listing: { kind: "loading" }, shown: { kind: "none" } });
+  const [state, setState] = useState<TreeState>({ path: "", trail: [], listing: { kind: "loading" }, shown: { kind: "none" } });
   const [tree, setTree] = useState<TreeController | undefined>(undefined);
   useEffect(() => {
     const controller = new TreeController(ctx, workspaceId, setState);
@@ -25,23 +25,60 @@ export function TreeView({ ctx, workspaceId }: { readonly ctx: ModuleContext; re
     controller.go("");
     return () => controller.dispose();
   }, [ctx, workspaceId]);
-  const up = parentOf(state.path);
+  // A folder change replaces the button that asked for it: focus goes to the folder's heading, not to the page body.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const seenPath = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (seenPath.current !== undefined && seenPath.current !== state.path) heading.current?.focus();
+    seenPath.current = state.path;
+  }, [state.path]);
   return (
     <TreeBody
-      listing={state.listing}
-      shown={state.shown}
+      state={state}
+      headingRef={heading}
       onOpen={(e) => tree?.open(e)}
       onMore={() => tree?.more()}
       onRetry={() => tree?.retry()}
-      {...(up === undefined ? {} : { onUp: () => tree?.go(up) })}
+      {...(state.path === "" ? {} : { onUp: () => tree?.up() })}
     />
   );
 }
 
+/**
+ * What the polite status line says: one closed sentence for the page's state. A settled file pane first, then a refused next
+ * page, then anything still loading, then the folder.
+ */
+export function announcementOf(listing: Listing, shown: Shown): string {
+  switch (shown.kind) {
+    case "text":
+      return TEXT.fileShown;
+    case "sensitive":
+      return TEXT.sensitive;
+    case "notShown":
+      return `${TEXT.notShown} (${sizeText(shown.size)})`;
+    case "failed":
+      return shown.text;
+    case "loading":
+    case "none":
+      break;
+  }
+  if (listing.kind === "ready" && typeof listing.more === "object") return listing.more.failed;
+  if (shown.kind === "loading" || listing.kind === "loading") return TEXT.loading;
+  if (listing.kind === "failed") return listing.text;
+  return TEXT.folderShown;
+}
+
 /** The tree's page from its state alone: what each state shows, with no daemon call of its own. */
-export function TreeBody({ listing, shown, onOpen, onMore, onRetry, onUp }: { readonly listing: Listing; readonly shown: Shown; readonly onOpen: (entry: Entry) => void; readonly onMore: () => void; readonly onRetry: () => void; readonly onUp?: () => void }) {
+export function TreeBody({ state, headingRef, onOpen, onMore, onRetry, onUp }: { readonly state: TreeState; readonly headingRef?: Ref<HTMLHeadingElement>; readonly onOpen: (entry: Entry) => void; readonly onMore: () => void; readonly onRetry: () => void; readonly onUp?: () => void }) {
+  const { listing, shown } = state;
   return (
     <div className="axis-files">
+      <h2 className="axis-files__where" tabIndex={-1} ref={headingRef}>
+        {[TEXT.root, ...state.trail].join(" / ")}
+      </h2>
+      <p className="axis-files__live" role="status">
+        {announcementOf(listing, shown)}
+      </p>
       {onUp !== undefined && (
         <div className="axis-files__bar">
           <button type="button" className="axis-btn" onClick={onUp}>
@@ -52,9 +89,7 @@ export function TreeBody({ listing, shown, onOpen, onMore, onRetry, onUp }: { re
       {listing.kind === "loading" && <p className="axis-files__state">{TEXT.loading}</p>}
       {listing.kind === "failed" && (
         <>
-          <p className="axis-files__state" role="status">
-            {listing.text}
-          </p>
+          <p className="axis-files__state">{listing.text}</p>
           <div className="axis-files__bar">
             <button type="button" className="axis-btn" onClick={onRetry}>
               {TEXT.retry}
@@ -77,13 +112,11 @@ export function TreeBody({ listing, shown, onOpen, onMore, onRetry, onUp }: { re
               {TEXT.more}
             </button>
           )}
-          {typeof listing.more === "object" && (
-            <p className="axis-files__state" role="status">
-              {listing.more.failed}
-            </p>
-          )}
+          {typeof listing.more === "object" && <p className="axis-files__state">{listing.more.failed}</p>}
+          {listing.capped === true && <p className="axis-files__state">{TEXT.capped}</p>}
         </>
       )}
+      {shown.kind !== "none" && state.file !== undefined && <h3 className="axis-files__file">{state.file}</h3>}
       <FilePane shown={shown} />
     </div>
   );
@@ -117,11 +150,7 @@ function FilePane({ shown }: { readonly shown: Shown }) {
     case "notShown":
       return <p className="axis-files__state">{`${TEXT.notShown} (${sizeText(shown.size)})`}</p>;
     case "failed":
-      return (
-        <p className="axis-files__state" role="status">
-          {shown.text}
-        </p>
-      );
+      return <p className="axis-files__state">{shown.text}</p>;
     case "text":
       return (
         <>

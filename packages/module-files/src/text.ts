@@ -25,6 +25,10 @@ export const TEXT = Object.freeze({
   inside: "Link",
   other: "Special file",
   unnamed: "This name cannot be opened from here.",
+  notOpenable: "This cannot be opened from here.",
+  capped: "More entries are not loaded here.",
+  folderShown: "Folder shown.",
+  fileShown: "File shown.",
   workspace: "Workspace",
 });
 
@@ -35,6 +39,8 @@ export function failureText(error: unknown): string {
   if (code === "E_BACKPRESSURE") return TEXT.busy;
   if (code === "E_NOT_FOUND") return TEXT.gone;
   if (code === "E_UNAVAILABLE" || code === "unavailable") return TEXT.notConnected;
+  // Refused here, before anything was sent (a path the core will not send, such as one too deep or not well formed).
+  if (code === "E_INVALID_ARGUMENT" || code === "E_POLICY_DENIED") return TEXT.notOpenable;
   return TEXT.unreadable;
 }
 
