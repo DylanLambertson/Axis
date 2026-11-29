@@ -416,6 +416,8 @@ jobs:
         run: node scripts/mutation/tasks-confirm.mjs "$PWD"
       - name: The native backend's pinned inputs and staging (OS-3p)
         run: node scripts/mutation/os-3p-stage.mjs "$PWD"
+      - name: The native backend's Linux build commands (OS-3p)
+        run: node scripts/mutation/os-3p-build.mjs "$PWD"
 
   workflow-lint:
     name: Workflow lint

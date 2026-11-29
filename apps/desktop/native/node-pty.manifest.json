@@ -23,7 +23,15 @@
     "name": "node-gyp",
     "version": "12.4.0",
     "path": "lib/node_modules/npm/node_modules/node-gyp",
-    "packageJsonSha256": "be870d036a73791dab2e00cdfad8090548ef20c5490846641e3d7899261dc901"
+    "packageJsonSha256": "be870d036a73791dab2e00cdfad8090548ef20c5490846641e3d7899261dc901",
+    "treeSha256": "e2314a736c057a6dbcd93704639e36d636e1b77783d1a8ddf70bdf2522df495d",
+    "nodeBinarySha256": "e32e2d16081cf644f88392934288086e7662529d0d43277c34f7aad2207cfafb",
+    "nodeRelease": {
+      "file": "node-v24.22.1-linux-x64.tar.xz",
+      "sha256": "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6",
+      "source": "https://nodejs.org/dist/v24.22.1/SHASUMS256.txt",
+      "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.xz"
+    }
   },
   "runtimeFiles": [
     {
@@ -99,5 +107,23 @@
       }
     ],
     "linux-x64": "unpromoted"
+  },
+  "build": {
+    "comment": "OS-3p P2: the Linux build environment. The image is pulled by digest only; the tools are checked inside it before the build.",
+    "image": "docker.io/library/buildpack-deps",
+    "digest": "sha256:b765161432055d7be460cd148fd0b04e2ccafde49235e0e81bf95abc08295f1b",
+    "tools": {
+      "make": "4.3-4.1",
+      "g++": "4:12.2.0-3",
+      "g++-12": "12.2.0-14+deb12u1",
+      "gcc-12": "12.2.0-14+deb12u1",
+      "cpp-12": "12.2.0-14+deb12u1",
+      "libstdc++-12-dev": "12.2.0-14+deb12u1",
+      "python3": "3.11.2-1+b1",
+      "python3.11": "3.11.2-6+deb12u9",
+      "binutils": "2.40-2",
+      "libc6-dev": "2.36-9+deb12u14"
+    },
+    "headersFinalHost": "artifacts.electronjs.org"
   }
 }

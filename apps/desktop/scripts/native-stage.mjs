@@ -70,13 +70,37 @@ export function verifyPackage({ manifest, lock, pkgDir }) {
   if (installed.name !== "node-pty" || installed.version !== manifest.package.version) refuse("installed: node-pty version");
 }
 
-/** The pinned toolchain's node-gyp: the manifest's version, and its package.json is byte for byte the manifest's. */
+/**
+ * A directory's content as one sha256: every regular file below it (Python's own caches excluded), by sorted relative path,
+ * as `path sha256` lines. A symlink or any other entry refuses.
+ */
+export function treeHash(dir) {
+  const lines = [];
+  const walk = (rel) => {
+    for (const e of readdirSync(join(dir, rel), { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const p = rel === "" ? e.name : `${rel}/${e.name}`;
+      if (e.name === "__pycache__" || e.name.endsWith(".pyc")) continue;
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile()) lines.push(`${p} ${sha256(readFileSync(join(dir, p)))}`);
+      else refuse(`tree: ${p} is not a regular file`);
+    }
+  };
+  walk("");
+  return createHash("sha256").update(lines.join("\n")).digest("hex");
+}
+
+/**
+ * The pinned toolchain: node-gyp is the manifest's version, its package.json and its whole tree are byte for byte the
+ * manifest's, and (when the manifest pins it) `bin/node` is the official release's binary.
+ */
 export function verifyBuilder({ manifest, nodeRoot }) {
   const pj = join(nodeRoot, manifest.builder.path, "package.json");
   if (!existsSync(pj)) refuse("builder: missing");
   const bytes = readFileSync(pj);
   if (JSON.parse(bytes.toString("utf8")).version !== manifest.builder.version) refuse("builder: version");
   if (sha256(bytes) !== manifest.builder.packageJsonSha256) refuse("builder: package.json hash");
+  if (manifest.builder.treeSha256 !== undefined && treeHash(join(nodeRoot, manifest.builder.path)) !== manifest.builder.treeSha256) refuse("builder: tree hash");
+  if (manifest.builder.nodeBinarySha256 !== undefined && sha256(readFileSync(join(nodeRoot, "bin", "node"))) !== manifest.builder.nodeBinarySha256) refuse("builder: bin/node hash");
 }
 
 /** A downloaded headers tarball is accepted only against the committed literal (never a hash fetched next to it). */

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { lockFor, releaseLocks } from "./backup-store-lock.js";
 import { MAX_BLOB_BYTES, MAX_IN_FLIGHT_BYTES, openBackupStore, semaphore, STORE_DIR, StoreRefusal, type BackupStore } from "../src/bindings/backup-store.js";
 import { nodeBrokerFs, type BrokerFs } from "../src/bindings/files-fs.js";
 
@@ -14,6 +15,7 @@ const skip = process.platform === "linux" ? false : "the backup store needs /pro
 const roots: string[] = [];
 const stores: BackupStore[] = [];
 after(async () => {
+  releaseLocks();
   for (const s of stores) await s.close();
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
@@ -27,7 +29,7 @@ const dataDir = (): string => {
   return d;
 };
 const storeAt = async (d: string, fs?: BrokerFs): Promise<BackupStore> => {
-  const s = await openBackupStore(d, { uid, platform: "linux", ...(fs === undefined ? {} : { fs }) });
+  const s = await openBackupStore(d, { lock: lockFor(d), uid, platform: "linux", ...(fs === undefined ? {} : { fs }) });
   stores.push(s);
   return s;
 };
@@ -138,4 +140,43 @@ test("a blob name swapped between the lookup and the overwrite is refused, and t
   swap = true;
   assert.equal(await reason(s.remove(OP, F1)), "unavailable");
   assert.equal(readFileSync(join(dir, `${OP}.${F1}.blob`), "utf8"), "BBBB");
+});
+
+test("a read-back that throws refuses the put and removes the blob it wrote", { skip }, async () => {
+  const d = dataDir();
+  const s = await storeAt(d, {
+    ...nodeBrokerFs,
+    open: async (p, m) => (m === "read" ? Promise.reject(Object.assign(new Error("EIO"), { code: "EIO" })) : nodeBrokerFs.open(p, m)),
+  });
+  assert.equal(await reason(s.put(OP, F1, Buffer.from("written, never read back"))), "unavailable");
+  assert.deepEqual(readdirSync(join(d, STORE_DIR)), []);
+});
+
+test("only a real Uint8Array is taken: other typed arrays and views refuse, and a subclass's lying length writes its real bytes", { skip }, async () => {
+  const d = dataDir();
+  const s = await storeAt(d);
+  for (const v of [new Float32Array(2), new Uint16Array(2), new DataView(new ArrayBuffer(4)), new Uint8ClampedArray(2)]) {
+    assert.equal(await reason(s.put(OP, F1, v as never)), "unavailable", v.constructor.name);
+  }
+  class Lying extends Uint8Array {
+    override get length(): number {
+      return 1;
+    }
+    override get byteLength(): number {
+      return 1;
+    }
+  }
+  const lying = new Lying(4).fill(0x7a);
+  assert.equal((await s.put(OP, F1, lying)).bytes, 4);
+  assert.equal(Buffer.from(await s.read(OP, F1)).toString(), "zzzz");
+});
+
+test("a sweep refused for its argument neither runs nor marks the store swept or started", { skip }, async () => {
+  const d = dataDir();
+  const seed = await storeAt(d);
+  await seed.put(OP, F1, Buffer.from("orphan"));
+  await seed.close();
+  const s = await storeAt(d);
+  assert.equal(await reason(s.sweep("nope" as never)), "unavailable");
+  assert.equal((await s.sweep(() => false)).removed, 1, "the real sweep still runs first");
 });

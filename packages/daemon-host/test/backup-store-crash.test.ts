@@ -8,11 +8,15 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { cpus, loadavg, release, tmpdir } from "node:os";
 import { join } from "node:path";
+import { lockFor, releaseLocks } from "./backup-store-lock.js";
 import { openBackupStore, STORE_DIR } from "../src/bindings/backup-store.js";
 
 const skip = process.platform === "linux" ? false : "the backup store needs /proc/self/fd (Linux)";
 const roots: string[] = [];
-after(() => roots.forEach((r) => rmSync(r, { recursive: true, force: true })));
+after(() => {
+  releaseLocks();
+  roots.forEach((r) => rmSync(r, { recursive: true, force: true }));
+});
 const F1 = "ffffffffffffffffffffff";
 const fresh = (): string => {
   const d = realpathSync(mkdtempSync(join(tmpdir(), "axis-backups-crash-")));
@@ -26,7 +30,7 @@ test("a kill after each step of a write: no blob or the whole blob, and the next
     const d = fresh();
     const r = spawnSync(process.execPath, [child, d, step], { encoding: "utf8" });
     assert.equal(r.signal, "SIGKILL", `${step}: the child was killed (${r.stderr.slice(0, 200)})`);
-    const s = await openBackupStore(d, { uid: process.getuid?.(), platform: "linux" });
+    const s = await openBackupStore(d, { lock: lockFor(d), uid: process.getuid?.(), platform: "linux" });
     try {
       // Read from the directory, not the store: the sweep must be this store's first call (startup only).
       const at = join(d, STORE_DIR, `AAAAAAAAAAAAAAAAAAAAAA.${F1}.blob`);
@@ -43,7 +47,7 @@ test("a kill after each step of a write: no blob or the whole blob, and the next
 
 test("a 16 MiB, 200-file backup keeps the event loop responsive: lag within 50 ms of the same host's idle lag", { skip }, async (t) => {
   const d = fresh();
-  const s = await openBackupStore(d, { uid: process.getuid?.(), platform: "linux" });
+  const s = await openBackupStore(d, { lock: lockFor(d), uid: process.getuid?.(), platform: "linux" });
   const lagDuring = async (work: () => Promise<unknown>): Promise<number> => {
     let max = 0;
     let last = performance.now();
