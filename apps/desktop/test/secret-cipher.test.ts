@@ -8,7 +8,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { safeStorageCipher, type SafeStorageLike } from "../main/safe-storage.js";
-import { safeStorageSecretCipher } from "../main/secret-cipher.js";
+import { MAX_PLAIN_CHARS, safeStorageSecretCipher } from "../main/secret-cipher.js";
 
 const LEAK = "native-error-canary-0051";
 const APP = fileURLToPath(new URL("../../../", import.meta.url)); // dist/tsc/test -> apps/desktop
@@ -71,6 +71,9 @@ test("encrypt: a fresh Uint8Array copy of the native bytes; anything else fails"
   native[3] = 0;
   assert.equal(out[3], 0x61, "a copy, not the native buffer");
   assert.equal(await message(safeStorageSecretCipher(fake({ encryptStringAsync: async () => "v11abc" as never }), "linux").encrypt("abc")), "secret cipher encrypt failed");
+  // A value that passes the type check but whose reads throw (a Proxy around a Uint8Array) fails with the fixed error too.
+  const hostile = new Proxy(bytes("v11abc"), { get: (t, k) => (k === "length" ? (() => { throw new Error(LEAK); })() : Reflect.get(t, k)) });
+  assert.equal(await message(safeStorageSecretCipher(fake({ encryptStringAsync: async () => hostile }), "linux").encrypt("abc")), "secret cipher encrypt failed");
 });
 
 test("encrypt passes any prefix through: the probe and the per-put check in the store judge it", async () => {
@@ -84,7 +87,7 @@ test("decrypt: a Buffer in; the plain text out; shouldReEncrypt becomes the clos
   assert.deepEqual(await safeStorageSecretCipher(fake({ decryptStringAsync: async () => ({ result: "x", shouldReEncrypt: true }) }), "linux").decrypt(bytes("v11x")), { plain: "x", reencrypt: true });
   assert.deepEqual(await safeStorageSecretCipher(fake({ decryptStringAsync: async () => ({ result: "x", shouldReEncrypt: "yes" as never }) }), "linux").decrypt(bytes("v11x")), { plain: "x" });
   const throwing = { get result(): string { throw new Error(LEAK); } };
-  for (const answer of [{ result: 1 }, null, {}, throwing]) assert.equal(await message(safeStorageSecretCipher(fake({ decryptStringAsync: async () => answer as never }), "linux").decrypt(bytes("v11x"))), "secret cipher decrypt failed");
+  for (const answer of [{ result: 1 }, null, {}, throwing, { result: "x".repeat(MAX_PLAIN_CHARS + 1) }]) assert.equal(await message(safeStorageSecretCipher(fake({ decryptStringAsync: async () => answer as never }), "linux").decrypt(bytes("v11x"))), "secret cipher decrypt failed");
 });
 
 test("a v10 record is decrypted here (the store reads it as none and the vault refuses it), unlike the anchor cipher, which refuses it", async () => {

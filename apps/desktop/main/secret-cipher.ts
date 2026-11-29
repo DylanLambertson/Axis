@@ -16,6 +16,8 @@ import type { SecretCipher } from "@axis/daemon-host/main";
 import type { SafeStorageLike } from "./safe-storage.js";
 
 const fail = (what: "status" | "encrypt" | "decrypt"): Error => new Error(`secret cipher ${what} failed`);
+/** The largest plain text passed on: a record is at most 16 KiB (`MAX_RECORD_BYTES`), so a longer one is never a valid frame. */
+export const MAX_PLAIN_CHARS = 16 * 1024;
 
 export function safeStorageSecretCipher(safeStorage: SafeStorageLike, platform: "darwin" | "linux" | "win32"): SecretCipher {
   return {
@@ -39,14 +41,14 @@ export function safeStorageSecretCipher(safeStorage: SafeStorageLike, platform: 
       return { available: available === true, backend };
     },
     encrypt: async (plain) => {
-      let data: unknown;
       try {
-        data = await safeStorage.encryptStringAsync(plain);
+        const data: unknown = await safeStorage.encryptStringAsync(plain);
+        if (!(data instanceof Uint8Array)) throw fail("encrypt");
+        // Copied inside the guard too: a value whose reads throw must not carry its text out.
+        return new Uint8Array(data);
       } catch {
         throw fail("encrypt");
       }
-      if (!(data instanceof Uint8Array)) throw fail("encrypt");
-      return new Uint8Array(data);
     },
     decrypt: async (data) => {
       let result: unknown;
@@ -59,7 +61,7 @@ export function safeStorageSecretCipher(safeStorage: SafeStorageLike, platform: 
       } catch {
         throw fail("decrypt");
       }
-      if (typeof result !== "string") throw fail("decrypt");
+      if (typeof result !== "string" || result.length > MAX_PLAIN_CHARS) throw fail("decrypt");
       // `shouldReEncrypt` is reported by the store as one closed event and never acted on.
       return reencrypt === true ? { plain: result, reencrypt: true } : { plain: result };
     },

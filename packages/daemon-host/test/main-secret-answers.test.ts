@@ -211,3 +211,56 @@ test("no secret, name, probe or native error text reaches an event, and only the
   for (const s of [SECRET, LEAK, "anthropic", "/home/u", "key-probe", "PROBE-CIPHERTEXT", Buffer.from(PROBE_CT).toString("base64")]) assert.equal(text.includes(s), false, s);
   assert.deepEqual(r.replies.map((m) => (m as { error?: string }).error), ["failed", "failed"]);
 });
+
+test("remove round-trips through main's answers with its own name", async () => {
+  const r = rig();
+  for (const n of ["a1", "a2"]) r.ask({ type: "secrets.put", requestId: `p-${n}`, name: n, secret: SECRET, meta: META });
+  await until(() => r.replies.length === 2, "puts answered");
+  r.ask({ type: "secrets.remove", requestId: "r1", name: "a1" });
+  await until(() => r.replies.length === 3, "remove answered");
+  r.ask({ type: "secrets.remove", requestId: "r2", name: "a1" });
+  r.ask({ type: "secrets.get", requestId: "g1", name: "a1" });
+  r.ask({ type: "secrets.get", requestId: "g2", name: "a2" });
+  await until(() => r.replies.length === 6, "all answered");
+  const by = new Map(r.replies.map((m) => [(m as { requestId: string }).requestId, m]));
+  assert.deepEqual(by.get("r1"), { type: "secrets.result", requestId: "r1", ok: true, value: { op: "remove", removed: true } });
+  assert.deepEqual(by.get("r2"), { type: "secrets.result", requestId: "r2", ok: true, value: { op: "remove", removed: false } });
+  assert.deepEqual(by.get("g1"), { type: "secrets.result", requestId: "g1", ok: false, error: "not_found" });
+  assert.equal((by.get("g2") as { ok: boolean }).ok, true, "only the named entry was removed");
+});
+
+test("a put's backend, protection and consent reach the store as the daemon sent them", async () => {
+  const r = rig();
+  r.ask({ type: "secrets.put", requestId: "b", name: "a1", secret: SECRET, meta: { ...META, backend: "kwallet6" } });
+  r.ask({ type: "secrets.put", requestId: "p", name: "a2", secret: SECRET, meta: { ...META, protection: "none" } });
+  r.ask({ type: "secrets.put", requestId: "w", name: "a3", secret: SECRET, meta: { ...META, weakConsent: true } });
+  await until(() => r.replies.length === 3, "puts answered");
+  r.ask({ type: "secrets.meta", requestId: "m", name: "a3" });
+  await until(() => r.replies.length === 4, "meta answered");
+  const by = new Map(r.replies.map((m) => [(m as { requestId: string }).requestId, m as { ok: boolean; error?: string; value?: { meta?: unknown } }]));
+  assert.equal(by.get("b")?.error, "refused", "a put meant for another backend is never written here");
+  assert.equal(by.get("p")?.error, "refused", "a put meant for another protection is never written here");
+  assert.deepEqual(by.get("m")?.value?.meta, { ...META, weakConsent: true }, "the consent is stored as sent");
+});
+
+test("a start that settles after its bound changes nothing more: one report, the same resolved start", async () => {
+  let finish: () => void = () => undefined;
+  const r = rig({ files: memFiles({ check: () => new Promise<void>((res) => (finish = res)) }) });
+  const s = r.secrets.start();
+  r.clock.advance(SECRET_START_BOUND_MS);
+  await s;
+  finish();
+  await settle();
+  await settle();
+  r.clock.advance(SECRET_START_BOUND_MS);
+  assert.deepEqual(r.events, ["secret_start_timeout"]);
+  assert.equal(r.secrets.start(), s);
+  assert.equal(r.clock.count(), 0);
+});
+
+test("a message whose type cannot be read is handed on, never thrown into the caller", () => {
+  const r = rig();
+  const hostile = Object.defineProperty({}, "type", { get: () => { throw new Error(LEAK); } });
+  assert.equal(r.ask(hostile as never), false);
+  assert.deepEqual([r.replies, r.events], [[], []]);
+});

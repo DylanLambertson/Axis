@@ -70,7 +70,10 @@ test("secrets.* from the daemon is answered by the store to the daemon; other re
   await until(() => resultsOf(r).length === 1, "put answered");
   d.child.emit("message", { type: "secrets.get", requestId: "g1", name: "anthropic" });
   await until(() => resultsOf(r).length === 2, "get answered");
-  assert.deepEqual(resultsOf(r).map((m) => [m.requestId, m.ok]), [["p1", true], ["g1", true]]);
+  d.child.emit("message", { type: "secrets.remove", requestId: "r1", name: "anthropic" });
+  await until(() => resultsOf(r).length === 3, "remove answered");
+  assert.deepEqual(resultsOf(r).map((m) => [m.requestId, m.ok]), [["p1", true], ["g1", true], ["r1", true]]);
+  assert.deepEqual(resultsOf(r)[2]!.value, { op: "remove", removed: true });
   d.child.emit("message", { type: "settings.get", requestId: "s1", key: "axis.git.runHooks" });
   await until(() => d.child.posted.some((p) => (p.message as { type?: string }).type === "settings.result"), "settings still answered");
   assert.equal(r.lines.some((l) => l.includes("canary-secret-value-0061") || l.includes("anthropic")), false, "no secret or name in main's log");
@@ -91,5 +94,13 @@ test("the record folder is <base>/secrets, created 0700 by the start, never unde
     assert.equal(s, join(dirname(root), "secrets"));
     assert.equal(s.startsWith(`${root}/`), false, `${s} is not under ${root}`);
   }
+  await r.seam!.shutdown();
+});
+
+test("the seam hands out no secret store or cipher: its object holds exactly the supervisor, the answers and its lifecycle", async (t) => {
+  const r = rig(t);
+  await until(() => r.forks.length === 2, "both forked");
+  assert.deepEqual(Object.keys(r.seam!).sort(), ["answers", "ptyStatus", "shutdown", "started", "supervisor"]);
+  assert.equal(Object.keys(r.seam!.answers).some((k) => /secret|cipher/i.test(k)), false);
   await r.seam!.shutdown();
 });

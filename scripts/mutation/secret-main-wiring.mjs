@@ -26,6 +26,14 @@ const M = [
   ["a", "a request not parsed again with its own schema", "const parsed = secretsRequestSchema.safeParse(message);", "const parsed = { success: true, data: message };"],
   ["a", "the answer under another requestId", "const requestId = m.requestId;", 'const requestId = "q0";'],
   ["a", "a put's label dropped", "...(m.meta.label === undefined ? {} : { label: m.meta.label })", ""],
+  // The field-by-field rebuild of each request, and a late start.
+  ["a", "a put's protection hard-coded", "protection: m.meta.protection", 'protection: "os_protected"'],
+  ["a", "a put's backend hard-coded", "backend: m.meta.backend", 'backend: "gnome_libsecret"'],
+  ["a", "a put's consent dropped", "weakConsent: m.meta.weakConsent", "weakConsent: false"],
+  ["a", "remove not taken as a secrets request", '"secrets.meta", "secrets.remove", "secrets.list"', '"secrets.meta", "secrets.list"'],
+  ["a", "remove rebuilt without its name", ' || m.type === "secrets.remove"', ""],
+  ["a", "a late start reported again", "const end = () => {\n                    if (done)\n                        return;", 'const end = () => {\n                    if (done) {\n                        emit("secret_start_timeout");\n                        return;\n                    }'],
+  ["a", "a type read that throws escapes", "catch {\n                return false; // not a request", "catch (e) {\n                throw e; // not a request"],
   // Documented equivalent: the parse guards against a store that drifts from the daemon's schema; today none can.
   ["a", "an answer sent without its own schema's parse", "send(reply, result.data);", "send(reply, answer.ok ? { type: \"secrets.result\", requestId, ok: true, value: answer.value } : { type: \"secrets.result\", requestId, ok: false, error: answer.error });", "the store builds every value fresh and checks names, secrets and metadata (cleanMeta: keys, label, storedAt, the closed backend and protection lists) by the daemon's own rules, so no store answer fails the schema or shares an object"],
   // The adapter.
@@ -34,6 +42,7 @@ const M = [
   ["c", "an encrypt's native error text passed on", 'catch {\n                throw fail("encrypt");\n            }', "catch (e) {\n                throw e;\n            }"],
   ["c", "a decrypt's native error text passed on", 'catch {\n                throw fail("decrypt");\n            }', "catch (e) {\n                throw e;\n            }"],
   ["c", "the native buffer returned, not a copy", "return new Uint8Array(data);", "return data;"],
+  ["c", "an oversized plain text passed on", "result.length > MAX_PLAIN_CHARS", "false"],
   ["c", "shouldReEncrypt dropped", "reencrypt === true ? { plain: result, reencrypt: true } : { plain: result }", "{ plain: result }"],
   ["c", "a v10 record refused here, as the anchor does", "const answer = (await safeStorage.decryptStringAsync(Buffer.from(data)));", 'if (data[2] !== 0x31) throw fail("decrypt");\n                const answer = (await safeStorage.decryptStringAsync(Buffer.from(data)));'],
   // The seam.

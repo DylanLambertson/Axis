@@ -96,7 +96,12 @@ export function createMainSecrets(options: MainSecretsOptions): MainSecrets {
       return started;
     },
     onRequest(message, reply): boolean {
-      const type = (message as { type?: unknown } | null)?.type;
+      let type: unknown;
+      try {
+        type = (message as { type?: unknown } | null)?.type;
+      } catch {
+        return false; // not a request this module can name: main's answers decide (and never throw either)
+      }
       if (typeof type !== "string" || !SECRETS_TYPES.has(type)) return false;
       try {
         const parsed = secretsRequestSchema.safeParse(message);
