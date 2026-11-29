@@ -7,6 +7,7 @@
 // - the root is an absolute path that is its own realpath, and EVERY entry of the tree is walked with lstat: no link, no entry
 //   that is not a listed file or one of their directories (so any extra candidate, `.node` or `.NODE` or anything else, refuses),
 //   every directory and file owned by this uid or root and not writable by group or other, every file with exactly one link;
+// - every directory above the root, up to "/", is owned by this uid or root and not writable by group or other unless sticky;
 // - each listed file is opened with O_NOFOLLOW, the OPENED descriptor is fstat'ed (the same inode lstat saw, a regular file of
 //   bounded size, one link) and hashed from that descriptor, against the list;
 // - then `createRequire(<root>/package.json)("./lib/index.js")`, never a bare `node-pty`, NODE_PATH or an ancestor node_modules;
@@ -17,7 +18,7 @@
 // and a same-user swap between the hash and the load are not defended against. Nothing here reads the attestations.
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, type Stats } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import type { NodePtySpawn } from "@axis/pty-process";
 
 export interface ListedFile {
@@ -85,6 +86,13 @@ function verifyAndLoad(d: NativeLoaderDeps): NodePtySpawn {
   const expected = new Map(listed.map((f) => [f.path, f.sha256]));
   if (expected.size !== listed.length) refuse();
   if (!isAbsolute(d.root) || realpathSync(d.root) !== d.root) refuse();
+  // Every directory above the root, up to "/": owned by this uid or root, and not writable by group or other unless it is
+  // sticky (like /tmp: nobody but an entry's owner can rename or remove it), so no other user can swap the tree's path.
+  for (let dir = dirname(d.root); ; dir = dirname(dir)) {
+    const st = lstatSync(dir);
+    if (!st.isDirectory() || (st.uid !== d.uid && st.uid !== 0) || ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0)) refuse();
+    if (dir === dirname(dir)) break;
+  }
   // The directories the listed files need, and nothing else.
   const dirs = new Set([""]);
   for (const p of expected.keys()) {

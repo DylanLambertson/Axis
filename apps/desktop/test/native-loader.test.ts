@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createNativeLoader, UNAVAILABLE, type NativeList, type NativeLoaderDeps } from "../pty/native-loader.js";
@@ -130,8 +130,36 @@ test("the root: absolute, its own realpath, owned by this uid, not writable by g
   symlinkSync(join(base, "native"), join(base, "via"));
   refusedAndCached(rig(join(base, "via", "node-pty")), "a root under a symlinked ancestor (only its realpath shows it)");
   refusedAndCached(rig(root, { uid: UID + 1000 }), "another owner");
+  // A tree directly under a root-owned sticky directory (like /tmp): the chain above it passes for any uid, so only the tree's own
+  // owner check can refuse another owner.
+  const tmp = tmpdir();
+  const t0 = statSync(tmp);
+  if (t0.uid === 0 && (t0.mode & 0o1000) !== 0 && realpathSync(tmp) === tmp && statSync("/").uid === 0) {
+    const direct = mkdtempSync(join(tmp, "axis-loader-direct-"));
+    t.after(() => rmSync(direct, { recursive: true, force: true }));
+    for (const [p, s] of Object.entries(FILES)) {
+      mkdirSync(dirname(join(direct, p)), { recursive: true, mode: 0o700 });
+      writeFileSync(join(direct, p), s, { mode: 0o644 });
+    }
+    chmodSync(direct, 0o700);
+    assert.equal(typeof rig(direct).load(), "function", "the direct tree loads for its owner");
+    refusedAndCached(rig(direct, { uid: UID + 1000 }), "another owner of the tree alone");
+  }
   chmodSync(root, 0o720);
   refusedAndCached(rig(root), "a group-writable root");
+  chmodSync(root, 0o700);
+  // The chain above the root: a group- or other-writable ancestor refuses unless it is sticky; another owner refuses.
+  chmodSync(join(base, "native"), 0o770);
+  refusedAndCached(rig(root), "a group-writable parent");
+  chmodSync(join(base, "native"), 0o707);
+  refusedAndCached(rig(root), "an other-writable parent");
+  chmodSync(join(base, "native"), 0o1777);
+  const sticky = rig(root);
+  assert.equal(typeof sticky.load(), "function", "a sticky world-writable parent, like /tmp, is accepted");
+  chmodSync(join(base, "native"), 0o700);
+  chmodSync(base, 0o770);
+  refusedAndCached(rig(root), "a group-writable grandparent");
+  chmodSync(base, 0o700);
   chmodSync(root, 0o702);
   refusedAndCached(rig(root), "an other-writable root");
 });
