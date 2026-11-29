@@ -99,5 +99,18 @@
       }
     ],
     "linux-x64": "unpromoted"
+  },
+  "build": {
+    "comment": "OS-3p P2: the Linux build environment. The image is pulled by digest only; the tools are checked inside it before the build.",
+    "image": "docker.io/library/buildpack-deps",
+    "digest": "sha256:b765161432055d7be460cd148fd0b04e2ccafde49235e0e81bf95abc08295f1b",
+    "tools": {
+      "make": "4.3-4.1",
+      "g++": "4:12.2.0-3",
+      "python3": "3.11.2-1+b1",
+      "binutils": "2.40-2",
+      "libc6-dev": "2.36-9+deb12u14"
+    },
+    "headersFinalHost": "artifacts.electronjs.org"
   }
 }
