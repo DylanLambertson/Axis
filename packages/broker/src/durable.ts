@@ -18,3 +18,12 @@ export async function syncHandle(dir: BrokerDir): Promise<void> {
   if (dir.sync === undefined) throw denied("fs-error", "the file system cannot sync a directory");
   await dir.sync();
 }
+
+/** A write that may have replaced the file is audited as an effect whose outcome is unknown, never as none. Rethrows. */
+export function unknownEffect(e: unknown, stats: { effects: number; endedBy: string | null }): never {
+  if (e instanceof BrokerError && e.reason === "possibly-written") {
+    stats.effects++;
+    stats.endedBy = "possibly-written";
+  }
+  throw e;
+}

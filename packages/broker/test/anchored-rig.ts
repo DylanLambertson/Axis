@@ -140,4 +140,3 @@ export function traced(o: TraceOptions = {}) {
   };
   return { fs, paths, unpending };
 }
-
