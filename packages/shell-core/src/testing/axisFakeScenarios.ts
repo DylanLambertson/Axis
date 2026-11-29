@@ -4,6 +4,8 @@
 // plain JSON in exactly the shape `@axis/protocol`'s reply schema accepts; test/testing/axisFakeScenarios.test.ts parses
 // every one with that schema and with the shell's own readers, so a protocol change that breaks a recording fails there.
 
+import { fakeFilesList, fakeFilesRead } from './axisFakeFiles.js';
+
 /** A recorded reply, or a reply built from the request's params. Keys are `<contract>/<major> <method>`. */
 export type AxisFakeReply = unknown | ((params: Readonly<Record<string, unknown>>) => unknown);
 export type AxisFakeScenario = Readonly<Record<string, AxisFakeReply>>;
@@ -89,6 +91,9 @@ export const DEMO_SCENARIO: AxisFakeScenario = Object.freeze({
 			},
 		],
 	}),
+	// The same recorded tree for every workspace (axisFakeFiles.ts): what the files module reads.
+	'axis.files/1 list': fakeFilesList,
+	'axis.files/1 read': fakeFilesRead,
 });
 
 /** No project yet: the first-run state. */

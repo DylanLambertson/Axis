@@ -30,11 +30,11 @@ test("the production renderer has no development entry, and the development bund
     const inputs = Object.keys(dev.inputs);
     assert.ok(inputs.some((i) => i.endsWith("renderer/dev-main.tsx")), "the development bundle is built from dev-main.tsx");
     assert.ok(inputs.some((i) => /shell-core\/dist\/src\/testing\//.test(i)), "and carries the fake, so the production check above is not vacuous");
-    assert.match(readFileSync(join(devOut, "renderer", "renderer.js"), "utf8"), /Sample data from the development scenario/);
+    assert.match(rendererText(devOut), /Sample data from the development scenario/);
   } finally {
     rmSync(devOut, { recursive: true, force: true });
   }
-  assert.doesNotMatch(readFileSync(join(out, "renderer", "renderer.js"), "utf8"), /Sample data from the development scenario|onerror=alert|billing-service/, "no development text in production");
+  assert.doesNotMatch(rendererText(out), /Sample data from the development scenario|onerror=alert|billing-service/, "no development text in production, in any emitted file");
 });
 
 test("the renderer bundle carries no test or development code: nothing of @axis/shell-core/testing (the fake daemon, OS-5b)", () => {
@@ -42,8 +42,8 @@ test("the renderer bundle carries no test or development code: nothing of @axis/
   assert.ok(inputs.some((i) => i.includes("packages/shell-core/dist/src/")), "shell-core is bundled, so the check is not vacuous");
   assert.ok(existsSync(join(appDir, "..", "..", "packages", "shell-core", "dist", "src", "testing", "axisFakeDaemon.js")), "the fake is built");
   assert.deepEqual(inputs.filter((i) => /shell-core\/(dist\/)?(src\/)?testing\//.test(i)), []);
-  const js = readFileSync(join(out, "renderer", "renderer.js"), "utf8");
-  assert.doesNotMatch(js, /billing-service|AxisFakeDaemonClient|AxisFakeProjectBridge/, "no recorded scenario or fake class text");
+  const js = rendererText(out);
+  assert.doesNotMatch(js, /billing-service|AxisFakeDaemonClient|AxisFakeProjectBridge/, "no recorded scenario or fake class text, in any emitted file");
   assert.deepEqual(inputs.filter((i) => /sample-module/.test(i)), [], "the test-only module (test/fixtures/sample-module.tsx) never ships");
   assert.doesNotMatch(js, /axis\.sample|Sample module view/, "nor its text");
 });
@@ -156,6 +156,13 @@ test("no bundle reaches node-pty yet", () => {
   for (const f of bundleTexts()) assert.equal(nodePtyMention(readFileSync(f, "utf8")), false, `${f} names node-pty`);
 });
 
+/** The text of every JavaScript file the renderer emitted (the entry and each chunk), joined: a text check reads all of it. */
+function rendererText(root) {
+  const files = bundleTexts(join(root, "renderer"));
+  assert.ok(files.some((f) => f.endsWith("/renderer/renderer.js")) && files.some((f) => f.includes("/renderer/chunks/")), "the entry and its chunks are read");
+  return files.map((f) => readFileSync(f, "utf8")).join("\n");
+}
+
 /** Every emitted JavaScript file of the app bundle. */
 function bundleTexts(root = out) {
   const files = [];
@@ -178,7 +185,7 @@ test("the node-pty scan catches a dynamic require and a split specifier (it is n
   assert.equal(nodePtyMention("require('node-pty/lib/index.js')"), true);
   assert.ok(bundleTexts().length > 3, "the scan reads the emitted files");
   // The renderer is an ES module with code splitting (D2): a dynamic-import chunk under renderer/chunks/ is walked and caught
-  // too (none is emitted today, so a planted one proves the walk).
+  // too (the real chunks are walked above; a planted one proves the walk reads a chunk's text).
   const planted = mkdtempSync(join(tmpdir(), "axis-bundle-chunks-"));
   try {
     mkdirSync(join(planted, "renderer", "chunks"), { recursive: true });
@@ -305,8 +312,11 @@ async function splitFixture(work, lazyName = "lazy") {
   return build({ ...rendererBuildOptions(join(work, "page"), join(src, "main.js")), logLevel: "silent" });
 }
 
-test("the shipped files are exactly these (the same list as the classic-script build): the renderer is renderer.js, its legal file, the page and its style, and no chunk yet", () => {
-  assert.deepEqual(listFiles(out).filter((f) => f !== "LICENSES.chromium.html"), [
+test("the shipped files are exactly these: the renderer is renderer.js, its legal file, the page and its style, and its chunks (bundle-modules.test.mjs)", () => {
+  const files = listFiles(out).filter((f) => f !== "LICENSES.chromium.html");
+  const chunks = files.filter((f) => f.startsWith("renderer/chunks/"));
+  assert.deepEqual(chunks.map((f) => f.replace(/-[A-Z0-9]{8}\./, "-#.")).sort(), ["renderer/chunks/chunk-#.js", "renderer/chunks/chunk-#.js.LEGAL.txt", "renderer/chunks/module-files-#.js"], "one shared chunk and its legal file, and one module chunk");
+  assert.deepEqual(files.filter((f) => !chunks.includes(f)), [
     "THIRD-PARTY-NOTICES.txt",
     "daemon-entry.cjs",
     "daemon.cjs",
