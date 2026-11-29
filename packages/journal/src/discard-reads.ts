@@ -137,6 +137,16 @@ export class DiscardReads {
     return (this.#db.prepare(`${SUMMARY} WHERE (state = 'open' OR release = 'pending') AND seq > ? ORDER BY seq LIMIT ?`).all(after, limit) as Record<string, unknown>[]).map(summary);
   }
 
+  /**
+   * The workspace's one unresolved operation (open, or its release pending), or undefined: through the partial unique
+   * index. Not necessarily its newest: a release takes no new sequence, so an older operation can be the pending one.
+   */
+  unresolvedIn(workspaceId: string): OperationSummary | undefined {
+    if (typeof workspaceId !== "string") return undefined;
+    const row = this.#db.prepare(`${SUMMARY} WHERE workspace_id = ? AND (state = 'open' OR release = 'pending') LIMIT 1`).get(workspaceId) as Record<string, unknown> | undefined;
+    return row === undefined ? undefined : summary(row);
+  }
+
   /** For the backup store's sweep: a blob is live while its operation exists and its release is not done. */
   isLive(opId: string): boolean {
     if (typeof opId !== "string" || !OPERATION_ID.test(opId)) return false;

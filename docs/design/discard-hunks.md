@@ -374,7 +374,7 @@ challenge; the retry carries `approval`.
 - **Audit:** NEW actions, with no path, no hunk id and no content:
   - `worktree.discard_hunks` and `worktree.restore_backup`: `workspaceId`, `operationId`, `fileCount`, `hunkCount`, a
     `phase` (`start`, `done`, `partial` or `reconciled`), the counts per state, `lostChangeCount`, `secretFindingCount`;
-  - `worktree.release_backup`: `workspaceId`, `operationId`;
+  - `worktree.release_backup`: `workspaceId`, `operationId`, `phase` (`start` for the intent, `done` for the outcome);
   - `history_pruned` for pruned tombstones.
 - **Errors:** handler codes only, with a closed reason enum from `@axis/protocol`. Messages are fixed.
 

@@ -142,3 +142,17 @@ test("a sweep that returns without ending done, or a settlement that fails, leav
   assert.equal(r.store.sweepState(), "done");
   assert.equal(failing.ready(), false, "the sweep done and the store live, but the settlement did not complete");
 });
+
+test("live settlement finds an OLDER operation's pending release, not the newest operation", { skip }, async () => {
+  const r = await coreRig();
+  const s = settlement(r, async () => null);
+  await s.start();
+  const a = await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("a"), afterDigest: D("a") }] });
+  r.core.settle(a.operationId, () => "after");
+  const b = await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "b", before: Buffer.from("b"), afterDigest: D("b") }] });
+  r.core.settle(b.operationId, () => "after");
+  r.journal.discards.releaseIntent(a.operationId); // the older one's release, stalled after its intent
+  await s.settleWorkspace(r.workspace, () => false);
+  assert.equal(r.journal.discardReads.detail(a.operationId)?.operation.release, "done");
+  assert.equal(await reason(r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "c", before: Buffer.from("c"), afterDigest: D("c") }] })), "ok", "the workspace admits again without a restart");
+});

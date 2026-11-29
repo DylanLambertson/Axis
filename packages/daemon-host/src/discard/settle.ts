@@ -7,7 +7,9 @@
 //   3. every open operation settled: a pending file is `not_applied`, a replacing one `uncertain` with what its bytes were
 //      consistent with when observed, and the operation `reconciled` with its audit row.
 // A second start is a no-op. `ready()` is DC-4f's predicate: the sweep done, the store live (its lock held), and the
-// startup settlement complete.
+// startup settlement complete. Fail closed: a pending release whose deletion keeps failing makes every start fail, so
+// no workspace is served until the store can erase it. Concurrent start() calls join one run, bound to the first
+// caller's signal.
 import type { Journal } from "@axis/journal";
 import type { BackupStore } from "../bindings/backup-store.js";
 import type { DiscardCore } from "./core.js";
@@ -77,6 +79,8 @@ export function createDiscardSettlement(deps: DiscardSettlementDeps) {
     }
   };
 
+  const ready = (): boolean => settled && deps.store.sweepState() === "done" && deps.store.live();
+
   const run = async (signal: AbortSignal | undefined): Promise<void> => {
     if (deps.store.sweepState() !== "done") {
       await deps.store.sweep((op) => journal.discardReads.isLive(op), signal).catch(() => Promise.reject(unavailable()));
@@ -98,20 +102,18 @@ export function createDiscardSettlement(deps: DiscardSettlementDeps) {
       return starting;
     },
     /** DC-4f's predicate for serving the discard methods. */
-    ready(): boolean {
-      return settled && deps.store.sweepState() === "done" && deps.store.live();
-    },
+    ready,
     /**
      * Live settlement before admitting a discard, restore or release in `workspaceId` (section 10.1): its unresolved
      * operation, if any, is busy while its call still runs in this process, and is otherwise settled now, as at startup.
      */
     async settleWorkspace(workspaceId: string, running: (operationId: string) => boolean): Promise<void> {
       try {
-        if (!settled) throw unavailable();
-        // The newest operation: an unresolved one blocks every later operation of its workspace, and a release starts only
-        // when nothing else is unresolved, so the workspace's one unresolved operation is always its newest.
-        const latest = journal.discardReads.list(workspaceId, { limit: 1 }).items[0];
-        if (latest === undefined || (latest.state !== "open" && latest.release !== "pending")) return;
+        if (!ready()) throw unavailable();
+        // The workspace's one unresolved operation, looked up as such: not its newest, since a release of an older
+        // operation takes no new sequence.
+        const latest = journal.discardReads.unresolvedIn(workspaceId);
+        if (latest === undefined) return;
         if (running(latest.operationId)) throw discardError("operation_busy");
         if (latest.release === "pending") await deps.release.completePending(latest.operationId);
         else await settleOpen(latest.operationId);

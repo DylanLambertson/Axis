@@ -111,3 +111,21 @@ test("completing a release that was never recorded deletes nothing; two completi
   assert.equal(r.journal.discardReads.detail(id)?.operation.release, "done");
   assert.deepEqual(releaseRows(r), ["done"], "one outcome row (the intent here was the journal's alone)");
 });
+
+test("an audit that fails at the intent consumes no approval: the hook comes after the start row", { skip }, async () => {
+  const r = await coreRig();
+  const { id } = await released(r);
+  const failing = createDiscardRelease({
+    journal: r.journal, transact: (fn) => withTransaction(r.db, fn), store: r.store,
+    audit: {
+      append: (e) => {
+        if (e.action === "worktree.release_backup") throw new Error("the audit write failed");
+        return r.log.append(e);
+      },
+    },
+  });
+  const hook = counting(() => true);
+  assert.equal(await reason(failing.releaseBackup(id, hook)), "E_INTERNAL");
+  assert.deepEqual(hook.calls, [], "the approval was not consumed");
+  assert.equal(r.journal.discardReads.detail(id)?.operation.release, "none");
+});

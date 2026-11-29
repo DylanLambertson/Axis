@@ -64,9 +64,10 @@ export function createDiscardRelease(deps: DiscardReleaseDeps) {
           if (d === undefined || d.operation.kind !== "discard") throw discardError("operation_not_found");
           // The journal's refusals (busy, not terminal) come first, so no approval is consumed for a call that cannot
           // proceed; the hook then decides, and a refusal rolls the intent back with everything else.
+          // The start row is written before the hook, so once the approval is consumed only the commit can still fail.
           const state = journal.discards.releaseIntent(operationId);
-          if (approval.consume(operationId) !== true) throw discardError("not_allowed");
           if (state === "pending") row(d.operation.workspaceId, operationId, "start");
+          if (approval.consume(operationId) !== true) throw discardError("not_allowed");
         });
         await complete(operationId);
         return { released: true };
