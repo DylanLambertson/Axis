@@ -5,10 +5,10 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { cpus, loadavg, release, tmpdir } from "node:os";
 import { join } from "node:path";
-import { openBackupStore, STORE_DIR, StoreRefusal } from "../src/bindings/backup-store.js";
+import { openBackupStore, STORE_DIR } from "../src/bindings/backup-store.js";
 
 const skip = process.platform === "linux" ? false : "the backup store needs /proc/self/fd (Linux)";
 const roots: string[] = [];
@@ -28,7 +28,9 @@ test("a kill after each step of a write: no blob or the whole blob, and the next
     assert.equal(r.signal, "SIGKILL", `${step}: the child was killed (${r.stderr.slice(0, 200)})`);
     const s = await openBackupStore(d, { uid: process.getuid?.(), platform: "linux" });
     try {
-      const got = await s.read("AAAAAAAAAAAAAAAAAAAAAA", F1).then((b) => Buffer.from(b), (e: unknown) => (e instanceof StoreRefusal && e.reason === "backup_missing" ? undefined : Promise.reject(e)));
+      // Read from the directory, not the store: the sweep must be this store's first call (startup only).
+      const at = join(d, STORE_DIR, `AAAAAAAAAAAAAAAAAAAAAA.${F1}.blob`);
+      const got = existsSync(at) ? readFileSync(at) : undefined;
       if (got !== undefined) assert.ok(got.length === 200_000 && got.every((b) => b === 0x61), `${step}: a blob that exists is whole`);
       // No journal names it yet (DC-4c): an orphan, swept with any leftover temporary file.
       await s.sweep(() => false);
