@@ -299,3 +299,21 @@ ul { padding: 0; list-style: none; }
 .axis-home__run-kind { flex: none; overflow-wrap: normal; font-size: var(--axis-text-xs); color: var(--axis-text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
 .axis-home__workers { display: flex; flex-wrap: wrap; gap: var(--axis-space-2) var(--axis-space-4); color: var(--axis-text-secondary); }
 .axis-home__worker { display: inline-flex; gap: 6px; align-items: baseline; }
+
+/* The files module (OS-14a): its rows and states, and a file's text, which scrolls inside its own box and never widens
+   the page. Colours are tokens only. */
+.axis-files { display: grid; gap: var(--axis-space-3); min-width: 0; }
+.axis-files__bar { display: flex; gap: var(--axis-space-2); }
+.axis-files__project { display: grid; gap: var(--axis-space-2); min-width: 0; }
+.axis-files__project-name { margin: 0; font-size: var(--axis-text-lg); overflow-wrap: anywhere; }
+.axis-files__list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--axis-border); border-radius: var(--axis-radius-md); min-width: 0; }
+.axis-files__row { display: flex; align-items: center; justify-content: space-between; gap: var(--axis-space-2); min-height: var(--axis-control); padding: 0 var(--axis-space-3); border-top: 1px solid var(--axis-border); overflow-wrap: anywhere; min-width: 0; }
+.axis-files__row:first-child { border-top: 0; }
+.axis-files__row--dir .axis-files__open { font-weight: 600; }
+.axis-files__open { background: none; border: 0; padding: var(--axis-space-1) 0; color: var(--axis-accent-text); text-align: start; cursor: pointer; overflow-wrap: anywhere; min-width: 0; }
+.axis-files__open:hover { text-decoration: underline; }
+.axis-files__name { overflow-wrap: anywhere; }
+.axis-files__note { color: var(--axis-text-secondary); font-size: var(--axis-text-sm); }
+.axis-files__state { margin: 0; color: var(--axis-text-secondary); overflow-wrap: anywhere; }
+.axis-files__state--sensitive { color: var(--axis-warn); }
+.axis-files__text { margin: 0; padding: var(--axis-space-3); max-height: 60vh; overflow: auto; background: var(--axis-surface); border: 1px solid var(--axis-border); border-radius: var(--axis-radius-md); font: var(--axis-text-sm) / 18px var(--axis-font-mono); white-space: pre; tab-size: 4; }

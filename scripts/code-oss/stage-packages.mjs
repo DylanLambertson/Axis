@@ -171,6 +171,9 @@ export function stage({ repo, tree, now = Date.now(), maxFutureSkewMs = DEFAULT_
   const names = [];
   for (const e of listDir(packagesDir)) {
     if (!e.dir) continue; // files beside the packages are not staged
+    // The own shell's optional modules (packages/module-*, OS-7) belong to its renderer only: Code OSS never loads them,
+    // so they are not staged (their react peer is outside this hook's allowlist on purpose).
+    if (/^module-[a-z][a-z0-9-]{0,30}$/.test(e.name)) continue;
     if (!PACKAGE_DIR_RE.test(e.name)) fail(`packages/${e.name}: not a valid package directory name`);
     if (RESERVED_PACKAGE_NAMES.has(e.name)) fail(`packages/${e.name}: the name is reserved for vendored code`);
     names.push(e.name);

@@ -27,7 +27,9 @@ test("the real packages stage, and the staged tree passes the allowlist", { skip
   withTree((tree) => {
     const m = stage({ repo, tree });
     const dirs = readdirSync(join(repo, "packages"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort();
-    assert.deepEqual(m.packages, dirs);
+    // Every package but the own shell's modules (packages/module-*), which Code OSS never loads.
+    assert.deepEqual(m.packages, dirs.filter((d) => !d.startsWith("module-")));
+    assert.ok(dirs.some((d) => d.startsWith("module-")) && !m.packages.some((p) => p.startsWith("module-")), "a module package exists and is not staged");
     assert.equal(verifyStaged(tree).treeSha256, m.treeSha256);
   });
 });

@@ -67,7 +67,7 @@ test("the module table: literal loaders and manifest subpaths only", () => {
   for (const [what, src] of Object.entries(bad)) assert.notDeepEqual(scanModuleTable("t.ts", src).violations, [], what);
 });
 
-test("module imports: shell-sdk, ui, ui-editor, protocol types and its own files; nothing else, in any form", () => {
+test("module imports: shell-sdk, ui, ui-editor, react, protocol types and its own files; nothing else, in any form", () => {
   assert.deepEqual(imports('import { readManifest } from "@axis/shell-sdk";\nimport { BRAND } from "@axis/ui";\nimport "@axis/ui-editor";\nimport type { FileEntry } from "@axis/protocol";\nimport { x } from "./x.js";\nexport { y } from "./y/z.js";\ntype T = typeof import("@axis/protocol");\nconst lazy = () => import("./view.js");\n'), []);
   const bad = {
     shellCore: 'import { localize } from "@axis/shell-core";',
@@ -106,9 +106,14 @@ test("module imports: shell-sdk, ui, ui-editor, protocol types and its own files
 test("the general import rule holds module packages to the same list, with node:* only in tests", () => {
   const dir = join(REPO, PKG);
   const src = join(dir, "src", "a.ts");
-  for (const spec of ["@axis/shell-sdk", "@axis/ui", "@axis/ui-editor", "@axis/protocol"]) assert.equal(violation("module-files", spec, src, dir), null, spec);
-  for (const spec of ["@axis/shell-core", "@axis/module-changes", "zod", "electron", "node:fs", "@axis/daemon", "react-dom"]) assert.notEqual(violation("module-files", spec, src, dir), null, spec);
+  for (const spec of ["@axis/shell-sdk", "@axis/ui", "@axis/ui-editor", "@axis/protocol", "react"]) assert.equal(violation("module-files", spec, src, dir), null, spec);
+  for (const spec of ["@axis/shell-core", "@axis/module-changes", "zod", "electron", "node:fs", "@axis/daemon", "react-dom", "react-dom/client", "react-dom/server", "react/jsx-runtime", "react-is", "preact", "React"]) assert.notEqual(violation("module-files", spec, src, dir), null, spec);
+  // The module rule itself: `react` exactly (the JSX transform's react/jsx-runtime is emitted by the build, never written).
+  for (const spec of ["react-dom", "react-dom/client", "react/jsx-runtime", "react-is", "preact"]) assert.ok(imports(`import x from "${spec}";\nexport const y = x;\n`).length > 0, spec);
+  assert.deepEqual(imports('import { useState } from "react";\nexport const y = useState;\n'), []);
   assert.equal(violation("module-files", "node:test", join(dir, "test", "a.test.ts"), dir), null);
+  for (const pkg of ["shell-core", "daemon", "ui", "module-files"]) assert.match(violation(pkg, "@axis/module-files", src, dir) ?? "", /no package imports a module/, pkg);
+  assert.match(violation("shell-core", "@axis/module-files/manifest") ?? "", /no package imports a module/);
 });
 
 const MANIFEST = 'import type { ModuleManifest } from "@axis/shell-sdk";\nexport const manifest = { manifestVersion: 1, id: "axis.files", version: "1.0.0", title: "Files", requires: { contracts: { "axis.files/1": ["list", "read"] } }, contributes: { routes: [{ id: "tree", title: "Files" }] } } satisfies ModuleManifest;\n';
