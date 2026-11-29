@@ -84,6 +84,16 @@ export function trackWindowLifetime(deps: WindowLifetimeDeps): void {
  * document, in the very lifetime the identity was signed for. An ended epoch is never live. An identity with no epoch (the Code OSS
  * shell's shape; the own shell's broker always signs one) is judged by the window alone. NOT an authorization.
  */
+/**
+ * The app window an identity's window id names, while it is registered and, when `windowEpoch` is given, still in that lifetime
+ * (OS-3.2b review S1: a native confirmation made before a reload is never shown over the new document). Undefined otherwise.
+ */
+export function windowInEpoch(registry: WindowRegistry, codeWindowOf: (windowId: string) => number | undefined, windowId: string, windowEpoch: number | undefined): number | undefined {
+  const id = codeWindowOf(windowId);
+  if (id === undefined || windowIdOf(id) !== windowId || !registry.has(id)) return undefined;
+  return windowEpoch === undefined || registry.epochOf(id) === windowEpoch ? id : undefined;
+}
+
 export function liveInEpoch(registry: WindowRegistry, codeWindowOf: (windowId: string) => number | undefined, windowId: string, windowEpoch: number | undefined): boolean {
   const id = codeWindowOf(windowId);
   if (id === undefined || windowIdOf(id) !== windowId || !registry.has(id) || registry.documentOf(id) === undefined) return false;

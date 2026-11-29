@@ -69,6 +69,7 @@ test("a real renderer connects and speaks over its port; an old document is drop
     assert.equal(r.extRefusal.ok, false, `a refused link${log}`);
     assert.deepEqual(r.extNew, r.extRefusal, `the new document gets its own answer, not the old document's${log}`);
     assert.equal(r.extNewSeesOld, false, "nothing of the old document's call is visible to the new one");
+    assert.equal(r.extNewHttps, "pending", `the new document's own link dialog opened: the old call's busy marker was cleared at the epoch end${log}`);
     const events = r.events;
     const connects = events.filter((e) => e.kind === "ipc" && e.channel === "axis:connect");
     assert.deepEqual(connects.map((e) => e.event), ["connected", "connected", "connected", "dropped", "connected", "connected"], `one drop, between the first and second connect${log}`);

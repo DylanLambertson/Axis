@@ -114,12 +114,13 @@ export interface RigOptions {
 }
 type ApprovalsDescribe = NonNullable<Parameters<typeof createApprovals>[0]["describe"]>;
 
-/** The attestation is "<actor>#<connection>#<window>". */
+/** The attestation is "<actor>#<connection>#<window>" or "<actor>#<connection>#<window>#<window epoch>". */
 const verifier: IdentityVerifier = {
   verify(att) {
     if (typeof att !== "string") return undefined;
-    const [actor, conn, windowId] = att.split("#");
+    const [actor, conn, windowId, epoch] = att.split("#");
     return {
+      ...(epoch === undefined ? {} : { windowEpoch: Number(epoch) }),
       connectionId: (conn as string).padEnd(22, "_"),
       windowId: windowId as string,
       actorId: `${actor}-id`,

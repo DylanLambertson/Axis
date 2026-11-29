@@ -35,8 +35,9 @@ function run(variant) {
       const l = r.stdout.split("\n").find((x) => x.startsWith(`${marker} `));
       return l === undefined ? undefined : JSON.parse(l.slice(marker.length + 1));
     };
-    const events = r.stderr.split("\n").filter((l) => l.startsWith("axis-shell {")).map((l) => JSON.parse(l.slice("axis-shell ".length)));
-    return { code: r.status, start: line("AXIS_DESKTOP_TIER4_START"), end: line("AXIS_DESKTOP_TIER4"), events, out: `${r.stdout}\n${r.stderr}`.slice(-4000) };
+    const lines = r.stderr.split("\n");
+    const events = lines.filter((l) => l.startsWith("axis-shell {")).map((l) => JSON.parse(l.slice("axis-shell ".length)));
+    return { code: r.status, start: line("AXIS_DESKTOP_TIER4_START"), end: line("AXIS_DESKTOP_TIER4"), events, lines, out: `${r.stdout}\n${r.stderr}`.slice(-4000) };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -59,11 +60,8 @@ const common = (r) => {
   assert.equal(r.start.enable.code, "E_APPROVAL_REQUIRED", `the tier-4 call issued its challenge (a degraded daemon would refuse the hello)\n${JSON.stringify(r.start)}`);
   assert.equal(r.start.shown, true, "main's native dialog opened");
   const native = r.events.filter((e) => e.kind === "native");
-  assert.deepEqual(native.map((e) => e.event), ["shown", "settled"], JSON.stringify(r.events));
-  assert.deepEqual({ confirmed: native[1].confirmed, aborted: native[1].aborted }, { confirmed: false, aborted: true }, "aborted, never confirmed");
-  const shownAt = r.events.indexOf(native[0]);
-  const goneAfter = r.events.findIndex((e, i) => i > shownAt && e.kind === "window_gone" && e.posted === true);
-  assert.ok(goneAfter !== -1 && goneAfter < r.events.indexOf(native[1]), "the lifetime ended, then the dialog settled");
+  assert.deepEqual(native.map((e) => e.event), ["shown", "aborted", "settled"], JSON.stringify(r.events));
+  assert.deepEqual({ confirmed: native[2].confirmed, aborted: native[2].aborted }, { confirmed: false, aborted: true }, "aborted, never confirmed");
 };
 
 test("E2: a reload ends the dialog's lifetime: aborted, refused, and the switch never turned on", { skip }, () => {
@@ -72,6 +70,15 @@ test("E2: a reload ends the dialog's lifetime: aborted, refused, and the switch 
   const r = run("reload");
   common(r);
   assert.ok(r.end, `no final report\n${r.out}`);
+  // Review B1: the RELOAD aborted the dialog, not the app's shutdown later: it settled within the probe's wait, and before the
+  // new document's first connect.
+  assert.equal(r.end.settled, true, "the dialog settled while the app still ran");
+  // The abort lands at the reload (its lifetime end), right before window.gone, and before the new document connects.
+  const ev = r.end.events;
+  const abortedAt = ev.findIndex((e) => e.kind === "native" && e.event === "aborted");
+  const goneAt = ev.findIndex((e, i) => i > abortedAt && e.kind === "window_gone" && e.posted === true);
+  const reconnectAt = ev.findIndex((e, i) => i > abortedAt && e.kind === "ipc" && e.event === "connected");
+  assert.ok(abortedAt !== -1 && goneAt === abortedAt + 1 && reconnectAt > goneAt, `aborted by the reload, then window.gone, then the new document connected\n${JSON.stringify(ev)}`);
   assert.deepEqual(r.end.disable, { ok: true, result: { enabled: false, changed: false } }, "the new document finds the switch off");
   assert.equal(r.code, 0);
 });
@@ -81,5 +88,9 @@ test("E1: closing the window cancels its dialog, and main quits cleanly", { skip
   isolated();
   const r = run("close");
   common(r);
+  // Review B1: the window's CLOSE aborted the dialog, before main began its shutdown (whose dispose would abort it anyway).
+  const abortedLine = r.lines.findIndex((l) => l.startsWith("axis-shell {") && l.includes('"event":"aborted"'));
+  const stoppingLine = r.lines.findIndex((l) => l.startsWith("axis daemon: stopping"));
+  assert.ok(abortedLine !== -1 && stoppingLine !== -1 && abortedLine < stoppingLine, `aborted by the close, before the shutdown began\n${r.out}`);
   assert.equal(r.code, 0, `main quit cleanly\n${r.out}`);
 });

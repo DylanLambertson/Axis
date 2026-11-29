@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { APP_URL, WindowRegistry, type AppSender } from "@axis/desktop-main";
-import { lifetimeEnder, liveInEpoch, trackWindowLifetime } from "../main/window-lifetime.js";
+import { lifetimeEnder, liveInEpoch, trackWindowLifetime, windowInEpoch } from "../main/window-lifetime.js";
 
 function rig(gone: (id: number, epoch: number) => void = () => {}) {
   const registry = new WindowRegistry();
@@ -153,4 +153,18 @@ test("a reload or a dead renderer reaches the dialogs too, not only the close", 
   for (const l of listeners.get("did-start-navigation") ?? []) l({ isMainFrame: true, isSameDocument: false });
   for (const l of listeners.get("render-process-gone") ?? []) l();
   assert.deepEqual(aborted, [entry.id, entry.id], "a reload, then a dead renderer");
+});
+
+// OS-3.2b review S1. Mutants: L15 the epoch ignored by the dialog's window lookup; L16 an unregistered window resolved.
+test("windowInEpoch: the window only while the request's lifetime is the current one", () => {
+  const r = rig();
+  const known = (w: string): number | undefined => (w === `w${r.id}` ? r.id : undefined);
+  assert.equal(windowInEpoch(r.registry, known, `w${r.id}`, 1), r.id);
+  r.fire("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+  assert.equal(windowInEpoch(r.registry, known, `w${r.id}`, 1), undefined, "L15: the reload ended epoch 1");
+  assert.equal(windowInEpoch(r.registry, known, `w${r.id}`, 2), r.id);
+  assert.equal(windowInEpoch(r.registry, known, `w${r.id}`, undefined), r.id, "no epoch: the window alone (a run approval)");
+  assert.equal(windowInEpoch(r.registry, known, "w99", 1), undefined);
+  r.closeWindow();
+  assert.equal(windowInEpoch(r.registry, known, `w${r.id}`, 2), undefined, "L16");
 });

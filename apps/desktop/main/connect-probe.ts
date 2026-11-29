@@ -112,9 +112,14 @@ export async function runConnectProbe(deps: ConnectProbeDeps): Promise<Record<st
   const extReloaded = new Promise<void>((resolve) => void contents.once("did-finish-load", () => resolve()));
   contents.reload();
   await extReloaded;
-  r.extNew = await contents.executeJavaScript(`window.axis.openExternal("file:///etc/hostname")`);
-  await wait(1000);
   r.extNewSeesOld = await contents.executeJavaScript(`window.__axisExt !== undefined`);
+  r.extNew = await contents.executeJavaScript(`window.axis.openExternal("file:///etc/hostname")`);
+  // An https link reaches the opener's busy check: the old document's call was aborted and its marker cleared at the epoch end,
+  // so this one opens its own dialog (still pending after a second) instead of being refused "busy". Review S3: this is what a
+  // missing abort hook in main would break. Its dialog is aborted by the crash below.
+  await contents.executeJavaScript(`window.__axisExtNew = "pending"; window.axis.openExternal("https://example.com/axis-probe-2").then((v) => (window.__axisExtNew = v)); true`);
+  await wait(1000);
+  r.extNewHttps = await contents.executeJavaScript(`window.__axisExtNew`);
   const crashedAt = deps.events().length;
   contents.forcefullyCrashRenderer();
   await until(() => deps.events().slice(crashedAt).some((e) => e["kind"] === "window_gone"), 10_000);

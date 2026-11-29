@@ -26,6 +26,8 @@ export interface NativeRequest {
   readonly proof: string;
   readonly windowId: string;
   readonly summary: string;
+  /** OS-3.2b: the lifetime the request was made in; it resolves to a window only while that is the window's current epoch. */
+  readonly windowEpoch?: number;
 }
 
 /**
@@ -45,7 +47,8 @@ export type NativeRefusal = (typeof NATIVE_REFUSALS)[number];
 
 export interface NativeQueueOptions {
   readonly dialog: NativeDialogPort;
-  readonly codeWindowOf: (windowId: string) => number | undefined;
+  /** The live code window for `windowId`, in `windowEpoch` when given (undefined once that lifetime ended). */
+  readonly codeWindowOf: (windowId: string, windowEpoch?: number) => number | undefined;
   /** Monotonic milliseconds. */
   readonly now: () => number;
   readonly ttlMs?: number;
@@ -123,7 +126,7 @@ export class NativeQueue {
       if (e.choice !== undefined) return e.choice.codeWindowId === codeWindowId;
       let id: number | undefined;
       try {
-        id = this.#o.codeWindowOf((e.request as NativeRequest).windowId);
+        id = this.#o.codeWindowOf((e.request as NativeRequest).windowId, (e.request as NativeRequest).windowEpoch);
       } catch {
         id = undefined;
       }
@@ -165,7 +168,7 @@ export class NativeQueue {
       }
       let codeWindowId: number | undefined;
       try {
-        codeWindowId = entry.choice !== undefined ? entry.choice.codeWindowId : this.#o.codeWindowOf((entry.request as NativeRequest).windowId);
+        codeWindowId = entry.choice !== undefined ? entry.choice.codeWindowId : this.#o.codeWindowOf((entry.request as NativeRequest).windowId, (entry.request as NativeRequest).windowEpoch);
       } catch {
         codeWindowId = undefined;
       }

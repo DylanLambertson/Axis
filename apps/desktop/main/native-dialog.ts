@@ -27,9 +27,12 @@ export interface NativeConfirmOptions {
   readonly signal: AbortSignal;
 }
 
-/** The dialog's options: fixed, except the sanitised summary. */
+/** How the request's own words are shown: labelled and quoted, so they read as the request's data, never as main's text. */
+export const nativeDetail = (summary: unknown): string => `Request: "${sanitizeDialogText(summary)}"`;
+
+/** The dialog's options: fixed, except the sanitised, quoted summary. */
 export function nativeConfirmOptions(summary: unknown, signal: AbortSignal): NativeConfirmOptions {
-  return { type: "warning", message: NATIVE_MESSAGE, detail: sanitizeDialogText(summary), buttons: [...NATIVE_BUTTONS], defaultId: 0, cancelId: 0, noLink: true, signal };
+  return { type: "warning", message: NATIVE_MESSAGE, detail: nativeDetail(summary), buttons: [...NATIVE_BUTTONS], defaultId: 0, cancelId: 0, noLink: true, signal };
 }
 
 export interface NativeDialogDeps<W> {
@@ -37,7 +40,7 @@ export interface NativeDialogDeps<W> {
   readonly windowFor: (id: number) => W | undefined;
   readonly showMessageBox: (window: W, options: NativeConfirmOptions) => Promise<{ readonly response: number }>;
   /** Closed events only (no summary, no window): the dialog was shown, and how it settled. */
-  readonly onEvent?: (event: { readonly kind: "native"; readonly event: "shown" | "settled"; readonly confirmed?: boolean; readonly aborted?: boolean }) => void;
+  readonly onEvent?: (event: { readonly kind: "native"; readonly event: "shown" | "aborted" | "settled"; readonly confirmed?: boolean; readonly aborted?: boolean }) => void;
 }
 
 export function createNativeDialog<W>(deps: NativeDialogDeps<W>): NativeDialogPort {
@@ -60,9 +63,14 @@ export function createNativeDialog<W>(deps: NativeDialogDeps<W>): NativeDialogPo
         }
       };
       let answer: { readonly response: number } | undefined;
-      emit({ kind: "native", event: "shown" });
+      // The moment the queue gives the dialog up (its window's lifetime ended, the challenge expired, the queue closed): emitted
+      // synchronously when the signal aborts, so it can be ordered against what caused it (the dialog settles a little later).
+      signal.addEventListener("abort", () => emit({ kind: "native", event: "aborted" }), { once: true });
       try {
-        answer = await deps.showMessageBox(win, nativeConfirmOptions(summary, signal));
+        const shown = deps.showMessageBox(win, nativeConfirmOptions(summary, signal));
+        // After Electron accepted the call (it returned its promise): this says the dialog was asked for, not that a window was drawn.
+        emit({ kind: "native", event: "shown" });
+        answer = await shown;
       } catch {
         emit({ kind: "native", event: "settled", confirmed: false, aborted: signal.aborted });
         return false;

@@ -43,7 +43,8 @@ export interface MainAnswersOptions {
   readonly anchors: AnchorStore;
   readonly dialog: NativeDialogPort;
   /** The broker's window table: an identity's window id to a live code window. */
-  readonly windows: { codeWindowOf(windowId: string): number | undefined };
+  /** The broker's window table: an identity's window id (in `windowEpoch`, when given) to a live code window. */
+  readonly windows: { codeWindowOf(windowId: string, windowEpoch?: number): number | undefined };
   readonly trust: TrustSource;
   readonly settings: SettingsSource;
   readonly platform: "darwin" | "linux" | "win32";
@@ -88,7 +89,7 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
   let disposed = false;
   const native = new NativeQueue({
     dialog: options.dialog,
-    codeWindowOf: (w) => options.windows.codeWindowOf(w),
+    codeWindowOf: (w, epoch) => options.windows.codeWindowOf(w, epoch),
     now: options.now,
     ...(options.nativeTtlMs === undefined ? {} : { ttlMs: options.nativeTtlMs }),
     ...(options.nativeMaxWaiting === undefined ? {} : { maxWaiting: options.nativeMaxWaiting }),
@@ -219,7 +220,7 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
             put({ seq: message.seq, hash: message.hash }, send);
             return;
           case "native.confirm":
-            native.push({ challengeId: message.challengeId, proof: message.proof, windowId: message.windowId, summary: message.summary }, send);
+            native.push({ challengeId: message.challengeId, proof: message.proof, windowId: message.windowId, summary: message.summary, ...(message.windowEpoch === undefined ? {} : { windowEpoch: message.windowEpoch }) }, send);
             return;
           case "trust.check": {
             const ok = trusted(message.windowId, message.projectPath, message.windowEpoch);

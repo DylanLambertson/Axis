@@ -75,6 +75,6 @@ export async function runTier4Probe(deps: Tier4ProbeDeps): Promise<Record<string
     r.settled = await until(() => native("settled"), 10_000);
   }
   await wait(300);
-  r.events = deps.events().filter((e) => e["kind"] === "native" || e["kind"] === "window_gone");
+  r.events = deps.events().filter((e) => e["kind"] === "native" || e["kind"] === "window_gone" || (e["kind"] === "ipc" && e["channel"] === "axis:connect"));
   return r;
 }

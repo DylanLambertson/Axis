@@ -33,7 +33,7 @@ function rig(response: number | (() => Promise<{ response: number }>) = NATIVE_C
 test("D1: the options are main's own: Cancel first, the default and the cancel answer, no link, a warning", () => {
   const signal = new AbortController().signal;
   const o = nativeConfirmOptions("Delete the task", signal);
-  assert.deepEqual({ ...o, signal: undefined }, { type: "warning", message: NATIVE_MESSAGE, detail: "Delete the task", buttons: ["Cancel", "Confirm"], defaultId: 0, cancelId: 0, noLink: true, signal: undefined });
+  assert.deepEqual({ ...o, signal: undefined }, { type: "warning", message: NATIVE_MESSAGE, detail: 'Request: "Delete the task"', buttons: ["Cancel", "Confirm"], defaultId: 0, cancelId: 0, noLink: true, signal: undefined });
   assert.equal(o.signal, signal);
   assert.equal(o.buttons[NATIVE_CONFIRM], "Confirm");
   assert.equal(Object.hasOwn(o, "title"), false, "no title from anywhere");
@@ -65,12 +65,13 @@ test("D2: confirmed only for the Confirm button while the signal is live", async
 
 test("D3/D4/D14: only the sanitised summary comes from the request", async () => {
   const r = rig(0);
-  const hostile = { codeWindowId: 1, summary: `Push ‮gnp.exe‬\n${"x".repeat(400)}`, signal: new AbortController().signal, buttons: ["Confirm"], defaultId: 1, title: "t", window: 2 };
+  const hostile = { codeWindowId: 1, summary: `Push \u{202e}gnp.exe\u{202c}\n${"x".repeat(400)}`, signal: new AbortController().signal, buttons: ["Confirm"], defaultId: 1, title: "t", window: 2 };
   await r.port.confirm(hostile as never);
   const o = r.shown[0]!.options;
-  assert.equal(o.detail.includes("‮"), false, "D3");
+  assert.equal(o.detail.includes("\u{202e}"), false, "D3");
   assert.equal(o.detail.includes("\n"), false, "D3");
-  assert.equal(Array.from(o.detail).length, DIALOG_TEXT_MAX, "D3");
+  assert.ok(o.detail.startsWith('Request: "') && o.detail.endsWith('"'), "S2: labelled and quoted");
+  assert.equal(Array.from(o.detail.slice('Request: "'.length, -1)).length, DIALOG_TEXT_MAX, "D3");
   assert.deepEqual([o.buttons, o.defaultId, o.cancelId, Object.hasOwn(o, "title")], [["Cancel", "Confirm"], 0, 0, false], "D14");
   assert.equal(r.shown[0]!.win.id, 1, "D14: the window is the one the queue named");
 });
@@ -86,4 +87,22 @@ test("D8/D9: a missing window shows nothing; main never closes or destroys a dia
   void pending.port.confirm({ codeWindowId: 1, summary: "s", signal: ac.signal });
   ac.abort();
   assert.deepEqual(pending.wins.get(1)!.calls, [], "D8: the abort signal closes the dialog, never the window");
+});
+
+// Review B1: the "aborted" event is emitted the moment the signal aborts (before the dialog settles), so the smoke can order it
+// against its cause. Mutant D15: no aborted event; D16: shown emitted before the dialog was asked for.
+test("D15/D16: shown after the dialog is asked for, aborted at the abort, then settled", async () => {
+  const events: string[] = [];
+  const ac = new AbortController();
+  let release: (v: { response: number }) => void = () => {};
+  const port = createNativeDialog<FakeWin>({
+    windowFor: () => fakeWin(1),
+    showMessageBox: () => (events.push("asked"), new Promise((res) => (release = res))),
+    onEvent: (e) => void events.push(e.event),
+  });
+  const answer = port.confirm({ codeWindowId: 1, summary: "s", signal: ac.signal });
+  ac.abort();
+  release({ response: NATIVE_CONFIRM });
+  assert.equal(await answer, false);
+  assert.deepEqual(events, ["asked", "shown", "aborted", "settled"]);
 });

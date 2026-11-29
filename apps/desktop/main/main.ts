@@ -11,16 +11,20 @@ import { createMainExternalOpener, hardenAppSession, installAppHardening, openAp
 import { mainWindowOptions } from "./window.js";
 import { SEAM_SHUTDOWN_BOUND_MS, startMainSeam, type MainSeam, type SeamWindows } from "./seam.js";
 import { registerRendererIpc } from "./renderer-ipc.js";
-import { lifetimeEnder, liveInEpoch } from "./window-lifetime.js";
+import { lifetimeEnder, liveInEpoch, windowInEpoch } from "./window-lifetime.js";
 import { createNativeDialog } from "./native-dialog.js";
 import { claimSingleInstance } from "./instance.js";
 import { safeStorageCipher } from "./safe-storage.js";
-import { PAGE_PROBE, smokeLine, smokeReport } from "./smoke.js";
 
 const PLATFORM = process.platform as DesktopPlatform;
 const PACKAGED = app.isPackaged;
-/** The smoke hooks ("1": mount report; "boundary": the boundary probe; "connect" and "tier4": the connect probes; "anchor": the anchor cipher probe) run in an unpackaged build only. */
-const SMOKE = PACKAGED ? "" : (process.env.AXIS_DESKTOP_SMOKE ?? "");
+/** Set by the bundler: true only in the smoke bundle (`scripts/bundle.mjs --smoke`), false in every other build. */
+declare const __AXIS_SMOKE_BUILD__: boolean;
+/** The smoke hooks (smoke-modes.ts): only in the smoke bundle, and only unpackaged. */
+let SMOKE = "";
+if (__AXIS_SMOKE_BUILD__ && !PACKAGED) {
+  SMOKE = process.env.AXIS_DESKTOP_SMOKE ?? ""; // removed from every non-smoke bundle
+}
 
 /** Closed events only (no URL, path or value); written in development builds. */
 function log(event: HardeningEvent): void {
@@ -115,20 +119,11 @@ function startSeam(dir: string, windows: SeamWindows, nativeDialog: NativeDialog
 }
 
 async function ready(): Promise<void> {
-  if (SMOKE === "anchor") {
-    // The anchor cipher probe (smoke/anchor-cipher.test.mjs): the app's real cipher over the real safeStorage, nothing else
-    // started. It prints the backend, the status and, when secure, whether a record round-trips. Unpackaged builds only.
-    const cipher = safeStorageCipher(safeStorage, PLATFORM);
-    const report: Record<string, unknown> = { backend: PLATFORM === "linux" ? safeStorage.getSelectedStorageBackend() : "os" };
-    try {
-      report.status = await cipher.status();
-      if (report.status === "secure") report.roundTrip = (await cipher.decrypt(await cipher.encrypt("axis.anchor/1 probe"))) === "axis.anchor/1 probe";
-      // The key's kind only (Linux: "v11" a keyring key, "v10" Chromium's fixed one): three bytes, never more of the ciphertext.
-      report.keyPrefix = Buffer.from(await safeStorage.encryptStringAsync("axis.anchor/1 probe")).subarray(0, 3).toString("latin1");
-    } catch {
-      report.error = true;
-    }
-    process.stdout.write(`AXIS_DESKTOP_ANCHOR ${JSON.stringify(report)}\n`);
+  // The smoke modes are built only into the smoke bundle (`bundle.mjs --smoke`): a release build has no behaviour an
+  // environment variable can select (OS-3.2b review). The define is false there, so the branch and its import are removed.
+  if (__AXIS_SMOKE_BUILD__ && SMOKE === "anchor") {
+    const { anchorMode } = await import("./smoke-modes.js");
+    await anchorMode({ safeStorage, platform: PLATFORM, cipher: safeStorageCipher(safeStorage, PLATFORM) });
     app.exit(0);
     return;
   }
@@ -145,7 +140,7 @@ async function ready(): Promise<void> {
   // OS-3.2 (own-shell-main-seam.md §5). The broker is made after the seam; the answers reach it late-bound.
   let broker: ConnectBroker<MessagePortMain> | undefined;
   startSeam(dir, {
-    codeWindowOf: (w) => broker?.codeWindowOf(w),
+    codeWindowOf: (w, epoch) => windowInEpoch(registry, (x) => broker?.codeWindowOf(x), w, epoch),
     live: (w, epoch) => liveInEpoch(registry, (x) => broker?.codeWindowOf(x), w, epoch),
   }, createNativeDialog<BrowserWindow>({ windowFor: liveWindow, showMessageBox: (win, options) => dialog.showMessageBox(win, options), onEvent: seamEvent }));
   // A packaged build starts no daemon (until the packaging ADR): every connect is answered not_ready.
@@ -196,63 +191,23 @@ async function ready(): Promise<void> {
   });
   windows.set(id, win);
   mainWindow = win;
-  if (SMOKE === "tier4") {
-    const { TIER4_MARKER, runTier4Probe } = await import("./tier4-probe.js");
-    const result = await runTier4Probe({
-      contents: win.webContents,
-      closeWindow: () => win.close(),
-      variant: process.env.AXIS_DESKTOP_TIER4 === "close" ? "close" : "reload",
-      backend: PLATFORM === "linux" ? safeStorage.getSelectedStorageBackend() : "os",
+  if (__AXIS_SMOKE_BUILD__ && SMOKE !== "") {
+    const { windowModes } = await import("./smoke-modes.js");
+    await windowModes({
+      mode: SMOKE,
+      app,
+      win,
+      platform: PLATFORM,
+      safeStorage,
       daemonReady: () => seam?.supervisor.state() === "running",
       events: () => seamEvents,
-      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-      early: (report) => void process.stdout.write(`${TIER4_MARKER}_START ${JSON.stringify(report)}\n`),
-    });
-    process.stdout.write(`${TIER4_MARKER} ${JSON.stringify(result)}\n`);
-    app.quit();
-    return;
-  }
-  if (SMOKE === "connect") {
-    const { CONNECT_MARKER, runConnectProbe } = await import("./connect-probe.js");
-    const result = await runConnectProbe({
-      contents: win.webContents,
-      daemonReady: () => seam?.supervisor.state() === "running",
-      events: () => seamEvents,
-      wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    });
-    process.stdout.write(`${CONNECT_MARKER} ${JSON.stringify(result)}\n`);
-    app.quit();
-    return;
-  }
-  if (SMOKE !== "1" && SMOKE !== "boundary") return;
-  const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-  const report = await smokeReport({ title: () => win.getTitle(), probe: () => win.webContents.executeJavaScript(PAGE_PROBE, false) as Promise<unknown>, wait });
-  process.stdout.write(`${smokeLine(report)}\n`);
-  if (SMOKE === "boundary") {
-    const { BOUNDARY_MARKER, runBoundaryProbe } = await import("./boundary-probe.js");
-    type Probed = Parameters<typeof runBoundaryProbe>[0]["app"];
-    const probed = {
-      webContents: win.webContents,
-      focus: (): void => {
-        if (!win.isVisible()) win.show();
-        win.moveTop();
-        win.focus();
-        win.webContents.focus();
-      },
-      focusState: (): Record<string, unknown> => ({ visible: win.isVisible(), focusedWindow: win.isFocused(), contentsFocused: win.webContents.isFocused() }),
-    };
-    const result = await runBoundaryProbe({
-      app: probed as unknown as Probed,
       unregistered: async () => {
         const second = new BrowserWindow({ ...mainWindowOptions(dir, "dark", PACKAGED), show: false });
         await second.loadURL(APP_URL);
-        return second as unknown as Probed;
+        return second;
       },
-      wait,
     });
-    process.stdout.write(`${BOUNDARY_MARKER} ${JSON.stringify(result)}\n`);
   }
-  app.exit(report.mounted && !report.nodeInPage ? 0 : 1);
 }
 
 start();

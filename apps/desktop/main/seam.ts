@@ -98,7 +98,8 @@ export interface SeamDeps<P> {
 }
 
 export interface SeamWindows {
-  codeWindowOf(windowId: string): number | undefined;
+  /** The connected app window for `windowId`, in `windowEpoch` when given (undefined once that lifetime ended). */
+  codeWindowOf(windowId: string, windowEpoch?: number): number | undefined;
   /**
    * The identity's window is a registered, live app window, in the lifetime `windowEpoch` the identity was signed for (when it
    * carries one). NOT an authorization: the daemon's own gate still decides.
@@ -273,7 +274,7 @@ export function startMainSeam<P>(deps: SeamDeps<P>): MainSeam | undefined {
     anchors: createAnchorStore(deps.cipher, createAnchorFile(anchorFilePath(config.dataDir))),
     // OS-3.2b: main's modal dialog on the named app window; without one, every confirmation is refused at once.
     dialog: deps.dialog ?? { confirm: async () => false },
-    windows: { codeWindowOf: (w) => deps.windows?.codeWindowOf(w) },
+    windows: { codeWindowOf: (w, epoch) => deps.windows?.codeWindowOf(w, epoch) },
     // No Workspace Trust in the own shell: main's half of T3 is "the identity's window is live" (OS-3.2); the daemon's own record
     // (T1, the binding, T4) still decides.
     trust: deps.windows === undefined ? { trustModel: () => undefined } : { windowLive: (w, epoch) => deps.windows?.live(w, epoch) === true },
