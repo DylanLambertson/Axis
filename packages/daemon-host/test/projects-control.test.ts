@@ -328,10 +328,28 @@ test("OS-3b: a .git swapped between main's dialog and the write (same path, new 
 
 test("OS-3b: an old sender without gitDirId is refused by the schema, never accepted unchecked", async () => {
   const { inboundMessageSchema } = await import("../src/index.js");
+  // N2: the wire's bound is the journal's (30 digits a part).
+  const reg = (gitDirId: string) => inboundMessageSchema.safeParse({ type: "projects.register", requestId: "r1", path: "/r", commonDir: "/r/.git", gitDirId, trusted: true }).success;
+  assert.equal(reg(`${"9".repeat(30)}:${"9".repeat(30)}`), true);
+  assert.equal(reg(`${"9".repeat(31)}:1`), false);
+  assert.equal(reg(`1:${"9".repeat(31)}`), false);
   assert.equal(inboundMessageSchema.safeParse({ type: "projects.register", requestId: "r2", path: "/r", commonDir: "/r/.git", trusted: true }).success, false, "register");
   assert.equal(inboundMessageSchema.safeParse({ type: "projects.trust", requestId: "r3", projectId: "p1", path: "/r", commonDir: "/r/.git", trusted: true }).success, false, "a grant");
   assert.equal(inboundMessageSchema.safeParse({ type: "projects.trust", requestId: "r3", projectId: "p1", path: "/r", trusted: false }).success, true, "a revoke carries none");
   assert.equal(inboundMessageSchema.safeParse({ type: "projects.trust", requestId: "r3", projectId: "p1", path: "/r", gitDirId: "1:2", trusted: false }).success, false, "a revoke with a binding");
+});
+
+test("OS-3b N3: a described answer outside its schema's bounds is answered E_UNAVAILABLE, never dropped (main never waits it out)", async () => {
+  const sent: Record<string, unknown>[] = [];
+  const pc = createProjectControl({
+    journal: { getProject: () => ({ id: "p-1", displayName: "x".repeat(10_000), path: "/r", trusted: true }) } as never,
+    control: { send: (m) => void sent.push(m as Record<string, unknown>) },
+    excludedRoots: ["/nonexistent-axis-root"],
+    binding: { platform: process.platform, uid: undefined },
+    remote: { runner: { run: async () => ({ code: 0, stdout: "", stderr: "" }) }, env: {}, platform: process.platform },
+  });
+  await pc.handle({ type: "projects.describe", requestId: "d9", projectId: "p-1" });
+  assert.deepEqual(sent, [{ type: "projects.described", requestId: "d9", ok: false, code: "E_UNAVAILABLE" }]);
 });
 
 // OS-3b: projects.describe. Mutants: D1 the id echoed; D2 an unknown id answered other than E_NOT_FOUND; D3 the trust misreported.

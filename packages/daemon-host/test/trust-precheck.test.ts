@@ -57,7 +57,7 @@ test("precheck: an untrusted project or a revoked window or workspace refuses un
   precheck(deps({ trusted: false }).d, "axis.git/1.push", W, { workspaceId: 7 });
 });
 
-test("the registrar wraps a gated method's hook with the pre-check FIRST, and refuses one without a hook", () => {
+test("the registrar wraps a gated method's hook with the pre-check FIRST, and refuses one without a hook", async () => {
   const registered: Array<{ contract: string; content: Record<string, ApprovalContentHook> | undefined }> = [];
   const inner: HandlerRegistrar = { register: (contract, _v, _h, options) => void registered.push({ contract, content: options?.content as Record<string, ApprovalContentHook> | undefined }) };
   const order: string[] = [];
@@ -66,10 +66,56 @@ test("the registrar wraps a gated method's hook with the pre-check FIRST, and re
   r.register("axis.git", 1, { push: () => ({}), status: () => ({}) } as never, { content: { push: hook } });
   const wrapped = registered[0]!.content!["push"]!;
   assert.notEqual(wrapped, hook, "P3: wrapped");
-  assert.throws(() => (wrapped as (c: unknown, p: unknown) => unknown)({ identity: W }, { workspaceId: "ws1" }), untrusted);
+  await assert.rejects(Promise.resolve().then(() => (wrapped as (c: unknown, p: unknown) => unknown)({ identity: W }, { workspaceId: "ws1" })), untrusted);
   assert.deepEqual(order, [], "P3: the content hook never ran for an untrusted project (nothing issued)");
   assert.throws(() => r.register("axis.tasks", 1, { start: () => ({}) } as never), /no approval content hook/, "P4");
   const other: ApprovalContentHook = () => ({ target: "task:x", withLock: (fn) => fn("b".repeat(64)) });
   r.register("axis.tasks", 1, { delete: () => ({}) } as never, { content: { delete: other } });
   assert.equal(registered.at(-1)!.content!["delete"], other, "P5: a method that is not trust-gated is untouched");
+});
+
+test("M1: a journal or registry that throws during the pre-check refuses untrusted, and the method's hook never runs", () => {
+  const throwing = (where: "project" | "registry" | "scope") => {
+    const { d } = deps();
+    const j = d.journal as unknown as Record<string, unknown>;
+    if (where === "project") j["getProject"] = () => { throw new Error("SQLITE_BUSY /home/alice/x"); };
+    if (where === "scope") j["getWorkspace"] = () => { throw new Error("SQLITE_BUSY"); };
+    if (where === "registry") (d.trust as { isRevoked: unknown }).isRevoked = () => { throw new Error("registry gone"); };
+    return d;
+  };
+  for (const where of ["project", "registry", "scope"] as const) {
+    assert.throws(() => precheck(throwing(where), "axis.git/1.push", W, { workspaceId: "ws1" }), untrusted, `push, ${where} throws`);
+  }
+  assert.throws(() => precheck(throwing("project"), "axis.tasks/1.start", W, { taskId: "t1", worker: "a1" }), untrustedProject);
+  const registered: Array<Record<string, ApprovalContentHook> | undefined> = [];
+  const inner: HandlerRegistrar = { register: (_c, _v, _h, options) => void registered.push(options?.content as Record<string, ApprovalContentHook> | undefined) };
+  let ran = 0;
+  precheckingRegistrar(inner, throwing("project"), RULES).register("axis.git", 1, { push: () => ({}) } as never, { content: { push: () => (ran++, { target: "workspace:ws1", withLock: (fn) => fn("a".repeat(64)) }) } });
+  return assert.rejects(Promise.resolve().then(() => (registered[0]!["push"] as (c: unknown, p: unknown) => unknown)({ identity: W }, { workspaceId: "ws1" })), untrusted).then(() => assert.equal(ran, 0, "no lock, no digest, no challenge"));
+});
+
+test("N1: a task or workspace whose project row is gone passes the pre-check (the handler refuses it)", () => {
+  const { d } = deps();
+  (d.journal as unknown as Record<string, unknown>)["getProject"] = () => undefined;
+  precheck(d, "axis.git/1.push", W, { workspaceId: "ws1" });
+  precheck(d, "axis.tasks/1.start", W, { taskId: "t1", worker: "a1" });
+});
+
+test("M2: the pre-check runs again inside the method's lock: a revoke while the lock was awaited refuses before the digest", async () => {
+  const revoked = { now: false };
+  const registered: Array<Record<string, ApprovalContentHook> | undefined> = [];
+  const inner: HandlerRegistrar = { register: (_c, _v, _h, options) => void registered.push(options?.content as Record<string, ApprovalContentHook> | undefined) };
+  const { d } = deps({ revoked: () => revoked.now });
+  const digest = "c".repeat(64);
+  // The method's lock: it waits (the project mutex, the push plan), and the revoke lands meanwhile.
+  const hook: ApprovalContentHook = () => ({ target: "workspace:ws1", withLock: async (fn) => (await new Promise((r) => setTimeout(r, 5)), fn(digest)) });
+  precheckingRegistrar(inner, d, RULES).register("axis.git", 1, { push: () => ({}) } as never, { content: { push: hook } });
+  const wrapped = registered[0]!["push"] as (c: unknown, p: unknown) => Promise<{ target: string; withLock: (fn: (d: string) => Promise<string>) => Promise<string> }>;
+  const lock = await wrapped({ identity: W }, { workspaceId: "ws1" });
+  assert.equal(lock.target, "workspace:ws1");
+  assert.equal(await lock.withLock(async (x) => x), digest, "positive control: no revoke, the digest comes through");
+  let reached = 0;
+  revoked.now = true; // after the first pre-check passed, before the lock is taken
+  await assert.rejects(lock.withLock(async (x) => (reached++, x)), untrusted, "refused inside the lock");
+  assert.equal(reached, 0, "the digest (and so the challenge or the spend) never happens");
 });

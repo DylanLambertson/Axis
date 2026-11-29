@@ -8,12 +8,15 @@
 // The refusal is the method's OWN closed refusal for the same condition (`E_CONFLICT` with `untrusted` for a push and
 // `untrusted_project` for a task start), so one condition has one wire code whether trust changed before or after the dialog;
 // only the daemon's pipeline raises `E_POLICY_DENIED`. It runs on the first call and again on the retry that carries the
-// approval, before the spend. It follows the RULE TABLE: `tasks.start` is trust-gated there, so a start for a CLI worker (whose
+// approval, before the spend, and AGAIN inside the method's content lock: a push's lock waits on the project mutex and plans the
+// push (seconds), so a revoke in that gap must still refuse before the challenge, and a CLI worker's start has no trust gate of
+// its own after the lock. A journal or registry that THROWS during the check fails closed as the same untrusted refusal (never
+// a pass, never an opaque error). It follows the RULE TABLE: `tasks.start` is trust-gated there, so a start for a CLI worker (whose
 // handler returns the prompt text without its own trust gate) is refused on an untrusted project too.
 //
 // Coverage: `precheckingRegistrar` wraps the content hook of EVERY method that the rule table makes trust-gated at tier 4 or above.
 // A trust-gated tier-4 method registered without a content hook, or without a scope resolver here, fails composition at once.
-import { DaemonError, type ApprovalContentHook } from "@axis/daemon";
+import { DaemonError, type ApprovalContentHook, type ApprovalContentLock } from "@axis/daemon";
 import type { Journal } from "@axis/journal";
 import type { HandlerRegistrar } from "../handlers/anchor-guard.js";
 import type { Rule } from "../policy/rule-types.js";
@@ -76,12 +79,24 @@ export function precheck(deps: PrecheckDeps, key: string, identity: { readonly w
   // No workspace, task or project to check: no trust question to answer here. The handler refuses the call (not found); the
   // method's own content hook decides whether a challenge is still issued for it (the tasks hook issues one over a fixed
   // digest, a known limit outside this pre-check).
+  let ok: boolean;
+  try {
+    ok = trustedFor(deps, entry, identity, payload);
+  } catch {
+    ok = false; // a store that cannot answer cannot vouch for trust
+  }
+  if (!ok) throw untrusted(entry.reason);
+}
+
+/** True when the call may proceed to its challenge: nothing to check, or a trusted project with no revoke over the call's scope. */
+function trustedFor(deps: PrecheckDeps, entry: PrecheckEntry, identity: { readonly windowId: string }, payload: unknown): boolean {
   const scope = entry.scope(deps.journal, payload);
-  if (scope === undefined) return;
+  if (scope === undefined) return true;
+  // A task or workspace whose project row is gone: nothing to check here either; the handler refuses it (pinned by a test).
   const row = deps.journal.getProject(scope.projectId);
-  if (row === undefined) return;
-  if (row.trusted !== true) throw untrusted(entry.reason);
-  if (deps.trust.isRevoked({ windowId: identity.windowId, ...(scope.workspaceId === undefined ? {} : { workspaceId: scope.workspaceId }) })) throw untrusted(entry.reason);
+  if (row === undefined) return true;
+  if (row.trusted !== true) return false;
+  return !deps.trust.isRevoked({ windowId: identity.windowId, ...(scope.workspaceId === undefined ? {} : { workspaceId: scope.workspaceId }) });
 }
 
 /**
@@ -98,9 +113,12 @@ export function precheckingRegistrar(inner: HandlerRegistrar, deps: PrecheckDeps
       const hook = content[method];
       if (hook === undefined) throw new Error(`the trust-gated tier-4 method ${key} has no approval content hook to pre-check`);
       if (PRECHECKS[key] === undefined) throw new Error(`the trust-gated tier-4 method ${key} has no pre-check scope`);
-      content[method] = ((ctx: { readonly identity: { readonly windowId: string } }, payload: never) => {
+      content[method] = (async (ctx: { readonly identity: { readonly windowId: string } }, payload: never) => {
         precheck(deps, key, ctx.identity, payload);
-        return hook(ctx as never, payload);
+        const lock = await hook(ctx as never, payload);
+        if (typeof lock?.withLock !== "function") return lock; // the daemon refuses a hook that returned no lock
+        // Again under the lock, before the content digest exists (and so before any challenge or spend).
+        return { ...lock, withLock: (fn) => lock.withLock((digest) => (precheck(deps, key, ctx.identity, payload), fn(digest))) } satisfies ApprovalContentLock;
       }) as ApprovalContentHook;
     }
     inner.register(contract, version, handlers, options === undefined ? options : ({ ...options, content } as typeof options));

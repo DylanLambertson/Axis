@@ -6,7 +6,7 @@ import { AxisError } from "@axis/audit";
 import type { Env } from "@axis/git-ops";
 import type { Journal } from "@axis/journal";
 import type { ControlClient } from "../control/client.js";
-import type { InboundMessage } from "../control/messages.js";
+import { outboundMessageSchema, type InboundMessage } from "../control/messages.js";
 import type { Logger } from "../log/logger.js";
 import { BINDING_TIMEOUT_MS, readRepositoryBinding, type BindingOptions, type BindingResult } from "./binding.js";
 import { createRemoteRunner, readRemote, REMOTE_TIMEOUT_MS, type RemoteReaderDeps } from "./remote.js";
@@ -218,7 +218,10 @@ export function createProjectControl(deps: ProjectControlDeps): { handle(message
     }
     if (journal === undefined) return send({ type: "projects.described", requestId: m.requestId, ok: false, code: "E_UNAVAILABLE" });
     if (row === undefined) return send({ type: "projects.described", requestId: m.requestId, ok: false, code: "E_NOT_FOUND" });
-    send({ type: "projects.described", requestId: m.requestId, ok: true, name: row.displayName, path: row.path, trusted: row.trusted });
+    const answer = { type: "projects.described" as const, requestId: m.requestId, ok: true as const, name: row.displayName, path: row.path, trusted: row.trusted };
+    // A stored name or path outside the answer's bounds would be dropped by the channel and leave main waiting: answer closed instead.
+    if (!outboundMessageSchema.safeParse(answer).success) return send({ type: "projects.described", requestId: m.requestId, ok: false, code: "E_UNAVAILABLE" });
+    send(answer);
   };
   return {
     handle(m) {

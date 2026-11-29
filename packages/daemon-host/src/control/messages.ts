@@ -111,7 +111,8 @@ const absolutePathSchema = z
  * The repository's `.git` identity, `<dev>:<ino>` (`projects/binding.ts`). OS-3b: main echoes the inspected value at register
  * and at a trust grant, so a `.git` swapped between main's dialog and the write (the same path, a new inode) is refused.
  */
-export const gitDirIdSchema = z.string().regex(/^[0-9]{1,40}:[0-9]{1,40}$/);
+// The journal's own bound (records.ts GIT_DIR_ID): a 64-bit device or inode is at most 20 digits.
+export const gitDirIdSchema = z.string().regex(/^[0-9]{1,30}:[0-9]{1,30}$/);
 
 export const projectsInspectSchema = z.strictObject({ type: z.literal("projects.inspect"), requestId: requestIdSchema, path: absolutePathSchema });
 export const projectsRegisterSchema = z.strictObject({
