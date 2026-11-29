@@ -34,7 +34,7 @@ async function setup(t: TestContext) {
   r.daemon.register(C, 1, createTasksHandlers(service, start), { content: createTasksContentHooks({ journal, onPreview: (target, digest, text) => void notes.set(`${target}|${digest}`, text) }) });
   const taskId = service.create({ kind: "user" }, { projectId: "p", title: "Fix it", body: "x" }).task.taskId;
   service.update({ kind: "agent", agentId: "w2", projectId: "p", runId: "r0", receivedHop: 2 }, { taskId, baseSeq: 1, title: "TITLE-CANARY says safe", body: "BODY-CANARY" });
-  return { r, user, service, start, starts, taskId };
+  return { r, user, service, start, starts, taskId, journal, home };
 }
 
 async function challenge(r: Rig, user: Client, method: string, payload: Record<string, unknown>, key: string) {
@@ -122,4 +122,132 @@ test("the Start line fits the dialog's own units and holds no character it would
   const bidi = taskContent(stub("\u202eevil\u200b", 3, integration), "start", { taskId: "t".padEnd(33, "a"), worker: "w9" }).text as string;
   assert.ok(bidi.endsWith(" to ?evil?"), bidi);
   assert.equal(nativeSummary("axis.tasks/1.start", "task:x", bidi), `axis.tasks/1.start: ${bidi}`, "the dialog keeps the line, marker included");
+});
+
+// No dialog for a call the handler is certain to refuse (confirm.ts certainRefusal). Mutants: the refusal removed (a dialog is
+// drawn); a worker of another project or an archived worker accepted; an unknown task accepted; the check run after the digest.
+test("no dialog for a Start or a delete the handler will refuse: an unknown task, or a worker it would not use", async (t) => {
+  const { r, user, start, starts, taskId, journal, home } = await setup(t);
+  const p = start.preview({ taskId, worker: "w1" });
+  const ok = { taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest };
+  journal.registerProject({ id: "q", path: "/repo/q", displayName: "Other", trusted: false, actor: "user" });
+  const qHome = journal.transitionWorkspace(journal.createWorkspace({ projectId: "q", branch: "axis/q", baseRef: "main", baseSha: SHA, createdBy: "user" }).value.id, "READY").id;
+  journal.agents.create({ id: "wq", projectId: "q", name: "Elsewhere", launch: { kind: "composer", connection: "conn", modelId: "m", mode: "agent" }, homeWorkspaceId: qHome, groupId: null });
+  journal.agents.create({ id: "wa", projectId: "p", name: "Retired", launch: { kind: "composer", connection: "conn", modelId: "m", mode: "agent" }, homeWorkspaceId: home, groupId: null });
+  journal.agents.archive("wa");
+  const cases: Array<[string, string, Record<string, unknown>, string, string]> = [
+    ["an unknown task", "start", { ...ok, taskId: "t-unknown" }, "E_NOT_FOUND", "not_found"],
+    ["an unknown worker", "start", { ...ok, worker: "w-none" }, "E_CONFLICT", "worker_unavailable"],
+    ["a worker of another project", "start", { ...ok, worker: "wq" }, "E_CONFLICT", "worker_unavailable"],
+    ["an archived worker", "start", { ...ok, worker: "wa" }, "E_CONFLICT", "worker_unavailable"],
+    ["delete of an unknown task", "delete", { taskId: "t-unknown" }, "E_NOT_FOUND", "not_found"],
+  ];
+  for (const [what, method, payload, code, reason] of cases) {
+    const before = r.nativeConfirms().length;
+    const out = await user.call(C, method, payload, newKey());
+    assert.deepEqual([out.error?.code, (out.error?.details as { reason?: string } | undefined)?.reason], [code, reason], `${what}: ${JSON.stringify(out.error)}`);
+    await new Promise((res) => setTimeout(res, 50));
+    assert.equal(r.nativeConfirms().length, before, `${what}: no native dialog was asked for`);
+  }
+  assert.equal(starts.length, 0);
+  // The positive control: the same Start with a usable worker still needs main's dialog.
+  const before = r.nativeConfirms().length;
+  await challenge(r, user, "start", ok, newKey());
+  assert.equal(r.nativeConfirms().length, before + 1, "a call that can succeed draws its dialog");
+});
+
+test("the refusal decides on the state UNDER the lock: a delete or an archive landing between the hook and its lock refuses, and nothing is digested", async (t) => {
+  const { start, taskId, journal } = await setup(t);
+  const hooks = createTasksContentHooks({ journal, onPreview: () => undefined });
+  const p = start.preview({ taskId, worker: "w1" });
+  const ctx = {} as never;
+  const lockOf = async (payload: Record<string, unknown>) => hooks.start(ctx, payload as never) as Awaited<ReturnType<typeof hooks.start>>;
+  // The worker archived after the hook returned its lock, before the lock runs.
+  const a = await lockOf({ taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest });
+  journal.agents.archive("w1");
+  let digested = 0;
+  await assert.rejects(Promise.resolve().then(() => a.withLock(async (d: string) => (digested++, d))), (e: unknown) => (e as { code?: string; details?: { reason?: string } }).code === "E_CONFLICT" && (e as { details?: { reason?: string } }).details?.reason === "worker_unavailable");
+  // The task deleted after the hook returned its lock.
+  journal.agents.restore("w1");
+  const b = await lockOf({ taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest });
+  journal.tasks.delete(taskId);
+  await assert.rejects(Promise.resolve().then(() => b.withLock(async (d: string) => (digested++, d))), (e: unknown) => (e as { code?: string; details?: { reason?: string } }).code === "E_NOT_FOUND" && (e as { details?: { reason?: string } }).details?.reason === "not_found");
+  assert.equal(digested, 0, "no digest, so no challenge, for either");
+});
+
+// RR-117's two recorded behaviours, pinned: a hook refusal does not consume an approval, and a replay of a SUCCEEDED Start from
+// another connection is refused here once its worker is unusable (the hook cannot see the idempotency key).
+test("a confirmed Start refused here (its worker archived) keeps its approval: once the worker is usable again it starts", async (t) => {
+  const { r, user, start, starts, taskId, journal } = await setup(t);
+  const p = start.preview({ taskId, worker: "w1" });
+  const payload = { taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest };
+  const key = newKey();
+  const ch = await challenge(r, user, "start", payload, key);
+  await confirm(r, user, ch);
+  journal.agents.archive("w1");
+  const refusedRetry = await user.call(C, "start", { ...payload, approval: { challengeId: ch.c.challengeId } }, key);
+  assert.deepEqual([refusedRetry.error?.code, (refusedRetry.error?.details as { reason?: string } | undefined)?.reason], ["E_CONFLICT", "worker_unavailable"]);
+  assert.equal(starts.length, 0);
+  journal.agents.restore("w1");
+  const later = await user.call(C, "start", { ...payload, approval: { challengeId: ch.c.challengeId } }, key);
+  assert.equal(later.ok, true, `the same approval starts the run: ${JSON.stringify(later.error)}`);
+  assert.equal(starts.length, 1);
+});
+
+test("a replay, from another connection, of a Start that succeeded is refused here once its worker was archived", async (t) => {
+  const { r, user, start, starts, taskId, journal } = await setup(t);
+  const p = start.preview({ taskId, worker: "w1" });
+  const payload = { taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest };
+  const key = newKey();
+  const ch = await challenge(r, user, "start", payload, key);
+  await confirm(r, user, ch);
+  assert.equal((await user.call(C, "start", { ...payload, approval: { challengeId: ch.c.challengeId } }, key)).ok, true);
+  assert.equal(starts.length, 1);
+  journal.agents.archive("w1");
+  const other = await r.connect("user#conn-2#win-1");
+  const before = r.nativeConfirms().length;
+  const replay = await other.call(C, "start", payload, key);
+  assert.deepEqual([replay.error?.code, (replay.error?.details as { reason?: string } | undefined)?.reason], ["E_CONFLICT", "worker_unavailable"], "recorded in RR-117: not the stored result");
+  assert.equal(r.nativeConfirms().length, before, "and no dialog");
+  assert.equal(starts.length, 1, "nothing started twice");
+});
+
+test("a store that cannot answer is not 'not found': E_INTERNAL, no dialog, nothing digested", async (t) => {
+  const { r, user, start, taskId, journal } = await setup(t);
+  const p = start.preview({ taskId, worker: "w1" });
+  const previews: string[] = [];
+  const hooks = createTasksContentHooks({ journal, onPreview: (target) => void previews.push(target) });
+  const get = journal.tasks.get.bind(journal.tasks);
+  journal.tasks.get = () => {
+    throw new Error("SQLITE_BUSY");
+  };
+  try {
+    const lock = await hooks.start({} as never, { taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest } as never);
+    await assert.rejects(Promise.resolve().then(() => lock.withLock(async (d: string) => d)), (e: unknown) => !(e instanceof Error && "code" in e && (e as { code: string }).code === "E_NOT_FOUND"), "never read as not found");
+    const before = r.nativeConfirms().length;
+    const out = await user.call(C, "start", { taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest }, newKey());
+    assert.equal(out.error?.code, "E_INTERNAL", JSON.stringify(out.error));
+    assert.equal(r.nativeConfirms().length, before, "no dialog");
+    assert.deepEqual(previews, [], "nothing digested or previewed");
+  } finally {
+    journal.tasks.get = get;
+  }
+});
+
+test("a refused call is never digested: no preview is recorded for it", async (t) => {
+  const { start, taskId, journal } = await setup(t);
+  const previews: string[] = [];
+  const hooks = createTasksContentHooks({ journal, onPreview: (target) => void previews.push(target) });
+  const p = start.preview({ taskId, worker: "w1" });
+  for (const payload of [{ taskId, worker: "w-none", seq: p.seq, promptDigest: p.promptDigest }, { taskId: "t-unknown", worker: "w1", seq: 1, promptDigest: p.promptDigest }]) {
+    const lock = await hooks.start({} as never, payload as never);
+    await assert.rejects(Promise.resolve().then(() => lock.withLock(async (d: string) => d)));
+  }
+  const lock = await hooks.delete({} as never, { taskId: "t-unknown" } as never);
+  await assert.rejects(Promise.resolve().then(() => lock.withLock(async (d: string) => d)));
+  assert.deepEqual(previews, []);
+  // The positive control: a call that can succeed is previewed.
+  const ok = await hooks.start({} as never, { taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest } as never);
+  await ok.withLock(async (d: string) => d);
+  assert.equal(previews.length, 1);
 });
