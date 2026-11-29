@@ -126,6 +126,10 @@ const EXPECTED: readonly Row[] = [
   ["axis.terminals", "list", "read", 0, "none", 5_000],
   ["axis.terminals", "close", "write", 2, "required", 15_000],
   ["axis.terminals", "attach", "write", 2, "none", 5_000],
+  // DC-1a PR 5b: axis.files/1 (files-contract.md section 3.7)
+  ["axis.files", "list", "read", 0, "none", 15_000],
+  ["axis.files", "stat", "read", 0, "none", 15_000],
+  ["axis.files", "read", "read", 1, "none", 15_000],
 ];
 
 function actualRows(): Row[] {
