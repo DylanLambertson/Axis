@@ -342,3 +342,31 @@ test("D10: closing the window aborts its link confirmation; a late Open never op
   assert.deepEqual(opened, []);
   opener.windowClosed(entry.id);
 });
+
+// Review 2 N3: the link dialog's abort controller belongs to the call that made it. Mutants: D11 an old call that ends deletes the
+// newer call's controller (that dialog is then never aborted); D12 windowClosed keeping a controller after aborting it.
+test("D11/D12: an old link call that ends never drops a newer call's abort", async () => {
+  const registry = new WindowRegistry();
+  const entry = registry.add(13)!;
+  const signals: AbortSignal[] = [];
+  const releases: Array<(v: { response: number }) => void> = [];
+  const opener = createMainExternalOpener({
+    registry,
+    windowFor: (id) => (id === entry.id ? "win" : undefined),
+    showMessageBox: (_w, options) => (signals.push(options.signal), new Promise((res) => releases.push(res))),
+    openExternal: async () => undefined,
+  });
+  const first = opener.open(entry.id, "https://example.com/1");
+  await new Promise((r) => setImmediate(r));
+  opener.windowClosed(entry.id); // a reload: the first dialog is aborted
+  const second = opener.open(entry.id, "https://example.com/2");
+  await new Promise((r) => setImmediate(r));
+  releases[0]!({ response: OPEN_BUTTON }); // the first call ends late
+  await first;
+  assert.equal(signals[1]!.aborted, false);
+  opener.windowClosed(entry.id);
+  assert.equal(signals[1]!.aborted, true, "D11: the newer dialog is still aborted at the next lifetime end");
+  releases[1]!({ response: OPEN_BUTTON });
+  await second;
+  opener.windowClosed(entry.id); // D12: nothing left to abort, and no throw
+});

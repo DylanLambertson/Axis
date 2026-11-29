@@ -28,7 +28,8 @@ export interface NativeConfirmOptions {
 }
 
 /** How the request's own words are shown: labelled and quoted, so they read as the request's data, never as main's text. */
-export const nativeDetail = (summary: unknown): string => `Request: "${sanitizeDialogText(summary)}"`;
+// A double quote inside the summary becomes ' so it cannot close the quote and pass for main's own words (review 2 N4).
+export const nativeDetail = (summary: unknown): string => `Request: "${sanitizeDialogText(summary).replace(/"/g, "'")}"`;
 
 /** The dialog's options: fixed, except the sanitised, quoted summary. */
 export function nativeConfirmOptions(summary: unknown, signal: AbortSignal): NativeConfirmOptions {
