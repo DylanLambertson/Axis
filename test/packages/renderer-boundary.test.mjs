@@ -14,7 +14,7 @@ import { CORE, DAEMON_LAYER, FILES, MIN_FILES, MUST_SCAN, ROOTS, collect, read }
 import { MODULE_PACKAGES, RENDERER_PACKAGES } from "./renderer-packages.mjs";
 
 test("the walk covers every renderer package and the app's renderer, and fails loudly rather than pass vacuously", () => {
-  assert.deepEqual([...ROOTS], ["packages/shell-core/src", "packages/shell-sdk/src", "packages/ui/src", "packages/ui-editor/src", "apps/desktop/renderer"]);
+  assert.deepEqual([...ROOTS], ["packages/module-files/src", "packages/shell-core/src", "packages/shell-sdk/src", "packages/ui/src", "packages/ui-editor/src", "apps/desktop/renderer"]);
   assert.equal(ROOTS.length, RENDERER_PACKAGES.size + MODULE_PACKAGES.size + 1, "derived from RENDERER_PACKAGES and MODULE_PACKAGES");
   assert.ok(FILES.length >= MIN_FILES, `${FILES.length} files`);
   for (const f of MUST_SCAN) assert.ok(FILES.includes(f), `${f} is scanned`);
@@ -51,7 +51,12 @@ test("a file that does not parse fails every scan, never skipped", () => {
 test("daemon calls: literal allowed pairs only, all in use, only in the shell-core daemon layer; axis.audit only through the core's .call", () => {
   assert.deepEqual([...ALLOWED], ["axis.agents list", "axis.approvals pending", "axis.approvals resolve", "axis.attention summary", "axis.audit status", "axis.cli-runs list", "axis.files list", "axis.files read", "axis.files stat", "axis.projects list", "axis.runs list", "axis.worktrees list", "axis.worktrees status"], "a new pair needs a review and this list");
   const all = { violations: [], pairs: new Set(), passThroughs: [], outside: [] };
-  for (const f of FILES) {
+  // A module's calls go through its context with the pairs its manifest declares; the module rule checks them
+  // (checkModulePackage: the source's pairs equal the manifest's; module-boundary.test.mjs), so this walk leaves them out.
+  const moduleRoots = [...MODULE_PACKAGES].map((p) => `packages/${p}/src/`);
+  const moduleFiles = FILES.filter((f) => moduleRoots.some((r) => f.startsWith(r)));
+  assert.ok(moduleFiles.length > 0 && moduleRoots.every((r) => moduleFiles.some((f) => f.startsWith(r))), "every module's files are in the walk, handed to the module rule");
+  for (const f of FILES.filter((x) => !moduleFiles.includes(x))) {
     const r = scanDaemonCalls(f, read(f), CORE, { requireReaders: true });
     all.violations.push(...r.violations);
     r.pairs.forEach((p) => all.pairs.add(p));

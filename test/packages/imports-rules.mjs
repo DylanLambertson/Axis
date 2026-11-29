@@ -93,6 +93,9 @@ export function violation(pkg, spec, file = null, pkgDir = null) {
   const inSrc = file === null || pkgDir === null || relative(pkgDir, file).split(sep)[0] === "src";
   const testingOnly = daemonTestingVerdict(spec, inSrc);
   if (testingOnly !== null) return testingOnly;
+  // A module (packages/module-*) is loaded only by the renderer's module table (apps/desktop/renderer/modules.ts, its own
+  // rule); no package imports one, so nothing staged for Code OSS (which leaves module packages out) can depend on one.
+  if (/^@axis\/module-/.test(spec)) return "no package imports a module: only the renderer's module table loads one";
   if (spec.startsWith("./") || spec.startsWith("../")) {
     if (file === null || pkgDir === null) return null;
     const target = resolve(dirname(file), spec);
@@ -146,11 +149,11 @@ export function violation(pkg, spec, file = null, pkgDir = null) {
       : null;
   }
   if (MODULE_PACKAGE.test(pkg)) {
-    // A module (OS-7): @axis/shell-sdk, @axis/ui, @axis/ui-editor and @axis/protocol (as types: scripts/lint/module-rules.mjs)
-    // only; never shell-core, another module, zod, electron or node:* in what it ships.
+    // A module (OS-7): @axis/shell-sdk, @axis/ui, @axis/ui-editor, react and @axis/protocol (as types:
+    // scripts/lint/module-rules.mjs) only; never shell-core, another module, react-dom, zod, electron or node:* in what it ships.
     if (MODULE_IMPORTS.includes(spec) || TYPE_ONLY_IMPORTS.includes(spec)) return null;
     if (spec.startsWith("node:") && !inSrc) return null;
-    return "a module imports only @axis/shell-sdk, @axis/ui, @axis/ui-editor, @axis/protocol types and its own files";
+    return "a module imports only @axis/shell-sdk, @axis/ui, @axis/ui-editor, react, @axis/protocol types and its own files";
   }
   if (spec === "zod" || spec.startsWith("zod/")) return null;
   const host = hostViolation(pkg, spec, file, pkgDir);
