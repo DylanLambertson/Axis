@@ -61,6 +61,8 @@ test("a module route shows the view once active, the core's sentences otherwise,
   const html = renderToStaticMarkup(<ModuleScreen host={failed} route={{ moduleId: "axis.sample", suffix: "view" }} workspaces={new Set()} />);
   assert.match(html, new RegExp(MODULE_FAILED.replace(".", "\\.")));
   assert.doesNotMatch(html, /secret/);
+  const notAComponent = await activeHost(sampleModule((ctx) => ctx.bind.route("view", "div")));
+  assert.match(renderToStaticMarkup(<ModuleScreen host={notAComponent} route={{ moduleId: "axis.sample", suffix: "view" }} workspaces={new Set()} />), new RegExp(MODULE_FAILED.replace(".", "\\.")), "a bound value that is not a component is not rendered");
   const unbound = await activeHost(sampleModule(() => {}));
   assert.match(renderToStaticMarkup(<ModuleScreen host={unbound} route={{ moduleId: "axis.sample", suffix: "view" }} workspaces={new Set()} />), new RegExp(MODULE_FAILED.replace(".", "\\.")), "an unbound route shows the failure sentence");
 });

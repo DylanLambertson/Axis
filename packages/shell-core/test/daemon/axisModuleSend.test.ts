@@ -115,7 +115,7 @@ suite('Axis files readers (OS-14a)', () => {
 		for (const [i, b] of bad.entries()) {
 			assert.throws(() => readFilesList(b), /invalid_reply/, `bad list ${i}`);
 		}
-		assert.match(readFilesList({ entries: [entry({ displayName: 'a\u202Eb' })] }).entries[0]!.displayName, /^a.b$/u, 'the display name is cleaned');
+		assert.strictEqual(readFilesList({ entries: [entry({ displayName: 'a\u202Eb' })] }).entries[0]!.displayName, 'a\uFFFDb', 'the display name is cleaned: the bidi control is replaced');
 	});
 
 	test('stat and read: targetInside only for a symlink, text within the byte cap, complete exactly with its digest, binary', () => {
