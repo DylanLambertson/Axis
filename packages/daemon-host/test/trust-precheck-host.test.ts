@@ -16,6 +16,7 @@ import type { GitRunner } from "@axis/git-ops";
 import { composeDaemonHost, type ComposeOptions, type PtyPort } from "../src/index.js";
 import { signMainAttestation } from "../src/main/attest-sign.js";
 import { hostFixture } from "../testing/host-fixture.js";
+import { createGitFixture, gitSkipReason } from "../testing/git-fixture.js";
 import { Client, newKey } from "./approvals-rig.js";
 
 const POSIX = process.platform !== "win32" && typeof process.getuid === "function";
@@ -43,8 +44,16 @@ function repo(root: string, name: string): string {
   return realpathSync(p);
 }
 
-test("tasks.start on an untrusted project or from a revoked window is refused before any dialog, and on the approval's retry; a trusted one reaches main's dialog", { skip: POSIX ? false : "POSIX uid is needed" }, async () => {
+test("tasks.start on an untrusted project or from a revoked window is refused before any dialog, and on the approval's retry; a trusted one reaches main's dialog", { skip: POSIX ? (gitSkipReason() ?? false) : "POSIX uid is needed" }, async () => {
   const fix = hostFixture();
+  // The trusted project is a real repository: its worker needs a real home workspace (a call the handler would refuse for an
+  // unknown worker draws no dialog, so the positive control needs a worker it would use).
+  const gfx = createGitFixture();
+  // Main's half of T3 (trust.check) for the worktree and the worker's home: the window is live.
+  fix.peer.onMessage((raw) => {
+    const m = raw as Record<string, unknown>;
+    if (m["type"] === "trust.check") fix.peer.send({ type: "trust.result", requestId: m["requestId"], trusted: true });
+  });
   // The repositories live outside the host's data base (dirname(dataDir) is an excluded root).
   const repos = mkdtempSync(join(tmpdir(), "axis-precheck-repos-"));
   const { control: _control, ...ports } = fix.ports as typeof fix.ports & { control: unknown };
@@ -87,10 +96,10 @@ test("tasks.start on an untrusted project or from a revoked window is refused be
       await new Promise((r) => setTimeout(r, 200));
       return { out, dialogs: dialogs() - before };
     };
-    const startOn = async (projectId: string, n: string) => {
+    const startOn = async (projectId: string, n: string, worker = "w-none") => {
       const task = await c.call("axis.tasks", "create", { projectId, title: `T ${n}`, body: "do it" }, newKey());
       assert.equal(task.ok, true, JSON.stringify(task));
-      const payload = { taskId: (task.result as { task: { taskId: string } }).task.taskId, worker: "w-none", seq: 1, promptDigest: "a".repeat(64) };
+      const payload = { taskId: (task.result as { task: { taskId: string } }).task.taskId, worker, seq: 1, promptDigest: "a".repeat(64) };
       const key = newKey();
       return { ...(await send(payload, key)), payload, key };
     };
@@ -98,8 +107,13 @@ test("tasks.start on an untrusted project or from a revoked window is refused be
     const u = await startOn(untrustedProject, "u");
     assert.deepEqual([u.out.error?.code, reasonOf(u.out)], ["E_CONFLICT", "untrusted_project"], JSON.stringify(u.out));
     assert.equal(u.dialogs, 0, "no native dialog for a call that cannot succeed");
-    const trustedProject = await register(repo(repos, "trusted"), true, "t");
-    const t = await startOn(trustedProject, "t");
+    const trustedPath = realpathSync(gfx.repo);
+    const trustedProject = await register(trustedPath, true, "t");
+    const ws = await c.call("axis.worktrees", "create", { projectId: trustedProject, name: "Worker home" }, newKey());
+    assert.equal(ws.ok, true, JSON.stringify(ws));
+    const made = await c.call("axis.agents", "create", { projectId: trustedProject, name: "Planner", launch: { kind: "composer", connection: "conn", modelId: "m", mode: "agent" }, home: { existing: (ws.result as { id: string }).id } }, newKey());
+    assert.equal(made.ok, true, JSON.stringify(made));
+    const t = await startOn(trustedProject, "t", (made.result as { agent: { id: string } }).agent.id);
     assert.equal(t.out.error?.code, "E_APPROVAL_REQUIRED", `positive control: ${JSON.stringify(t.out)}`);
     assert.equal(t.dialogs, 1, "the trusted project's call does reach main's dialog");
     // The retry path: the approval was issued, then the project's trust was revoked. The retry carrying it is refused untrusted
@@ -107,7 +121,7 @@ test("tasks.start on an untrusted project or from a revoked window is refused be
     const challengeId = (t.out.error?.details as { challenge: { challengeId: string } }).challenge.challengeId;
     const early = await send({ ...t.payload, approval: { challengeId } }, t.key);
     assert.notEqual(reasonOf(early.out), "untrusted_project", `positive control: ${JSON.stringify(early.out)}`);
-    fix.peer.send({ type: "projects.trust", requestId: "rv-t", projectId: trustedProject, path: realpathSync(join(repos, "trusted")), trusted: false });
+    fix.peer.send({ type: "projects.trust", requestId: "rv-t", projectId: trustedProject, path: trustedPath, trusted: false });
     assert.equal((await answer("projects.result", "rv-t"))["ok"], true);
     const retried = await send({ ...t.payload, approval: { challengeId } }, t.key);
     assert.deepEqual([retried.out.error?.code, reasonOf(retried.out)], ["E_CONFLICT", "untrusted_project"], JSON.stringify(retried.out));
@@ -125,6 +139,7 @@ test("tasks.start on an untrusted project or from a revoked window is refused be
     for (const p of open) p.close();
     await composed.stop?.();
     fix.cleanup();
+    gfx.cleanup();
     rmSync(repos, { recursive: true, force: true });
   }
 });
