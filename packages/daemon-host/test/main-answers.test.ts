@@ -7,10 +7,7 @@ import type { AnchorHead, AnchorRead, AnchorStore } from "../src/main/anchor-sto
 import { createMainAnswers, type MainAnswerEvent, type MainAnswersOptions } from "../src/main/answers.js";
 import type { SettingInspect } from "../src/main/settings-scope.js";
 
-/**
- * The Code OSS shell's Workspace Trust source, a COPY of how the overlay builds it (trustSource in axisMainPorts.ts); the overlay's
- * own workspaceTrusted is pinned by the regex in test/code-oss/main-seam.test.mjs.
- */
+// The Code OSS Workspace Trust source, a COPY of the overlay's (axisMainPorts.ts trustSource; pinned in test/code-oss/main-seam).
 const wt = (model: () => string | undefined, platform: "linux" | "win32" | "darwin" = "linux") => ({ pathTrusted: (path: string) => isPathTrusted(path, trustedFolders(model(), platform), platform) });
 
 const H = (c: string): string => c.repeat(64);
