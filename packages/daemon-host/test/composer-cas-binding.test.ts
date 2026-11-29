@@ -148,3 +148,23 @@ test("DC-4a: a directory sync failing after the rename is possibly_written: neve
   assert.ok(result.startsWith(POSSIBLY_WRITTEN_RESULT), result);
   assert.ok(!/wrote|refused|unchanged/i.test(result), "neither written nor unchanged");
 });
+
+test("a temporary file left after a stale refusal keeps the read-again advice the refusal carried", async (t) => {
+  const seen: ValidRequest[] = [];
+  let c: ComposerRig | undefined;
+  c = await setup(t, {
+    replies: [read("a.txt"), write("a.txt", "ours", digest("base")), say("done")],
+    // Someone else changes the file after the run read it: the write's base is stale.
+    onRequest: (n, req) => {
+      seen.push(req);
+      if (n === 2 && c !== undefined) writeFileSync(join(c.root, "a.txt"), "theirs");
+    },
+    wrapFs: () => (real) => ({ ...real, unlink: () => Promise.reject(Object.assign(new Error("EACCES"), { code: "EACCES" })) }),
+  });
+  writeFileSync(join(c.root, "a.txt"), "base");
+  const runId = await runToEnd(c);
+  assert.deepEqual(tools(allEvents(c, runId)), ["read_file:ok:null", "write_file:error:temp_left"]);
+  const result = resultsOf(seen[2] as ValidRequest)[0] ?? "";
+  assert.match(result, /read it again before writing/);
+  assert.equal(readFileSync(join(c.root, "a.txt"), "utf8"), "theirs", "the stale write replaced nothing");
+});

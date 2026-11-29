@@ -134,3 +134,48 @@ test("an anchored refusal whose temporary file cannot be removed is temp-left an
   const p = replaceAnchored(w.deps(traced({ fail: "unlink" }).fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("other"), maxBytes: 1024 });
   await assert.rejects(p, (e: unknown) => e instanceof BrokerError && e.reason === "temp-left" && e.details["refusal"] === "stale");
 });
+
+test("a create whose parent moves out of the root before the link refuses swapped, and nothing lands outside", { skip }, async () => {
+  const w = arena();
+  mkdirSync(join(w.wt, "d"));
+  const t = traced({ onWrite: () => renameSync(join(w.wt, "d"), join(w.outside, "d")) });
+  assert.equal(await reason(replaceAnchored(w.deps(t.fs), "wt1", "d/n.txt", Buffer.from("n"), { base: ABSENT, maxBytes: 1024 })), "swapped");
+  assert.throws(() => statSync(join(w.outside, "d/n.txt")));
+  assert.deepEqual(temps(join(w.outside, "d")), []);
+});
+
+test("a create whose owner starts closing in its last lookup before the link: the link never runs, anchor-closed", { skip }, async () => {
+  const w = arena();
+  let lookups = 0;
+  // The resolve and the walk look the absent name up first; the create's own check (the third) is the last before the link.
+  const t = traced({ onLstat: { name: "n.txt", run: () => void (++lookups === 3 && (w.anchor.closed = true)) } });
+  assert.equal(await reason(replaceAnchored(w.deps(t.fs), "wt1", "n.txt", Buffer.from("n"), { base: ABSENT, maxBytes: 1024 })), "anchor-closed");
+  assert.throws(() => statSync(join(w.wt, "n.txt")));
+  assert.deepEqual(temps(w.wt), []);
+});
+
+test("a same-size rewrite in the window that the timestamps cannot show is still a lost change: the digest decides", { skip }, async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.txt"), "old");
+  // The replaced file's stat is frozen at its first answer (coarse timestamps), so only its content can show the rewrite.
+  const t = traced({ afterFirstRead: () => undefined, onRename: () => writeFileSync(join(w.wt, "a.txt"), "OLD") });
+  const r = await replaceAnchored(w.deps(t.fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 });
+  assert.equal(r.lostChange, true);
+});
+
+test("a directory sync failing after the rename is possibly-written and still says whether another change was lost", { skip }, async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.txt"), "old");
+  const t = traced({ fail: "syncDir", onRename: () => writeFileSync(join(w.wt, "a.txt"), "theirs, in place") });
+  await assert.rejects(replaceAnchored(w.deps(t.fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 }), (e: unknown) => e instanceof BrokerError && e.reason === "possibly-written" && e.details["lostChange"] === true);
+  writeFileSync(join(w.wt, "b.txt"), "old");
+  await assert.rejects(replaceAnchored(w.deps(traced({ fail: "syncDir" }).fs), "wt1", "b.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 }), (e: unknown) => e instanceof BrokerError && e.details["lostChange"] === false);
+});
+
+test("a raw error opening the root directory for the sync is a closed fs-error, with no descriptor path in it", { skip }, async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.txt"), "old");
+  await assert.rejects(replaceAnchored(w.deps(traced({ failRootOpen: true }).fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 }), (e: unknown) => e instanceof BrokerError && e.reason === "fs-error" && !e.message.includes("/proc"));
+  assert.equal(readFileSync(join(w.wt, "a.txt"), "utf8"), "old");
+  assert.deepEqual(temps(w.wt), []);
+});
