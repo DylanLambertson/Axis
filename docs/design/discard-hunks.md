@@ -40,6 +40,11 @@ sequence exactly:
 - On macOS, `fsync` does not flush the drive cache, so a power loss can undo the working-tree replacement there. The
   backup is unaffected (section 9). This is part of RR-103.
 - The composer's writes get the same durability; that behaviour change is reviewed in DC-4a.
+- **A descriptor-relative writer.** The legacy `swapContained` refuses an anchor (DC-1a section 3.2). So DC-4a also adds an
+  anchored replace: the temporary file is created `O_CREAT | O_EXCL | O_NOFOLLOW` through the retained parent handle of
+  DC-1a's walk, and renamed over the name through that handle, and a failure removes it through that handle. It is never
+  met by switching back to an absolute path. Tests: every call of the anchored replace is a one-name lookup through a
+  handle, and the legacy writer still refuses an anchor before any file system effect.
 
 ## 1. Why
 
@@ -60,7 +65,7 @@ discardOperations { id, cursor? }                                               
   -> { operations: [ Summary ], nextCursor? }
 discardOperation { id, operationId }                                                               (read, tier 0)
   -> { summary: Summary, files: [ { fileId, state, consistentWith?, observedAt? } ] }
-Summary = { operationId, kind, state, sourceOperationId?, fileCount, counts, secretInBackup, released }
+Summary = { operationId, kind, state, sourceOperationId?, fileCount, counts, secretInBackup, release: "none" | "pending" | "done" }
 ```
 
 - **Identities.** `id` is the workspace. The selection's ids are those of `axis.review/1.hunks`. A restore and a release
@@ -174,7 +179,7 @@ Equal digests show what the bytes ARE, not who wrote them.
 
 Why not tier 4 for the discard. Native confirmation is for writes the product cannot undo. A discard is undone byte for
 byte by `restoreBackup`, within section 8's limits, and a compromised renderer cannot remove that undo without a native
-confirmation (R3-M1). A native dialog on every **-** would train click-through.
+confirmation. A native dialog on every **-** would train click-through.
 
 **Residual (RR-104).** A compromised authorised renderer can discard without a click. This is bounded by the backup it
 cannot erase, the journal, the audit, the undo and the project trust gate. It is accepted under ADR 0011's renderer model.
@@ -264,20 +269,40 @@ what it recognises.
 
 ### 9.4 Release, retention and erasure
 
-- **Retention.** Until `releaseBackup` or workspace removal. Nothing is pruned silently.
-- **What release does:**
-  1. In the backup store: it deletes the operation's blobs with `secure_delete=ON`, so the freed pages are zeroed.
-  2. Then `wal_checkpoint(TRUNCATE)` and an `incremental_vacuum` of the freed pages, in the worker, off the audit path.
-     This is never a full `VACUUM`.
-  3. In the journal: the operation is marked `released: true`. Its operation and file rows stay, without bytes, as a
-     small tombstone. A restore row that references it stays valid, so no foreign key or cascade is involved.
-
-  The reply says `compacted: false` if step 2 failed; it is retried at the next release and at startup.
-- **Accounting:** the bytes leave the 256 MiB quota at once, and a released operation leaves the 1,000-operation count.
-  Tombstones are bounded at 10,000 per workspace; the oldest released tombstones beyond that are deleted, with a
-  `history_pruned` audit row. Only tombstones are deleted, never a backup.
+- **Retention.** Until `releaseBackup` or workspace removal. Nothing with bytes is pruned.
+- **Release crosses two owners, so it has a durable intent**, as workspace removal has (`REMOVING` before its external
+  effect):
+  1. **Intent (journal, one transaction):** the operation's `release` state becomes `pending`, and the release's `start`
+     audit row is written. The tier-4 approval is consumed here. From now on the operation is unresolved (section 10.1),
+     and its backup counts as gone: restore refuses `backup_released`.
+  2. **Deletion (backup store, worker, one transaction):** the operation's blobs are deleted with `secure_delete=ON`, and
+     in the same transaction the store's own `compaction_due` row is set. Deleting what is already gone is a no-op, so this
+     step can be repeated.
+  3. **Compaction (worker):** `wal_checkpoint(TRUNCATE)`, then an `incremental_vacuum` of the freed pages, never a full
+     `VACUUM`. Success clears `compaction_due`. A failure leaves it set, a durable obligation in the store that does not
+     depend on any later journal write. The worker retries it at startup and after every release.
+  4. **Finalisation (journal, one transaction):** `release` becomes `done` with `released: true`, the tombstone keeps the
+     operation and file rows without bytes, the quotas are refunded, and the outcome audit row is written (with
+     `compacted`).
+- **An interrupted release** (a kill, or a failed journal or audit write, between any two steps) is settled at startup and
+  before any conflicting live admission, by repeating steps 2 to 4 from the recorded intent. A second settlement is a no-op.
+  The user's confirmation was given at step 1, so completing the release is the truthful outcome. The recovery reads show
+  `release: pending` until step 4 and never advertise an undo for it.
+- **The blob invariant, qualified:** for an operation whose `release` is neither `pending` nor `done`, every journal file
+  row has its blob. Once `release` is `pending`, a missing blob is expected and never reported as `backup_missing`.
+- **Accounting and history bounds.**
+  - Bytes leave the 256 MiB quota, and the operation leaves the 1,000 retained-with-bytes count, at step 4.
+  - Separately, ALL operations of a workspace (with or without bytes: discards, restores, tombstones) are bounded at
+    10,000.
+  - History is pruned in units: a discard together with all its restores. A unit is prunable only when the discard is
+    released (no bytes) and all its restores are terminal. The oldest prunable unit goes first, with a `history_pruned`
+    audit row.
+  - So a source referenced by a retained restore is never pruned without that restore, and nothing with bytes is ever
+    pruned.
+  - When the bound is reached and no unit is prunable, a new discard or restore refuses `backup_quota` (the UI offers to
+    release backups).
 - **Not erased:** copies kept outside SQLite's control, such as SSD wear levelling, file-system snapshots, and backups of
-  the data directory. RR-111.
+  the data directory. RR-113.
 
 ## 10. Live admission, restore, release, idempotency, audit, errors
 
@@ -297,7 +322,8 @@ non-terminal states. Under the project mutex, before admitting any discard, rest
 ### 10.2 `restoreBackup`
 
 `restoreBackup { id, operationId, fileIds, acceptUncertain? }` writes back, per named file, the discard's backed-up bytes.
-- **Trusted operations only:** a discard of THIS workspace, not released (`operation_not_found`, `backup_released`). Each
+- **Trusted operations only:** a discard of THIS workspace whose `release` is neither `pending` nor `done`
+  (`operation_not_found`, `backup_released`). Each
   `fileId` must be one of its files (`file_not_found`).
 - **The path** comes from the journal row, validated again (request path rules and `lexicalSegments`), not only by
   hashing it to the `fileId` (`unsafe_path`).
@@ -319,7 +345,8 @@ non-terminal states. Under the project mutex, before admitting any discard, rest
 is bound to the request (workspace, operation, and the file count shown to the user). The first call returns the
 challenge; the retry carries `approval`.
 - It is refused for a non-terminal operation, or one with a reserved file or an unresolved dependent restore
-  (`operation_busy`), and for an unknown operation (`operation_not_found`).
+  (`operation_busy`), and for an unknown operation (`operation_not_found`). A release already `pending` is settled first
+  (section 9.4), and then answers `released: true`.
 - A replay of a completed release returns `released: true`.
 - It works as section 9.4 describes.
 
@@ -377,7 +404,13 @@ Real repositories through the composed daemon.
   - the responsiveness, capacity and failure tests of 9.3;
   - the scanner: a finding gives `secretInBackup`, a failure gives `backup_refused`;
   - no log, audit row, error or bundle carries a store path or a blob;
-  - release: `secure_delete` (a marker gone from the store file after release), `compacted`, and the tombstone bound.
+  - release: `secure_delete` (a marker gone from the store file after release), `compacted`, and the history bound;
+  - an interrupted release: kills and journal or audit failures before and after the deletion, the checkpoint and the
+    finalisation. After each, read the history, retry the release, and restart TWICE. The state is truthful every time:
+    `release: pending` until settled, never an undo advertised for deleted bytes, the outcome audit written exactly once,
+    and `compaction_due` retried until it clears;
+  - history pruning: a source referenced by a retained restore is not pruned alone; a full history with nothing prunable
+    refuses `backup_quota`.
 - **Live admission:**
   - a one-shot final-audit failure after the rename, then:
     - a fresh restore without restart (refused or settled first, never a silent second restore);
@@ -419,7 +452,8 @@ Real repositories through the composed daemon.
   - durability: either sync omitted or misordered;
   - restore: a foreign operation accepted; restore without its CAS or pre-write audit;
   - the complement: inverted, or changed for a selected byte only;
-  - release and serving: the release tier lowered; the backup store on the event loop; the discard served without its
+  - release and serving: the release tier lowered; a release deleting before its journal intent, or finalising without
+    settling an interrupted one; the backup store on the event loop; the discard served without its
     prerequisites.
 
 ## 12. Serving order
@@ -437,8 +471,8 @@ reads; `discardHunks` with the core `discardPlan`.
 ## 13. Residuals
 
 Allocation, checked 2026-11-28 against main 04ad1baa (whose register holds RR-101 and RR-107) and the open branches:
-RR-102 to RR-104 and RR-111 are this note's; RR-105 and RR-106 DC-1a's; RR-108 and RR-109 PV-N2's; RR-110 DC-3b's. Each
-number is rechecked when the code registers it.
+RR-102 to RR-104 and RR-113 are this note's; RR-105 and RR-106 DC-1a's; RR-108 and RR-109 PV-N2's; RR-110 DC-3b's; RR-111
+OS-3p's; RR-112 OS-7's. Each number is rechecked when the code registers it.
 
 - **RR-102:** xattrs and ACLs are not kept; undo is of bytes.
 - **RR-103:** late races and platform limits:
@@ -447,7 +481,7 @@ number is rechecked when the code registers it.
   - case-folding and network rename semantics.
 - **RR-104:** a compromised authorised renderer can discard without a click; the backup it cannot erase, the journal, the
   audit and the undo bound it.
-- **RR-111:** backups are plaintext user content, secrets included when the scanner flags them or not:
+- **RR-113:** backups are plaintext user content, secrets included when the scanner flags them or not:
   - they are kept until a tier-4 release or workspace removal, and readable by the same OS user;
   - after release, copies outside SQLite's control (SSD wear levelling, file-system snapshots, data-directory backups)
     remain.
