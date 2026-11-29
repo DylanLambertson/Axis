@@ -354,7 +354,7 @@ export function scanModules(source, file = "x.ts", { vendored = false, shipped =
   bad.push(...endpointPinRefusals(stagedPathOf(file, pkg, pkgRel), source)); // web-rules.mjs rule 1: the pinned endpoint template
   bad.push(...egressClientPinRefusals(stagedPathOf(file, pkg, pkgRel), source), ...egressClientImportRefusals(sf, file, pkg, pkgRel, at)); // web-rules.mjs rule 1b
   if (shipped && stagedPathOf(file, pkg, pkgRel)?.startsWith("pty-process/") === true) bad.push(...prototypeWrites(sf, at)); // best effort, RR-89
-  if (shipped) bad.push(...sqliteForms(sf, refs, at)); // sqlite-rules.mjs: no database opened with extension loading
+  if (shipped) bad.push(...sqliteForms(sf, refs, at, stagedPathOf(file, pkg, pkgRel))); // sqlite-rules.mjs: no native loading
   return { refs, bad };
 }
 

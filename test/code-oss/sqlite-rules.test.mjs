@@ -7,8 +7,19 @@ import assert from "node:assert/strict";
 import { scanModules, unsafeForms } from "../../scripts/code-oss/stage-ast.mjs";
 import * as scan from "../../scripts/code-oss/stage-scan.mjs";
 
-const bad = (src, pkg = "audit") => unsafeForms(src, "x.ts", { pkg, pkgRel: "src/x.ts", shipped: true });
+const bad = (src, pkg = "audit", pkgRel = "src/db.ts") => unsafeForms(src, "x.ts", { pkg, pkgRel, shipped: true });
 const IMP = 'import { DatabaseSync } from "node:sqlite";\n';
+
+test("only audit/db.ts imports node:sqlite as a value; every other file takes types only", () => {
+  assert.deepEqual(bad(`${IMP}void new DatabaseSync(":memory:");\n`, "audit", "src/db.ts"), []);
+  for (const [pkg, rel] of [["audit", "src/lock.ts"], ["journal", "src/x.ts"], ["daemon-host", "src/bindings/x.ts"], ["audit", "src/db2.ts"]]) {
+    assert.ok(bad(`${IMP}void new DatabaseSync(":memory:");\n`, pkg, rel).some((m) => /only audit\/db\.ts imports/.test(m)), `${pkg}/${rel}`);
+  }
+  assert.deepEqual(bad('import type { DatabaseSync } from "node:sqlite";\nlet d: DatabaseSync | undefined;\nvoid d;\n', "journal", "src/x.ts"), []);
+  // The owner may name the prototype to install its run-time fence; no other file may.
+  assert.deepEqual(bad(`${IMP}Object.freeze(DatabaseSync.prototype);\n`, "audit", "src/db.ts"), []);
+  assert.ok(bad(`${IMP}Object.freeze(DatabaseSync.prototype);\n`, "audit", "src/x.ts").length > 0);
+});
 
 test("the allowed forms: no options, or a null-prototype literal of listed keys; type uses and type-only re-exports", () => {
   assert.deepEqual(bad(`${IMP}new DatabaseSync(":memory:");\n`), []);
@@ -28,6 +39,8 @@ test("node:sqlite is reached only by a static plain named import: every other fo
     'import * as s from "node:sqlite";\nvoid s;',
     'import s from "node:sqlite";\nvoid s;',
     'import s, { DatabaseSync } from "node:sqlite";\nvoid s; void DatabaseSync;',
+    'import s, { StatementSync } from "node:sqlite";\nvoid s; void StatementSync;',
+    'import * as s from "node:sqlite";\nimport { StatementSync } from "node:sqlite";\nvoid s; void StatementSync;',
     'import { DatabaseSync as D } from "node:sqlite";\nvoid D;',
     'export * from "node:sqlite";',
     'export * as S from "node:sqlite";',
@@ -51,6 +64,9 @@ test("every value use of DatabaseSync but the two constructions refuses", () => 
     'new DatabaseSync(":memory:", { __proto__: null, ["allow" + "Extension"]: true });',
     'new DatabaseSync(":memory:", { __proto__: null, ...o });',
     'new DatabaseSync(":memory:", o);',
+    'new DatabaseSync(":memory:", {});',
+    "Object.prototype.allowExtension = true;",
+    'Object.defineProperty(Object.prototype, "x", { value: 1 });\nconst db = new DatabaseSync(":memory:");\nconst C = db.constructor;\nvoid C;',
     'new DatabaseSync(...[":memory:"]);',
     'new DatabaseSync(":memory:", { __proto__: null }, 1);',
     "const D = DatabaseSync;",
@@ -62,7 +78,6 @@ test("every value use of DatabaseSync but the two constructions refuses", () => 
     "export default DatabaseSync;",
     "const o = { DatabaseSync };",
     "const m = { a: 1 };\nnew m.DatabaseSync(':memory:');",
-    "void DatabaseSync.prototype;",
     'new DatabaseSync(":memory:").loadExtension("/x.so");',
     'new DatabaseSync(":memory:").enableLoadExtension(true);',
   ];
@@ -79,6 +94,8 @@ test("the import lint, the staging hook and the staged-tree check share one scan
   }
 });
 
+// This case pins NODE's behaviour (what the two allowed constructions read from a polluted prototype), not the rule: the
+// static fixtures above pin the rule. The run-time fence of audit/db.ts is tested in packages/audit/test/native-load.test.ts.
 test("at run time on a polluted Object.prototype, both allowed constructions still refuse native loading", async () => {
   const { DatabaseSync } = await import("node:sqlite");
   const loads = (db) => {

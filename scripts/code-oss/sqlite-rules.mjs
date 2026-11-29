@@ -12,6 +12,11 @@ import ts from "typescript6";
 
 const K = ts.SyntaxKind;
 export const SQLITE_BUILTIN = "node:sqlite";
+/**
+ * The one file that may import node:sqlite as a value: it installs the run-time fence (throwing stubs for the native
+ * loaders on a frozen prototype) before it opens anything, and every other file reaches a database through @axis/audit.
+ */
+export const SQLITE_VALUE_FILES = new Set(["audit/db.ts"]);
 /** The options a construction may set after its `__proto__: null`. */
 export const SQLITE_OPTION_KEYS = new Set(["open", "readOnly", "enableForeignKeyConstraints", "enableDoubleQuotedStringLiterals", "timeout"]);
 
@@ -36,7 +41,8 @@ const isOptions = (o) => {
 };
 
 /** `refs`: the scanner's module references (`{ spec, kind }`), whatever literal form the specifier had. */
-export function sqliteForms(sf, refs, at) {
+export function sqliteForms(sf, refs, at, staged) {
+  const owner = SQLITE_VALUE_FILES.has(staged ?? "");
   const bad = [];
   // Rule 1 on the references the scanner resolved (a template literal counts as the specifier it spells).
   for (const r of refs) {
@@ -49,6 +55,7 @@ export function sqliteForms(sf, refs, at) {
       const nb = n.importClause?.namedBindings;
       const plain = n.importClause?.name === undefined && nb !== undefined && ts.isNamedImports(nb) && nb.elements.every((e) => e.propertyName === undefined);
       if (!plain) bad.push(`${at(n)}: node:sqlite is taken only by plain named imports`);
+      else if (!owner) bad.push(`${at(n)}: only ${[...SQLITE_VALUE_FILES].join(", ")} imports node:sqlite as a value (the others reach it through @axis/audit)`);
     }
     if (ts.isExportDeclaration(n) && n.moduleSpecifier !== undefined && ts.isStringLiteral(n.moduleSpecifier) && isSqlite(n.moduleSpecifier.text) && !n.isTypeOnly) bad.push(`${at(n)}: node:sqlite is never re-exported`);
     if (ts.isIdentifier(n) && n.text === "DatabaseSync") {
@@ -56,7 +63,9 @@ export function sqliteForms(sf, refs, at) {
       const typeOnly = typePosition(n) || (ts.isImportSpecifier(p) && p.name === n) || (ts.isExportSpecifier(p) && (p.isTypeOnly || p.parent.parent.isTypeOnly));
       const args = ts.isNewExpression(p) && p.expression === n ? p.arguments ?? [] : undefined;
       const opened = args !== undefined && args[0] !== undefined && !ts.isSpreadElement(args[0]) && (args.length === 1 || (args.length === 2 && isOptions(args[1])));
-      if (!typeOnly && !opened) bad.push(`${at(n)}: DatabaseSync is used only as new DatabaseSync(path) or new DatabaseSync(path, { __proto__: null, ... })`);
+      // The owner names `DatabaseSync.prototype` once more: to install the throwing stubs and freeze it.
+      const fence = owner && ts.isPropertyAccessExpression(p) && p.expression === n && p.name.text === "prototype";
+      if (!typeOnly && !opened && !fence) bad.push(`${at(n)}: DatabaseSync is used only as new DatabaseSync(path) or new DatabaseSync(path, { __proto__: null, ... })`);
     }
     ts.forEachChild(n, visit);
   };
