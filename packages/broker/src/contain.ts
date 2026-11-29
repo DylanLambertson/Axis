@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // WT-1 and DMN-2: resolve a requested path against a registered worktree, then open it without trusting the check.
 import { posix, win32 } from "node:path";
+import { anchoredPath, throughAnchor, viaAnchor, type RootAnchor } from "./anchor.js";
 import { BrokerError, denied, invalid, toBrokerError } from "./errors.js";
 import type { BrokerFile, BrokerFs, FileStat, OpenMode } from "./fs.js";
 import { foldName, lexicalSegments, relText, splitNative } from "./lexical.js";
@@ -13,6 +14,23 @@ export interface ContainDeps {
   readonly platform?: NodeJS.Platform;
   /** Extra root-anchored protected paths (the host's additions to the defaults). */
   readonly extraProtected?: readonly (readonly string[])[];
+  /**
+   * DC-1a, Linux only: the admitted root as an open descriptor, owned by the caller. With it, every lookup under the root goes
+   * through `/proc/self/fd/<fd>/...`, so a directory put at the root's path after admission is never consulted. Without it
+   * (the composer, the CLI) nothing here changes.
+   */
+  readonly anchor?: RootAnchor;
+}
+
+/** How paths under `root` reach the file system: as they are, or through the anchor and registered as pending. */
+interface PathIo {
+  at(abs: string): string;
+  run<T>(fn: () => Promise<T>): Promise<T>;
+}
+function pathIo(deps: ContainDeps, root: string): PathIo {
+  const a = deps.anchor;
+  if (a === undefined) return { at: (abs) => abs, run: (fn) => fn() };
+  return { at: (abs) => viaAnchor(a, root, abs), run: (fn) => throughAnchor(a, fn) };
 }
 
 /** How the final component must relate to the file system. */
@@ -71,9 +89,28 @@ export async function resolveRoot(deps: ContainDeps, worktreeId: unknown): Promi
   if (wt === undefined) throw denied("unregistered", "the worktree is not registered");
   const lib = libOf(platform);
   if (typeof wt.root !== "string" || !lib.isAbsolute(wt.root) || wt.root.includes("\0")) throw denied("root-moved", "the worktree root is not valid");
+  const anchor = deps.anchor;
+  if (anchor !== undefined && platform !== "linux") throw denied("anchor-unsupported", "an anchored root needs descriptor paths, which this platform lacks");
   const actual = await real(deps.fs, wt.root).catch(() => {
     throw denied("root-moved", "the worktree root is not available");
   });
+  if (anchor !== undefined) {
+    // The registered path must still name the anchored directory, and the anchor must still be that directory: a root moved
+    // away or replaced is refused here, and every later lookup goes through the descriptor, never through the path.
+    const viaFd = await throughAnchor(anchor, () => real(deps.fs, anchoredPath(anchor, []))).catch((e: unknown) => {
+      if (e instanceof BrokerError && e.reason === "anchor-closed") throw e;
+      throw denied("root-moved", "the worktree root is not available");
+    });
+    const dirId = await throughAnchor(anchor, () => deps.fs.lstat(`${anchoredPath(anchor, [])}/.`)).catch(() => {
+      throw denied("root-moved", "the worktree root is not available");
+    });
+    const atPath = await deps.fs.lstat(wt.root).catch(() => {
+      throw denied("root-moved", "the worktree root is not available");
+    });
+    if (!same(viaFd, wt.root, platform) || dirId.id !== anchor.id || atPath.id !== anchor.id) {
+      throw denied("root-moved", "the worktree root no longer resolves to its registered path");
+    }
+  }
   // A root that is, or sits under, a symlink (for example into the local checkout) no longer resolves to what was registered.
   if (!same(actual, wt.root, platform)) throw denied("root-moved", "the worktree root no longer resolves to its registered path");
   for (const repo of deps.registry.repositoryRoots()) {
@@ -94,6 +131,7 @@ export async function resolveTarget(deps: ContainDeps, worktreeId: unknown, inpu
   const platform = platformOf(deps);
   const lib = libOf(platform);
   const { worktree, root } = await resolveRoot(deps, worktreeId);
+  const io = pathIo(deps, root);
   const segments = lexicalSegments(input, root, platform);
   const finish = (parent: string, name: string, before: FileStat | undefined, realSegs: string[]): ResolvedTarget => {
     const a = matchProtected(segments, deps.extraProtected, platform);
@@ -109,25 +147,27 @@ export async function resolveTarget(deps: ContainDeps, worktreeId: unknown, inpu
     return finish(root, "", undefined, []);
   }
   const name = segments[segments.length - 1] as string;
-  const parentReal = await real(deps.fs, lib.join(root, ...segments.slice(0, -1)));
+  const parentReal = await io.run(() => real(deps.fs, io.at(lib.join(root, ...segments.slice(0, -1)))));
   if (!isUnder(parentReal, root, platform)) throw denied("symlink-escape", "the path leaves the worktree");
   let parent = parentReal;
   let leaf = name;
   const full = lib.join(parent, leaf);
-  let before = await deps.fs.lstat(full).catch((e: unknown) => {
+  let before = await io.run(() => deps.fs.lstat(io.at(full))).catch((e: unknown) => {
+    if (e instanceof BrokerError) throw e;
     if ((e as { code?: unknown } | null)?.code === "ENOENT") return undefined;
     throw denied("fs-error", "the path could not be inspected");
   });
   if (before?.kind === "symlink") {
     // Follow it only to a target inside the root; the open then uses the resolved name, still with O_NOFOLLOW.
-    const target = await real(deps.fs, full).catch((e: unknown) => {
+    const target = await io.run(() => real(deps.fs, io.at(full))).catch((e: unknown) => {
       if (e instanceof BrokerError && e.reason === "not-found") throw denied("symlink-dangling", "the symlink does not resolve");
       throw e;
     });
     if (!isUnder(target, root, platform) || same(target, root, platform)) throw denied("symlink-escape", "the symlink leaves the worktree");
     parent = lib.dirname(target);
     leaf = lib.basename(target);
-    before = await deps.fs.lstat(target).catch(() => {
+    before = await io.run(() => deps.fs.lstat(io.at(target))).catch((e: unknown) => {
+      if (e instanceof BrokerError && e.reason !== "symlink-escape") throw e;
       throw denied("symlink-dangling", "the symlink does not resolve");
     });
     if (before.kind === "symlink") throw denied("symlink-escape", "the symlink does not resolve to a file");
@@ -163,11 +203,13 @@ export async function openContained(deps: ContainDeps, target: ResolvedTarget, m
   const platform = platformOf(deps);
   const lib = libOf(platform);
   const full = lib.join(target.parent, target.name);
+  const io = pathIo(deps, target.root);
   let file: BrokerFile;
   try {
-    file = await deps.fs.open(full, mode);
+    file = await io.run(() => deps.fs.open(io.at(full), mode));
   } catch (e) {
     const code = (e as { code?: unknown } | null)?.code;
+    if (e instanceof BrokerError) throw e;
     if (code === "ELOOP") throw denied("symlink-escape", "the path is a symlink");
     if (code === "EEXIST") throw denied("exists", "the file already exists");
     if (code === "ENOENT") throw denied("not-found", "the file does not exist");
@@ -178,13 +220,13 @@ export async function openContained(deps: ContainDeps, target: ResolvedTarget, m
     if (st.kind !== "file") throw denied("not-regular", "the path is not a regular file");
     if (target.before !== undefined && target.before.id !== st.id) throw denied("swapped", "the file changed while it was being opened");
     // Parent first, then the name: a swap that is undone between the two checks still leaves the second one to see it.
-    const parentNow = await real(deps.fs, target.parent).catch(() => {
+    const parentNow = await io.run(() => real(deps.fs, io.at(target.parent))).catch(() => {
       throw denied("swapped", "the parent changed while the file was being opened");
     });
     if (!same(parentNow, target.parent, platform) || !isUnder(parentNow, target.root, platform)) {
       throw denied("swapped", "the parent changed while the file was being opened");
     }
-    const after = await deps.fs.lstat(full).catch(() => {
+    const after = await io.run(() => deps.fs.lstat(io.at(full))).catch(() => {
       throw denied("swapped", "the file changed while it was being opened");
     });
     if (after.kind !== "file" || after.id !== st.id) throw denied("swapped", "the file changed while it was being opened");
