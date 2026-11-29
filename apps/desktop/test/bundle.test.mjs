@@ -243,7 +243,7 @@ async function splitFixture(work, lazyName = "lazy") {
   mkdirSync(src, { recursive: true });
   writeFileSync(join(src, "shared.js"), 'export const shared = "shared-text";\n');
   writeFileSync(join(src, `${lazyName}.js`), 'import { shared } from "./shared.js";\nexport const value = `only-in-the-chunk:${shared}`;\n');
-  writeFileSync(join(src, "main.js"), `import { shared } from "./shared.js";\nconsole.log(shared);\nimport("./${lazyName}.js").then((m) => console.log(m.value));\n`);
+  writeFileSync(join(src, "main.js"), `import { shared } from "./shared.js";\nconsole.log(shared);\nimport(${JSON.stringify(`./${lazyName}.js`)}).then((m) => console.log(m.value));\n`);
   return build({ ...rendererBuildOptions(join(work, "page"), join(src, "main.js")), logLevel: "silent" });
 }
 
@@ -268,7 +268,7 @@ test("the renderer is an ES module with code splitting: the page loads it as a m
   const html = readFileSync(join(out, "renderer", "index.html"), "utf8");
   assert.match(html, /<script type="module" src="\.\/renderer\.js"><\/script>/);
   assert.equal(html.match(/<script\b/g)?.length, 1, "one script element, no inline script");
-  assert.deepEqual(unservableRendererFiles(meta.renderer, join(out, "renderer")), [], "every product file passes the app scheme handler");
+  assert.deepEqual(unservableRendererFiles(meta.renderer, join(out, "renderer"), ["index.html", "shell.css"]), [], "every product file passes the app scheme handler, and the files written are the files listed");
   const work = mkdtempSync(join(tmpdir(), "axis-renderer-split-"));
   try {
     const r = await splitFixture(work);
@@ -280,6 +280,60 @@ test("the renderer is an ES module with code splitting: the page loads it as a m
     assert.match(entry, /import\("\.\/chunks\/lazy-[A-Z0-9]+\.js"\)/, "the entry loads it by a relative dynamic import");
     assert.match(entry, /from"\.\/chunks\/chunk-[A-Z0-9]+\.js"/, "and imports the shared chunk statically: it needs a module script");
     assert.deepEqual(unservableRendererFiles(r.metafile, join(work, "page")), []);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("names the browser would ask for differently are caught too: a # in a name, and a backslash on Linux", async () => {
+  const { unservableRendererFiles } = await import("../scripts/bundle.mjs");
+  for (const name of ["x.js#"]) {
+    const work = mkdtempSync(join(tmpdir(), "axis-renderer-odd-"));
+    try {
+      const r = await splitFixture(work, name);
+      assert.ok(unservableRendererFiles(r.metafile, join(work, "page")).some((f) => f.includes(name.replace(".js#", ".js"))), name);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }
+  if (process.platform !== "win32") {
+    const work = mkdtempSync(join(tmpdir(), "axis-renderer-backslash-"));
+    try {
+      const r = await splitFixture(work, "a\\b");
+      const refused = unservableRendererFiles(r.metafile, join(work, "page"));
+      assert.ok(refused.length > 0, "the metafile's name and the file on disk differ");
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  }
+});
+
+test("the files written must be the files listed, each way: a listed file missing on disk, and a file on disk not listed", async () => {
+  const { appDir: app, unservableRendererFiles } = await import("../scripts/bundle.mjs");
+  const work = mkdtempSync(join(tmpdir(), "axis-renderer-listed-"));
+  try {
+    const dir = join(work, "page");
+    mkdirSync(join(dir, "chunks"), { recursive: true });
+    writeFileSync(join(dir, "renderer.js"), "");
+    const key = (f) => relative(app, join(dir, f)).split(sep).join("/");
+    assert.deepEqual(unservableRendererFiles({ outputs: { [key("renderer.js")]: {}, [key("chunks/lazy-ABC.js")]: {} } }, dir), ["chunks/lazy-ABC.js"], "listed, not written");
+    writeFileSync(join(dir, "chunks", "other-DEF.js"), "");
+    assert.deepEqual(unservableRendererFiles({ outputs: { [key("renderer.js")]: {} } }, dir), ["chunks/other-DEF.js"], "written, not listed");
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("bundle() itself refuses an unservable name and leaves no output behind", async () => {
+  const work = mkdtempSync(join(tmpdir(), "axis-bundle-refused-"));
+  try {
+    const src = join(work, "src");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, "_internal.js"), "export const v = 1;\n");
+    writeFileSync(join(src, "main.js"), 'import("./_internal.js").then((m) => console.log(m.v));\n');
+    const target = join(work, "out");
+    await assert.rejects(bundle(target, { rendererEntry: join(src, "main.js") }), /the app scheme would refuse chunks\/_internal-/);
+    assert.equal(existsSync(target), false, "nothing is left behind");
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

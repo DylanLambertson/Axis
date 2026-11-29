@@ -5,7 +5,7 @@
 // installed, its LICENSES.chromium.html (the Chromium licences), which ship next to the app.
 //   node scripts/bundle.mjs [--out <dir>] [--smoke] [--dev]   (--dev: the development bundle in dist/dev-app)
 import { build } from "esbuild";
-import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { resolveAppPath } from "@axis/desktop-main";
 import { fileURLToPath } from "node:url";
@@ -50,13 +50,28 @@ export function rendererBuildOptions(outdir, entry) {
 /**
  * The renderer output files the app scheme handler would refuse to serve (its segment and MIME allow-lists), relative to the
  * renderer directory. A chunk's name comes from its source file's name, so a file named `_x.js` or with a `$`, `~` or a space
- * would build, then fail to load as `axis-app://shell/chunks/...`; the build refuses that instead.
+ * would build, then fail to load as `axis-app://shell/chunks/...`; the build refuses that instead. Exact: the handler must
+ * accept the path, and the URL must name exactly that path (a `#` or `?` in a name, or a `..`, would make the browser ask
+ * for another file); and what esbuild wrote under `rendererDir` must be exactly what its metafile says (a `\` in a source
+ * name on Linux is a directory separator in the metafile but part of the name on disk).
  */
-export function unservableRendererFiles(metafile, rendererDir) {
-  return Object.keys(metafile.outputs)
-    .map((o) => relative(rendererDir, resolve(appDir, o)).split(sep).join("/"))
-    .filter((rel) => !resolveAppPath(`axis-app://shell/${rel}`, "GET").ok)
-    .sort();
+export function unservableRendererFiles(metafile, rendererDir, copied = []) {
+  const outputs = Object.keys(metafile.outputs).map((o) => relative(rendererDir, resolve(appDir, o)).split(sep).join("/"));
+  const servable = (rel) => {
+    const url = `axis-app://shell/${rel}`;
+    if (!resolveAppPath(url, "GET").ok) return false;
+    const u = new URL(url);
+    return u.pathname === `/${rel}` && u.search === "" && u.hash === "";
+  };
+  const onDisk = existsSync(rendererDir) ? filesUnder(rendererDir) : [];
+  const listed = new Set(outputs);
+  const written = new Set(onDisk);
+  return [...new Set([...outputs.filter((rel) => !servable(rel) || !written.has(rel)), ...onDisk.filter((f) => !listed.has(f) && !copied.includes(f))])].sort();
+}
+
+/** Every file under `dir`, relative to it, with `/` separators. */
+function filesUnder(dir, base = dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? filesUnder(join(dir, e.name), base) : [relative(base, join(dir, e.name)).split(sep).join("/")]));
 }
 
 /** Builds everything into `out`; returns esbuild's metafiles by bundle name. */
@@ -68,7 +83,7 @@ export function unservableRendererFiles(metafile, rendererDir) {
  * `dev`: the development bundle (OS-8), whose renderer is renderer/dev-main.tsx on the fake daemon; it goes to dist/dev-app,
  * never to the production renderer.
  */
-export async function bundle(out = join(appDir, "dist", "app"), { smoke = false, dev = false } = {}) {
+export async function bundle(out = join(appDir, "dist", "app"), { smoke = false, dev = false, rendererEntry = undefined } = {}) {
   rmSync(out, { recursive: true, force: true });
   mkdirSync(join(out, "renderer"), { recursive: true });
   // absWorkingDir: the path comments esbuild writes are relative to the app, not to `out`, so the output is the same wherever it is built.
@@ -83,9 +98,14 @@ export async function bundle(out = join(appDir, "dist", "app"), { smoke = false,
     meta[name] = (await build({ ...node, entryPoints: [join(appDir, dir, `${name}-main.ts`)], outfile: join(out, `${name}.cjs`), external: ["electron", `./${name}-entry.cjs`] })).metafile;
     meta[`${name}Entry`] = (await build({ ...node, entryPoints: [join(appDir, dir, `${name}-entry.ts`)], outfile: join(out, `${name}-entry.cjs`) })).metafile;
   }
-  meta.renderer = (await build(rendererBuildOptions(join(out, "renderer"), join(appDir, "renderer", dev ? "dev-main.tsx" : "main.tsx")))).metafile;
+  // `rendererEntry` is for the bundle test's refused-name case only.
+  meta.renderer = (await build(rendererBuildOptions(join(out, "renderer"), rendererEntry ?? join(appDir, "renderer", dev ? "dev-main.tsx" : "main.tsx")))).metafile;
   const unservable = unservableRendererFiles(meta.renderer, join(out, "renderer"));
-  if (unservable.length > 0) throw new Error(`bundle: the app scheme would refuse ${unservable.join(", ")}; rename the source files`);
+  if (unservable.length > 0) {
+    // A refused build leaves nothing behind: esbuild has already written the files.
+    rmSync(out, { recursive: true, force: true });
+    throw new Error(`bundle: the app scheme would refuse ${unservable.join(", ")}; rename the source files`);
+  }
   copyFileSync(join(appDir, "renderer", "index.html"), join(out, "renderer", "index.html"));
   copyFileSync(join(appDir, "renderer", "shell.css"), join(out, "renderer", "shell.css"));
   copyFileSync(join(appDir, "THIRD-PARTY-NOTICES.txt"), join(out, "THIRD-PARTY-NOTICES.txt"));
