@@ -10,7 +10,16 @@ const F = { b: `${root}/apps/desktop/scripts/build-native.mjs` };
 const T = { b: [`${root}/apps/desktop/test/native-build.test.mjs`] };
 const M = [
   ["b", "the image pulled by tag", 'await run(["docker", "pull", pinned], "image pull", 600_000);', 'await run(["docker", "pull", `${b.image}:bookworm`], "image pull", 600_000);'],
-  ["b", "the pulled digest not checked", 'if (!(JSON.parse(named || "[]") ?? []).includes(pinned)) refuse("image: the pulled image does not carry the pinned digest");', ""],
+  ["b", "the pulled digest not checked", 'if (!sameImage(JSON.parse(named || "[]") ?? [], b.image, b.digest)) refuse("image: the pulled image does not carry the pinned digest");', ""],
+  ["b", "another repository with the same digest accepted", "&& norm(d.slice(0, d.length - digest.length - 1)) === norm(image)", ""],
+  ["b", "a run that may pull", '"--pull=never", ', ""],
+  ["b", "no init (a timed-out build keeps running)", '"--init", ', ""],
+  ["b", "the compiler packages not recorded", '"g++-12", "gcc-12", "cpp-12", "libstdc++-12-dev", ', ""],
+  ["b", "a failed build leaves no log", "  } finally {\n    // The log is kept whether the build passed or not (a failed build must be diagnosable).\n    writeFileSync(join(workDir, \"build.log\"), transcript.join(\"\\n\"));\n  }", "  } finally {\n  }"],
+  ["b", "the exec passes the whole environment", "env: { PATH: env.PATH ?? \"/usr/bin:/bin\", HOME: env.HOME ?? \"/tmp\" }", "env: { ...env }"],
+  ["b", "a redirect to plain http followed", 'if (!next.startsWith("https://")) refuse("headers: a redirect away from https");', ""],
+  ["b", "unbounded redirects", "for (let hop = 0; hop <= 3; hop++) {", "for (let hop = 0; hop <= 30; hop++) {"],
+  ["b", "two top-level header directories accepted", 'if (tops.length !== 1) refuse("headers: the archive must hold exactly one top-level directory");', ""],
   ["b", "a tool version not checked", "for (const p of DPKG) if (found[p] !== b.tools?.[p]) refuse", "for (const p of []) if (found[p] !== b.tools?.[p]) refuse"],
   ["b", "the headers' final host not pinned", "if (finalHost !== b.headersFinalHost) refuse(`headers: final host ${finalHost}`);", ""],
   ["b", "the headers' hash not checked", "verifyHeaders({ manifest, bytes: got.bytes });", ""],

@@ -27,11 +27,12 @@ import { NativeInputError, readManifest, sha256, verifyBuilder, verifyHeaders, v
 const refuse = (why) => {
   throw new NativeInputError(why);
 };
-const DPKG = ["make", "g++", "python3", "binutils", "libc6-dev"];
+// The metapackages AND the compiler and interpreter that actually run (g++ is a metapackage for g++-12).
+const DPKG = ["make", "g++", "g++-12", "gcc-12", "cpp-12", "libstdc++-12-dev", "python3", "python3.11", "binutils", "libc6-dev"];
 
 /** The container's fixed hardening, asserted whole by the tests. */
 export function hardening({ uid, gid }) {
-  return ["--rm", "--network", "none", "--read-only", "--user", `${uid}:${gid}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g", "--cpus", "2", "--memory", "4g", "--pids-limit", "512"];
+  return ["--rm", "--pull=never", "--init", "--network", "none", "--read-only", "--user", `${uid}:${gid}`, "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g", "--cpus", "2", "--memory", "4g", "--pids-limit", "512"];
 }
 
 /** The tar listing must hold only plain relative entries: no absolute path, no `..`, no link of any kind. */
@@ -45,6 +46,12 @@ export function checkListing(listing) {
     const path = l.split(/\s+/).slice(5).join(" ");
     if (path.startsWith("/") || path.split("/").includes("..") || path.includes(" -> ")) refuse(`headers: an unsafe path ${path}`);
   }
+}
+
+/** Docker reports `RepoDigests` in short form (`buildpack-deps@sha256:…`): compare the repository by its normalised name. */
+export function sameImage(repoDigests, image, digest) {
+  const norm = (name) => name.replace(/^docker\.io\//, "").replace(/^library\//, "");
+  return repoDigests.some((d) => typeof d === "string" && d.endsWith(`@${digest}`) && norm(d.slice(0, d.length - digest.length - 1)) === norm(image));
 }
 
 export async function buildNative({ manifest, repoRoot, nodeRoot, workDir, exec, fetch, log = () => undefined, uid, gid }) {
@@ -62,14 +69,14 @@ export async function buildNative({ manifest, repoRoot, nodeRoot, workDir, exec,
   const run = async (argv, what, timeoutMs = 120_000) => {
     const r = await exec(argv, { timeoutMs });
     transcript.push(`$ ${argv.join(" ")}\n${r.stdout ?? ""}${r.stderr ?? ""}`);
-    if (r.code !== 0) refuse(`${what}: exit ${r.code}`);
+    if (r.code !== 0) refuse(`${what}: exit ${r.code}\n${String(r.stderr ?? "").slice(-4000)}`);
     return r.stdout ?? "";
   };
 
   // 2. The image, by digest only.
   await run(["docker", "pull", pinned], "image pull", 600_000);
   const named = (await run(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", pinned], "image inspect")).trim();
-  if (!(JSON.parse(named || "[]") ?? []).includes(pinned)) refuse("image: the pulled image does not carry the pinned digest");
+  if (!sameImage(JSON.parse(named || "[]") ?? [], b.image, b.digest)) refuse("image: the pulled image does not carry the pinned digest");
 
   // 3. The tools, offline.
   const versions = await run(["docker", "run", ...hardening({ uid, gid }), pinned, "dpkg-query", "-W", "-f", "${Package} ${Version}\\n", ...DPKG], "tool versions");
@@ -92,7 +99,9 @@ export async function buildNative({ manifest, repoRoot, nodeRoot, workDir, exec,
   writeFileSync(tarball, got.bytes);
   checkListing(await run(["tar", "-tvzf", tarball], "headers listing"));
   await run(["tar", "-xzf", tarball, "--no-same-owner", "--no-same-permissions", "-C", join(inDir, "headers")], "headers extract");
-  const nodedir = join(inDir, "headers", readdirSync(join(inDir, "headers"))[0] ?? "missing");
+  const tops = readdirSync(join(inDir, "headers"));
+  if (tops.length !== 1) refuse("headers: the archive must hold exactly one top-level directory");
+  const nodedir = join(inDir, "headers", tops[0]);
 
   // 5. The inputs, all under ONE read-only mount: the toolchain (copied, then verified again where it will run), the headers and
   // a copy of the verified packages. Then the offline build.
@@ -101,7 +110,7 @@ export async function buildNative({ manifest, repoRoot, nodeRoot, workDir, exec,
   cpSync(pkgDir, join(inDir, "src", "node-pty"), { recursive: true, verbatimSymlinks: true });
   cpSync(addonDir, join(inDir, "src", "node_modules", "node-addon-api"), { recursive: true, verbatimSymlinks: true });
   const gyp = `/in/node/${manifest.builder.path}/bin/node-gyp.js`;
-  const script = ["set -eu", "cp -R /in/src/. /out/", "cd /out/node-pty", `/in/node/bin/node ${gyp} rebuild --release --nodedir=/in/headers/${nodedir.split("/").pop()}`].join(" && ");
+  const script = ["set -eu", 'mkdir -p "$HOME"', "cp -R /in/src/. /out/", "cd /out/node-pty", `/in/node/bin/node ${gyp} rebuild --release --nodedir=/in/headers/${nodedir.split("/").pop()}`].join(" && ");
   const argv = [
     "docker", "run", ...hardening({ uid, gid }),
     "--mount", `type=bind,src=${inDir},dst=/in,readonly`,
@@ -109,32 +118,32 @@ export async function buildNative({ manifest, repoRoot, nodeRoot, workDir, exec,
     "--env", "HOME=/tmp/home", "--env", "PATH=/in/node/bin:/usr/bin:/bin",
     "--workdir", "/out", "--entrypoint", "/bin/sh", pinned, "-c", script,
   ];
-  await run(argv, "build", 1_800_000);
+  try {
+    await run(argv, "build", 1_800_000);
+  } finally {
+    // The log is kept whether the build passed or not (a failed build must be diagnosable).
+    writeFileSync(join(workDir, "build.log"), transcript.join("\n"));
+  }
   const output = join(outDir, "node-pty", "build", "Release", "pty.node");
   if (!existsSync(output)) refuse("build: no pty.node");
-  const result = { sha256: sha256(readFileSync(output)), output, logSha256: createHash("sha256").update(transcript.join("\n")).digest("hex"), image: pinned, tools: found };
-  writeFileSync(join(workDir, "build.log"), transcript.join("\n"));
-  return result;
+  return { sha256: sha256(readFileSync(output)), output, logSha256: createHash("sha256").update(transcript.join("\n")).digest("hex"), image: pinned, tools: found };
 }
 
-// The CLI: `node apps/desktop/scripts/build-native.mjs --out <work dir>`.
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const { spawnSync } = await import("node:child_process");
-  const at = process.argv.indexOf("--out");
-  if (at === -1) refuse("usage: build-native.mjs --out <work dir>");
-  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-  const manifest = readManifest(join(repoRoot, "apps", "desktop", "native", "node-pty.manifest.json"));
-  const exec = async (argv, { timeoutMs }) => {
-    // The child gets only PATH and HOME: no npm_config_*, no proxy, no tokens.
-    const r = spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/tmp" } });
+/** The real exec: the child gets only PATH and HOME (no npm_config_*, no proxy, no tokens). */
+export function makeExec(spawnSync, env = process.env) {
+  return async (argv, { timeoutMs }) => {
+    const r = spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout: timeoutMs, maxBuffer: 256 * 1024 * 1024, env: { PATH: env.PATH ?? "/usr/bin:/bin", HOME: env.HOME ?? "/tmp" } });
     return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
   };
-  // Redirects followed by hand (at most 3, https only), so every hop is recorded.
-  const fetchOnce = async (url) => {
+}
+
+/** The real headers fetch: redirects followed by hand (at most 3, https only), so every hop is recorded. */
+export function makeFetch(fetchImpl = globalThis.fetch) {
+  return async (url) => {
     const redirects = [];
     let at = url;
     for (let hop = 0; hop <= 3; hop++) {
-      const r = await globalThis.fetch(at, { redirect: "manual" });
+      const r = await fetchImpl(at, { redirect: "manual" });
       if (r.status >= 300 && r.status < 400) {
         const next = new URL(r.headers.get("location") ?? "", at).href;
         if (!next.startsWith("https://")) refuse("headers: a redirect away from https");
@@ -147,6 +156,17 @@ if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.
     }
     refuse("headers: too many redirects");
   };
+}
+
+// The CLI: `node apps/desktop/scripts/build-native.mjs --out <work dir>`.
+if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const { spawnSync } = await import("node:child_process");
+  const at = process.argv.indexOf("--out");
+  if (at === -1) refuse("usage: build-native.mjs --out <work dir>");
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const manifest = readManifest(join(repoRoot, "apps", "desktop", "native", "node-pty.manifest.json"));
+  const exec = makeExec(spawnSync);
+  const fetchOnce = makeFetch();
   const result = await buildNative({ manifest, repoRoot, nodeRoot: dirname(dirname(process.execPath)), workDir: process.argv[at + 1], exec, fetch: fetchOnce, log: (l) => console.log(l), uid: process.getuid(), gid: process.getgid() });
   console.log(`native build: pty.node sha256 ${result.sha256}`);
   console.log(`native build: log sha256 ${result.logSha256}`);

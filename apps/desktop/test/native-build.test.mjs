@@ -18,11 +18,13 @@ const REPO = join(here, "..", "..", "..");
 const MANIFEST = join(here, "..", "native", "node-pty.manifest.json");
 const NODE_ROOT = dirname(dirname(process.execPath));
 const PINNED = "docker.io/library/buildpack-deps@sha256:b765161432055d7be460cd148fd0b04e2ccafde49235e0e81bf95abc08295f1b";
-const TOOLS = "make 4.3-4.1\ng++ 4:12.2.0-3\npython3 3.11.2-1+b1\nbinutils 2.40-2\nlibc6-dev 2.36-9+deb12u14\n";
+const TOOLS = "make 4.3-4.1\ng++ 4:12.2.0-3\ng++-12 12.2.0-14+deb12u1\ngcc-12 12.2.0-14+deb12u1\ncpp-12 12.2.0-14+deb12u1\nlibstdc++-12-dev 12.2.0-14+deb12u1\npython3 3.11.2-1+b1\npython3.11 3.11.2-6+deb12u9\nbinutils 2.40-2\nlibc6-dev 2.36-9+deb12u14\n";
+// What docker actually reports: the SHORT form of the repository.
+const SHORT = "buildpack-deps@sha256:b765161432055d7be460cd148fd0b04e2ccafde49235e0e81bf95abc08295f1b";
 const refused = (re) => (e) => e instanceof NativeInputError && re.test(e.message);
 
 /** A small headers tarball (`node_headers/include/node/node.h`), and a manifest whose literal is its hash. */
-function fixture(t, { tarEntries } = {}) {
+function fixture(t, { tarEntries, twoTops } = {}) {
   const root = mkdtempSync(join(tmpdir(), "axis-native-build-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const src = join(root, "hsrc");
@@ -30,7 +32,8 @@ function fixture(t, { tarEntries } = {}) {
   writeFileSync(join(src, "node_headers", "include", "node", "node.h"), "// headers\n");
   tarEntries?.(src);
   const tarball = join(root, "h.tgz");
-  execFileSync("tar", ["-czf", tarball, "-C", src, "node_headers"]);
+  if (twoTops === true) mkdirSync(join(src, "other"));
+  execFileSync("tar", ["-czf", tarball, "-C", src, "node_headers", ...(twoTops === true ? ["other"] : [])]);
   const bytes = readFileSync(tarball);
   const manifest = readManifest(MANIFEST);
   manifest.headers = { ...manifest.headers, sha256: sha256(bytes) };
@@ -50,9 +53,10 @@ function rig(over = {}) {
       }
     }
     if (argv[1] === "pull") return over.pull ?? { code: 0, stdout: "" };
-    if (argv[1] === "image") return over.inspect ?? { code: 0, stdout: JSON.stringify([PINNED]) };
+    if (argv[1] === "image") return over.inspect ?? { code: 0, stdout: JSON.stringify([SHORT]) };
     if (argv.includes("dpkg-query")) return over.tools ?? { code: 0, stdout: TOOLS };
     if (argv.includes("-c")) {
+      if (over.buildFails === true) return { code: 2, stdout: "", stderr: "gyp ERR! build error\n" };
       const out = argv[argv.indexOf("--mount", argv.indexOf("--mount") + 1) + 1].match(/src=([^,]+),dst=\/out/)[1];
       if (over.noOutput !== true) {
         mkdirSync(join(out, "node-pty", "build", "Release"), { recursive: true });
@@ -82,7 +86,7 @@ test("the build: pull by digest, check the digest, check the tools, one headers 
   const build = r.calls.at(-1);
   const h = hardening({ uid: 1001, gid: 1001 });
   assert.deepEqual(build.slice(0, 2 + h.length), ["docker", "run", ...h]);
-  assert.deepEqual(h, ["--rm", "--network", "none", "--read-only", "--user", "1001:1001", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g", "--cpus", "2", "--memory", "4g", "--pids-limit", "512"]);
+  assert.deepEqual(h, ["--rm", "--pull=never", "--init", "--network", "none", "--read-only", "--user", "1001:1001", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g", "--cpus", "2", "--memory", "4g", "--pids-limit", "512"]);
   const mounts = build.flatMap((a, k) => (a === "--mount" ? [build[k + 1]] : []));
   assert.equal(mounts.length, 2, "exactly two bind mounts");
   assert.match(mounts[0], /^type=bind,src=.+\/work\/in,dst=\/in,readonly$/, "the inputs, read-only");
@@ -90,11 +94,12 @@ test("the build: pull by digest, check the digest, check the tools, one headers 
   const env = build.flatMap((a, k) => (a === "--env" ? [build[k + 1]] : []));
   assert.deepEqual(env, ["HOME=/tmp/home", "PATH=/in/node/bin:/usr/bin:/bin"], "only these: no npm_config_*, no proxy, no cache dir from the host");
   assert.ok(!build.some((a) => /npm_config|proxy|NODE_PATH/i.test(a)));
-  assert.equal(build.at(-3), PINNED, "the build image is the pinned digest");
-  assert.match(build.at(-1), /node-gyp\.js rebuild --release --nodedir=\/in\/headers\/node_headers$/, "against the verified headers");
+  assert.deepEqual(build.slice(-7), ["--workdir", "/out", "--entrypoint", "/bin/sh", PINNED, "-c",
+    'set -eu && mkdir -p "$HOME" && cp -R /in/src/. /out/ && cd /out/node-pty && /in/node/bin/node /in/node/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js rebuild --release --nodedir=/in/headers/node_headers'], "the build's command, whole");
   // The tools ran offline and hardened too.
   const tools = r.calls[2];
-  assert.deepEqual(tools.slice(0, 2 + h.length), ["docker", "run", ...h]);
+  assert.deepEqual(tools, ["docker", "run", ...h, PINNED, "dpkg-query", "-W", "-f", "${Package} ${Version}\\n", "make", "g++", "g++-12", "gcc-12", "cpp-12", "libstdc++-12-dev", "python3", "python3.11", "binutils", "libc6-dev"], "the tools check, whole");
+  assert.deepEqual(r.calls[1], ["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", PINNED]);
   assert.equal(out.sha256, sha256(Buffer.from("built")));
   assert.match(out.logSha256, /^[0-9a-f]{64}$/);
   assert.equal(sha256(readFileSync(join(f.workDir, "build.log"))), out.logSha256, "the recorded log is the hashed one");
@@ -146,4 +151,44 @@ test("an existing work directory, a build that produced nothing, or a missing bu
   const h = fixture(t);
   delete h.manifest.build;
   await assert.rejects(go(h, rig()), refused(/manifest: build/));
+});
+
+test("the digest check accepts docker's short and long forms of the SAME repository only", async () => {
+  const { sameImage } = await import("../scripts/build-native.mjs");
+  const img = "docker.io/library/buildpack-deps";
+  const dg = "sha256:b765161432055d7be460cd148fd0b04e2ccafde49235e0e81bf95abc08295f1b";
+  for (const d of [SHORT, PINNED, `library/buildpack-deps@${dg}`]) assert.equal(sameImage([d], img, dg), true, d);
+  for (const d of [`evil/buildpack-deps@${dg}`, `buildpack-deps@sha256:${"0".repeat(64)}`, `docker.io/library/buildpack-deps-x@${dg}`, "buildpack-deps:bookworm"]) assert.equal(sameImage([d], img, dg), false, d);
+  assert.equal(sameImage([], img, dg), false);
+});
+
+test("a failed build keeps its log, with the error's tail in the refusal", async (t) => {
+  const f = fixture(t);
+  const r = rig({ buildFails: true });
+  await assert.rejects(go(f, r), refused(/build: exit 2\ngyp ERR! build error/));
+  assert.match(readFileSync(join(f.workDir, "build.log"), "utf8"), /gyp ERR! build error/, "the log is written for a failed build too");
+});
+
+test("the real exec passes only PATH and HOME; the real fetch records every hop, stays on https and stops after 3", async () => {
+  const { makeExec, makeFetch } = await import("../scripts/build-native.mjs");
+  const { spawnSync } = await import("node:child_process");
+  const exec = makeExec(spawnSync, { PATH: process.env.PATH, HOME: "/tmp", npm_config_build_from_source: "true", HTTPS_PROXY: "http://proxy", GITHUB_TOKEN: "x" });
+  const out = await exec([process.execPath, "-e", "console.log(JSON.stringify(Object.keys(process.env).sort()))"], { timeoutMs: 10_000 });
+  assert.deepEqual(JSON.parse(out.stdout), ["HOME", "PATH"]);
+  const hop = (status, location) => ({ status, ok: status < 300, headers: { get: () => location }, arrayBuffer: async () => new TextEncoder().encode("bytes").buffer });
+  const chain = { "https://electronjs.org/h": hop(301, "https://www.electronjs.org/h"), "https://www.electronjs.org/h": hop(302, "https://artifacts.electronjs.org/h"), "https://artifacts.electronjs.org/h": hop(200) };
+  const got = await makeFetch(async (u) => chain[u])("https://electronjs.org/h");
+  assert.deepEqual([got.url, got.redirects], ["https://artifacts.electronjs.org/h", ["https://www.electronjs.org/h", "https://artifacts.electronjs.org/h"]]);
+  await assert.rejects(makeFetch(async () => hop(302, "http://artifacts.electronjs.org/h"))("https://electronjs.org/h"), refused(/away from https/));
+  let hops = 0;
+  await assert.rejects(makeFetch(async (u) => (hops++, hop(302, `${u}x`)))("https://electronjs.org/h"), refused(/too many redirects/));
+  assert.equal(hops, 4, "the first request and at most 3 redirects");
+  await assert.rejects(makeFetch(async () => hop(404))("https://electronjs.org/h"), refused(/HTTP 404/));
+});
+
+test("a headers archive with more than one top-level directory is refused", async (t) => {
+  const f = fixture(t, { twoTops: true });
+  const r = rig();
+  await assert.rejects(go(f, r), refused(/exactly one top-level directory/));
+  assert.ok(!r.calls.some((a) => a.includes("-c")), "no build");
 });

@@ -458,14 +458,15 @@ jobs:
         timeout-minutes: 40
         run: node apps/desktop/scripts/build-native.mjs --out "$RUNNER_TEMP/native-build"
 
-      - name: Keep the build log and the output for the promotion
+      - name: Keep the build log (always) and the output for the promotion
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-build-linux-x64
           path: |
             ${{ runner.temp }}/native-build/build.log
             ${{ runner.temp }}/native-build/out/node-pty/build/Release/pty.node
-          if-no-files-found: error
+          if-no-files-found: warn
 
   workflow-lint:
     name: Workflow lint
