@@ -56,6 +56,28 @@ test("a second store on one data directory is refused until the first closes, an
   await again.put(OP, F1, Buffer.from("x"));
 });
 
+test("two opens at once on one data directory: exactly one store", { skip }, async () => {
+  const d = dataDir();
+  const both = await Promise.allSettled([openBackupStore(d, { lock: lockFor(d), uid, platform: "linux" }), openBackupStore(d, { lock: lockFor(d), uid, platform: "linux" })]);
+  for (const r of both) if (r.status === "fulfilled") stores.push(r.value);
+  assert.deepEqual(both.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+});
+
+test("a data directory given with a `..` after a link is refused: the lock, the claim and the store are one directory", { skip }, async () => {
+  const root = dataDir();
+  mkdirSync(join(root, "a"), { mode: 0o700 });
+  mkdirSync(join(root, "x", "t"), { recursive: true, mode: 0o700 });
+  symlinkSync(join(root, "x", "t"), join(root, "a", "b"));
+  const given = join(root, "a", "b") + "/..";
+  const lx = acquireInstanceLock(given);
+  try {
+    assert.equal(await reason(openBackupStore(given, { lock: lx, uid, platform: "linux" })), "unavailable");
+  } finally {
+    lx.release();
+  }
+  await open(join(root, "a"));
+});
+
 test("the lock must be a real, held lock on this very data directory, and a lock released later stops the store", { skip }, async () => {
   const d = dataDir();
   const forged = { path: join(d, "axis.lock"), held: true, guards: () => true, release: () => undefined };

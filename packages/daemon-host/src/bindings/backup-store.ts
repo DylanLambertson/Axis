@@ -117,14 +117,17 @@ export async function openBackupStore(dataDir: string, o: BackupStoreOptions): P
   if (o.platform !== "linux" || process.platform !== "linux" || o.uid === undefined) return refuse("unavailable");
   const lock = o.lock;
   if (!InstanceLock.is(lock) || !lock.held) return refuse("unavailable");
+  // The data directory must be its own real path: `join` below folds `..` by text, so a `..` after a link would otherwise
+  // put the store in another directory than the one the lock and the claim were checked against.
   const real = await realpath(dataDir).catch(() => refuse("unavailable"));
+  if (real !== dataDir) return refuse("unavailable");
   if ((await realpath(dirname(lock.path)).catch(() => "")) !== real) return refuse("unavailable");
   // Claimed synchronously, keyed by the real path (an alias of one directory is that directory), released on a failed open.
   const key = join(real, STORE_DIR);
   if (openDirs.has(key)) return refuse("unavailable");
   openDirs.add(key);
   try {
-    return await openVerified(dataDir, o, o.uid, lock, () => openDirs.delete(key));
+    return await openVerified(real, o, o.uid, lock, () => openDirs.delete(key));
   } catch (e) {
     openDirs.delete(key);
     throw e;
@@ -139,9 +142,9 @@ async function openVerified(dataDir: string, o: BackupStoreOptions, uid: number,
   if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== BigInt(uid) || (st.mode & 0o777n) !== 0o700n) return refuse("unavailable");
   if ((await realpath(dir).catch(() => "")) !== dir) return refuse("unavailable");
   const handle: FileHandle = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch(() => refuse("unavailable"));
-  const held = await handle.stat({ bigint: true });
-  if (held.dev !== st.dev || held.ino !== st.ino) {
-    await handle.close();
+  const held = await handle.stat({ bigint: true }).catch(() => undefined);
+  if (held === undefined || held.dev !== st.dev || held.ino !== st.ino) {
+    await handle.close().catch(() => undefined);
     return refuse("unavailable");
   }
   /** Refuses new calls; pending ones finish with the anchor still live, then the handle closes. */
@@ -344,6 +347,8 @@ async function openVerified(dataDir: string, o: BackupStoreOptions, uid: number,
    */
   async function sweepOnce(isLive: (operationId: string) => boolean, signal: AbortSignal | undefined): Promise<{ readonly removed: number }> {
     let removed = 0;
+    const aborted = (): boolean => signal?.aborted === true; // read afresh each time: the signal changes under the loop
+    if (aborted()) return refuse("cancelled");
     const dirents = await opendir(base);
     try {
       let batch: string[] = [];
@@ -357,7 +362,7 @@ async function openVerified(dataDir: string, o: BackupStoreOptions, uid: number,
         batch = [];
       };
       for await (const d of dirents) {
-        if (signal?.aborted === true) {
+        if (aborted()) {
           await flush();
           return refuse("cancelled");
         }
