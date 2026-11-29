@@ -18,8 +18,11 @@ const BEGIN_END = "                    auditRow(operationId, \"start\", req.secr
 const M = [
   ["c", "the journal written before the blobs", `${PUTS}                transact(() => {`, "transact(() => {"],
   ["c", "the start audit outside the intent's transaction", BEGIN_END, "                });\n                    auditRow(operationId, \"start\", req.secretFindingCount);\n"],
-  ["c", "a non-byte backup taken", " && isBytes(f.before)", ""],
-  ["c", "an after digest of any form", "DIGEST.test(f.afterDigest) && ", ""],
+  ["c", "a spoofed typed array taken", 'if (brandOf.call(v) !== "Uint8Array")\n            return undefined;', ""],
+  ["c", "a subclass's own length trusted", "const n = byteLengthOf.call(v);", "const n = v.byteLength;"],
+  ["c", "an after digest of any form", ' || !DIGEST.test(afterDigest))', ")"],
+  ["c", "a null file read", 'if (f === null || typeof f !== "object")\n                throw discardError("not_allowed");', ""],
+  ["c", "a failing read judged before the release is re-read", "if (storeFailed)\n                    throw unavailable();", ""],
   ["c", "a refused intent's blobs left", "for (const f of put)", "for (const f of [])"],
   ["c", "the workspace state not checked again in the transaction", "ready(req.workspaceId); // again: the awaits above let the workspace move on", ""],
   ["c", "the journal quota not checked again in the transaction", "journalQuota(req.workspaceId, bytes);", ""],

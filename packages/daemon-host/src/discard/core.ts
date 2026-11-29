@@ -8,9 +8,9 @@
 //   3. ONE transaction: the journal's operation and files (and a restore's reservation) with the `start` audit row through
 //      the sealed writer. The audit log shares the journal's database handle, so this is one SQLite transaction: a sealed
 //      or failing audit rolls the whole intent back.
-// Every argument is checked before step 2, and a refusal or failure after it removes what was put, so a refused intent
-// leaves no blob; a crash after step 2 leaves orphan blobs, deleted by the next start's sweep. A journal row never exists
-// without its blob. The workspace state and the journal's side of the quota are checked again inside the transaction;
+// Every argument is read once and checked before step 2, and a refusal or failure after it (the journal's busy check
+// included) removes what was put, so a refused intent leaves no blob; a crash after step 2 leaves orphan blobs, deleted
+// by the next start's sweep. A journal row never exists without its blob. The workspace state and the journal's side of the quota are checked again inside the transaction;
 // the orphan side is read before the blobs (DC-4f's project mutex keeps one discard per workspace at a time).
 import { randomBytes } from "node:crypto";
 import type { AuditEventInput } from "@axis/audit";
@@ -24,7 +24,24 @@ export const WORKSPACE_OPERATIONS = 1_000;
 export const OPERATION_BYTES = 16 * 1024 * 1024;
 export const FILE_BYTES = 1024 * 1024;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
-const isBytes = (v: unknown): v is Uint8Array => Object.prototype.toString.call(v) === "[object Uint8Array]";
+const TYPED = Object.getPrototypeOf(Uint8Array.prototype) as object;
+/** The intrinsic brand check (%TypedArray%.prototype[@@toStringTag]): undefined for anything not a real typed array. */
+const brandOf = Object.getOwnPropertyDescriptor(TYPED, Symbol.toStringTag)?.get as (this: unknown) => string | undefined;
+const byteLengthOf = Object.getOwnPropertyDescriptor(TYPED, "byteLength")?.get as (this: unknown) => number;
+/** A private copy of a real Uint8Array's own bytes (no own or inherited getter consulted), or undefined. */
+const copyBytes = (v: unknown, max: number): Uint8Array | "too_large" | undefined => {
+  try {
+    if (brandOf.call(v) !== "Uint8Array") return undefined;
+    const n = byteLengthOf.call(v);
+    if (n > max) return "too_large";
+    const out = new Uint8Array(n);
+    out.set(v as Uint8Array); // reads the internal slots; a source that grew past n throws
+    return out;
+  } catch {
+    return undefined;
+  }
+};
+interface Snapshot { readonly path: string; readonly afterDigest: string; readonly before: Uint8Array }
 
 export interface DiscardCoreDeps {
   readonly journal: Pick<Journal, "discards" | "discardReads" | "getWorkspace">;
@@ -86,23 +103,34 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
       payload: { workspaceId: d.operation.workspaceId, operationId: opId, fileCount: d.operation.fileCount, hunkCount: d.operation.hunkCount, phase, ...counts, lostChangeCount: d.operation.lostChangeCount, secretFindingCount },
     });
   };
-  /** The workspace exists and is READY (a missing one answers the same, so an id is not probed; DC-4d sets the wire code). */
-  /** Every argument of a discard, checked before any effect: nothing the journal would refuse may reach the store. */
-  const validDiscard = (req: DiscardIntent): void => {
-    const ok =
-      Array.isArray(req.files) && req.files.length > 0 && req.files.length <= 200 &&
-      Number.isSafeInteger(req.secretFindingCount) && req.secretFindingCount >= 0 &&
-      Number.isSafeInteger(req.hunkCount) && req.hunkCount >= 1 && req.hunkCount <= 100_000 &&
-      req.files.every((f) => typeof f.path === "string" && f.path.length > 0 && f.path.length <= 4096 && !f.path.includes("\0") && typeof f.afterDigest === "string" && DIGEST.test(f.afterDigest) && isBytes(f.before)) &&
-      new Set(req.files.map((f) => f.path)).size === req.files.length;
-    if (!ok) throw discardError("not_allowed");
-    if (req.files.some((f) => f.before.byteLength > FILE_BYTES)) throw discardError("backup_quota");
+  /**
+   * Every argument of a discard, read ONCE into a private snapshot and checked before any effect: nothing the journal would
+   * refuse may reach the store. (The workspace's busy state is the journal's, checked in the intent's transaction; a
+   * refusal there removes the blobs.)
+   */
+  const snapshot = (req: DiscardIntent): Snapshot[] => {
+    const files: unknown = req.files;
+    if (!Array.isArray(files) || files.length === 0 || files.length > 200) throw discardError("not_allowed");
+    if (!Number.isSafeInteger(req.secretFindingCount) || req.secretFindingCount < 0 || !Number.isSafeInteger(req.hunkCount) || req.hunkCount < 1 || req.hunkCount > 100_000) throw discardError("not_allowed");
+    const out = (files as unknown[]).map((f): Snapshot => {
+      if (f === null || typeof f !== "object") throw discardError("not_allowed");
+      const { path, afterDigest, before } = f as { path: unknown; afterDigest: unknown; before: unknown };
+      if (typeof path !== "string" || path.length === 0 || path.length > 4096 || path.includes("\0")) throw discardError("not_allowed");
+      if (typeof afterDigest !== "string" || !DIGEST.test(afterDigest)) throw discardError("not_allowed");
+      const bytes = copyBytes(before, FILE_BYTES);
+      if (bytes === "too_large") throw discardError("backup_quota");
+      if (bytes === undefined) throw discardError("not_allowed");
+      return { path, afterDigest, before: bytes };
+    });
+    if (new Set(out.map((f) => f.path)).size !== out.length) throw discardError("not_allowed");
+    return out;
   };
   /** The journal's side of the workspace quota, again inside the intent's transaction (another call may have committed since). */
   const journalQuota = (workspaceId: string, adding: number): void => {
     const kept = journal.discardReads.retained(workspaceId);
     if (kept.operations + 1 > WORKSPACE_OPERATIONS || kept.bytes + adding > WORKSPACE_BYTES) throw discardError("backup_quota");
   };
+  /** The workspace exists and is READY (a missing one answers the same, so an id is not probed; DC-4d sets the wire code). */
   const ready = (workspaceId: string): void => {
     const w = typeof workspaceId === "string" ? journal.getWorkspace(workspaceId) : undefined;
     if (w === undefined || w.state !== "READY") throw discardError("workspace_not_ready");
@@ -123,12 +151,7 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
       const put: string[] = [];
       try {
         ready(req.workspaceId);
-        validDiscard(req);
-        const files = req.files.map((f) => {
-          const before = new Uint8Array(f.before.byteLength);
-          before.set(f.before); // a private copy, read once
-          return { fileId: newId(), path: f.path, before, afterDigest: f.afterDigest };
-        });
+        const files = snapshot(req).map((f) => ({ ...f, fileId: newId() }));
         const bytes = files.reduce((n, f) => n + f.before.length, 0);
         if (bytes > OPERATION_BYTES) throw discardError("backup_quota");
         await quotas(req.workspaceId, bytes);
@@ -231,15 +254,18 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
         if (d.operation.release === "done") throw discardError("backup_released");
         const row = journal.discardReads.privateFiles(opId).find((f) => f.fileId === fileId);
         if (row === undefined) throw discardError("file_not_found");
+        let storeFailed = false;
         const bytes = await deps.store.read(opId, fileId).catch((e: unknown) => {
           // Only the store saying the blob is gone is a lost backup; anything else (unavailable, lock lost) is the store's.
-          if ((e as { reason?: unknown } | null)?.reason !== "backup_missing") throw unavailable();
+          if ((e as { reason?: unknown } | null)?.reason !== "backup_missing") storeFailed = true;
           return undefined;
         });
-        // Read again after the store: a release that began meanwhile explains a missing or zeroed blob.
+        // Read again after the store, before judging its answer: a release that began meanwhile explains a missing,
+        // zeroed or unreadable blob.
         const now = journal.discardReads.detail(opId)?.operation.release;
         if (now === "done") throw discardError("backup_released");
         if (now !== "none") throw discardError("release_pending");
+        if (storeFailed) throw unavailable();
         if (bytes === undefined || contentDigest(bytes) !== row.beforeDigest) throw discardError("backup_missing");
         return bytes;
       } catch (e) {

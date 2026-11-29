@@ -180,3 +180,27 @@ test("the journal's side of the quota is checked again in the transaction: anoth
   assert.equal(await reason(core.beginDiscard({ workspaceId: base.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("x"), afterDigest: D("y") }] })), "backup_quota");
   assert.deepEqual(blobs(dir), []);
 });
+
+test("a backup is a real Uint8Array read once: a spoofed tag, a lying subclass and a two-faced getter are refused or copied truly", { skip }, async () => {
+  const r = await coreRig();
+  const with_ = (before: unknown): Promise<unknown> => r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a.ts", before, afterDigest: D("y") }] } as never);
+  assert.equal(await reason(with_({ [Symbol.toStringTag]: "Uint8Array", byteLength: 4 })), "not_allowed", "a spoofed tag");
+  assert.equal(await reason(r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [null] } as never)), "not_allowed", "a null file");
+  class Lying extends Uint8Array {
+    override get byteLength(): number {
+      return 8;
+    }
+  }
+  const lying = new Lying([104, 105]);
+  const a = (await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "l.ts", before: lying, afterDigest: D("y") }] })) as { operationId: string; fileIds: string[] };
+  assert.equal(Buffer.from(await r.core.readBlob(a.operationId, a.fileIds[0] as string)).toString("hex"), "6869", "its real two bytes");
+  r.core.settle(a.operationId, () => "after");
+  let reads = 0;
+  const twoFaced = { path: "t.ts", afterDigest: D("y"), get before() {
+    reads++;
+    return reads === 1 ? Buffer.from("abc") : { byteLength: 3 };
+  } };
+  const b = (await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [twoFaced as never] })) as { operationId: string; fileIds: string[] };
+  assert.equal(reads, 1, "read once");
+  assert.equal(Buffer.from(await r.core.readBlob(b.operationId, b.fileIds[0] as string)).toString(), "abc");
+});

@@ -136,3 +136,16 @@ test("a release that completes while the blob is being read answers backup_relea
   journal = r.journal;
   assert.equal(await reason(r.core.readBlob(d.id, d.files[0] as string)), "backup_released");
 });
+
+test("a release that begins while a failing read runs answers release_pending, not unavailable", { skip }, async () => {
+  const base = await coreRig();
+  const d = await discarded(base, "written");
+  let journal: CoreRig["journal"] | undefined;
+  const store = { ...base.store, read: async (op: string) => {
+    journal?.discards.releaseIntent(op);
+    throw Object.assign(new Error("x"), { name: "StoreRefusal", reason: "unavailable" });
+  } };
+  const r = await coreRig(base.dir, { workspace: base.workspace, store: store as typeof base.store });
+  journal = r.journal;
+  assert.equal(await reason(r.core.readBlob(d.id, d.files[0] as string)), "release_pending");
+});
