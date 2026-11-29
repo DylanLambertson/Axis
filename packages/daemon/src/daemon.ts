@@ -62,6 +62,11 @@ export interface DaemonOptions {
    * duplicate connection id calls neither. Both get the session's frozen identity. A throw is reported (`lifecycle`) and ignored.
    */
   readonly lifecycle?: SessionLifecycle;
+  /**
+   * A synchronous last check on a verified identity, run in the same synchronous block as the session's registration (OS-3.2: the
+   * host refuses a window lifetime that ended). Not `true`, or a throw (reported `admit`), refuses with `hello-rejected`.
+   */
+  readonly admit?: (identity: Identity) => boolean;
 }
 
 export interface SessionLifecycle {
@@ -260,6 +265,16 @@ export class Daemon {
       }
       // One live session per connection id: a verifier cannot bind an attestation to a port, so the daemon refuses reuse.
       if (!identity || dead || this.#stopped || this.#drain.draining || this.#sessions.has(identity.connectionId)) return refuse();
+      // OS-3.2 (review 2 N1): the host's last word, in the SAME synchronous block as the registration below (no await between),
+      // so a window lifetime that ended while the verifier ran can never be registered and served.
+      let admitted = true;
+      try {
+        admitted = this.#opts.admit?.(identity) ?? true;
+      } catch (e) {
+        admitted = false;
+        this.#opts.onInternalError?.("admit", e);
+      }
+      if (admitted !== true) return refuse();
       const s = new Session(connection, identity, {
         pipeline: this.#pipeline,
         limits: this.#limits,
@@ -278,6 +293,28 @@ export class Daemon {
       this.#hook("accepted", s.identity);
       for (const raw of pending.splice(0)) s.handle(raw);
     })();
+  }
+
+  /**
+   * Close every live session whose attested identity matches (OS-3.2: the connections of a window lifetime that ended). Each
+   * close aborts that session's in-flight requests and withdraws its challenges, as a peer close does. Returns how many closed.
+   * A predicate that throws closes nothing for that session.
+   */
+  closeSessions(match: (identity: Identity) => boolean): number {
+    let n = 0;
+    for (const s of [...this.#sessions.values()]) {
+      let hit = false;
+      try {
+        hit = match(s.identity) === true;
+      } catch {
+        hit = false;
+      }
+      if (hit) {
+        s.close();
+        n++;
+      }
+    }
+    return n;
   }
 
   #hook(which: keyof SessionLifecycle, identity: Identity): void {

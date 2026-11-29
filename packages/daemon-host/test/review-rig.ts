@@ -65,11 +65,16 @@ export class Client {
   }
 }
 
-/** The attestation is "<actor>#<connection>#<window>". */
+/** The attestation is "<actor>#<connection>#<window>[#<client kind>]"; a plugin connection is pinned to project "p" from window w1. */
 const verifier: IdentityVerifier = {
   verify(att) {
-    const [actor, conn, windowId] = String(att).split("#");
-    return { connectionId: (conn as string).padEnd(22, "_"), windowId: windowId as string, actorId: `${actor}-id`, actor: actor as Identity["actor"], trusted: true, clientKind: "desktop" };
+    const [actor, conn, windowId, kind] = String(att).split("#");
+    const clientKind = (kind ?? "desktop") as Identity["clientKind"];
+    const plugin = clientKind === "plugin";
+    return {
+      connectionId: (conn as string).padEnd(22, "_"), windowId: windowId as string, actorId: plugin ? (actor as string) : `${actor}-id`, actor: actor as Identity["actor"], trusted: true, clientKind,
+      ...(plugin ? { workspaceId: "p", hostWindowId: "w1" } : {}),
+    };
   },
 };
 
@@ -184,11 +189,11 @@ export async function reviewRig(options: RigOptions = {}) {
   let conn = 0;
   return {
     root, repo, git, write, journal, trees, transitionOptions, acks, calls, rpcEvents, workspaceId, newWorkspace, newRun, genv,
-    async connect(actor = "user"): Promise<Client> {
+    async connect(actor = "user", kind?: "web" | "plugin"): Promise<Client> {
       const { client, server } = memoryPair();
       ports.push(client);
       const c = new Client(client);
-      daemon.accept(server, `${actor}#c${++conn}#w1`);
+      daemon.accept(server, kind === undefined ? `${actor}#c${++conn}#w1` : `${actor}#c${++conn}#${kind === "plugin" ? "p1" : "web"}#${kind}`);
       await c.hello();
       return c;
     },

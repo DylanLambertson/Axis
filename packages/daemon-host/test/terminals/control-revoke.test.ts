@@ -78,7 +78,7 @@ test("window.gone over the control client abandons that window's pending open; i
   t.after(h.stop);
   const live = h.open("ws1", "w1");
   const op = h.pending("ws1", "w1");
-  h.fix.peer.send({ type: "window.gone", windowId: "w1" });
+  h.fix.peer.send({ type: "window.gone", windowId: "w1", epoch: 1 });
   await settle();
   assert.equal(h.reg.publish(op, new FakeHandle()), undefined);
   assert.equal(h.reg.get(live.terminalId)?.state, "open");

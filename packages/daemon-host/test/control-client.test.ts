@@ -138,8 +138,8 @@ test("inbound events: init once, connect, trust.set, the project messages, shutd
   b.send({ type: "projects.register", requestId: "r1", path: "/p", commonDir: "/p/.git", trusted: false });
   b.send({ type: "projects.trust", requestId: "r2", projectId: "p-1", path: "/p", trusted: false });
   b.send({ type: "anchor.ack", seq: 4 });
-  b.send({ type: "window.gone", windowId: "w3" });
-  b.send({ type: "window.gone", windowId: "p3" });
+  b.send({ type: "window.gone", windowId: "w3", epoch: 1 });
+  b.send({ type: "window.gone", windowId: "p3", epoch: 1 });
   b.send({ type: "shutdown" });
   b.send({ type: "shutdown", extra: 1 });
   b.send({ type: "mystery" });
