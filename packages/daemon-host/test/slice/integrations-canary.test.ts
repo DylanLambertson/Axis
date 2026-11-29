@@ -221,17 +221,32 @@ describe("headless slice: the integrations read canary", { skip, timeout: 240_00
     await sinksClean("refusals");
   });
 
+  test("disconnect (PV-N2-disc): changed true, then status available and a read not_connected with nothing sent; again changed false", async () => {
+    const from = hits.length;
+    const first = await user.ok<{ integration: { state: string }; changed: boolean }>(I, "disconnect", { projectId, integrationId: "github" }, true);
+    assert.deepEqual([first.changed, first.integration.state], [true, "available"]);
+    assert.equal((await user.ok<{ integration: { state: string } }>(I, "status", { projectId, integrationId: "github" })).integration.state, "available");
+    refused(await read(), "E_CONFLICT", "not_connected", "read after disconnect");
+    assert.equal(hits.length, from, "nothing sent after the disconnect");
+    const again = await user.ok<{ changed: boolean }>(I, "disconnect", { projectId, integrationId: "github" }, true);
+    assert.equal(again.changed, false);
+    await sinksClean("disconnect");
+  });
+
   test("after a graceful stop: one request row for every credential row, only allowlisted keys, and the canary in no audit row or database byte", async () => {
     user.close();
     sup.kill("SIGTERM");
     assert.deepEqual(await sup.exited, { code: 0, signal: null });
     const db = openStopped(sup.dataDir, join(dir, "stopped"));
     const rows = auditRows(db);
-    const credential = rows.filter((r) => r.action === "integration.credential");
+    // A read after the disconnect finds no entry: its credential row is `not_connected`, and it never reaches the send.
+    const credential = rows.filter((r) => r.action === "integration.credential" && (JSON.parse(r.payload) as { reason: string }).reason !== "not_connected");
     const request = rows.filter((r) => r.action === "integration.request");
     assert.ok(credential.length >= 15, `every read that reached the send wrote a credential row (${credential.length})`);
     assert.equal(request.length, credential.length, "exactly one request row per credential row");
-    for (const r of [...credential, ...request]) {
+    const disconnects = rows.filter((r) => r.action === "integration.disconnect");
+    assert.deepEqual(disconnects.map((r) => (JSON.parse(r.payload) as { phase: string; changed?: boolean }).phase + String((JSON.parse(r.payload) as { changed?: boolean }).changed ?? "")), ["requested", "donetrue", "requested", "donefalse"]);
+    for (const r of [...credential, ...request, ...disconnects]) {
       const keys = Object.keys(JSON.parse(r.payload) as Record<string, unknown>);
       for (const k of keys) assert.ok(INTEGRATIONS_PAYLOAD_ALLOWLIST[r.action]?.includes(k), `${r.action} stores only allowlisted keys (${k})`);
     }

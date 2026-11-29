@@ -105,3 +105,26 @@ test("opener: declined, busy, closed window and failures", async () => {
   const truthy = createExternalOpener({ confirm: async () => 1 as unknown as boolean, open: async () => {}, isWindow: () => true });
   assert.deepEqual(await truthy.open(1, "https://e.com/"), { ok: false, reason: "declined" }, "only true opens");
 });
+
+// OS-3.2b review S3: the busy marker belongs to the call that set it. Mutants: E10 a call that ends clearing a newer call's
+// marker (a second dialog then opens that nothing aborts); E11 windowClosed not clearing the marker.
+test("opener: an old call that ends never clears a newer call's busy marker", async () => {
+  const pending: Array<(v: boolean) => void> = [];
+  const opener = createExternalOpener({ confirm: () => new Promise<boolean>((res) => pending.push(res)), open: async () => {}, isWindow: () => true });
+  const first = opener.open(1, "https://e.com/1");
+  await new Promise((r) => setImmediate(r));
+  opener.windowClosed(1); // a reload or a close pruned it (the dialog is aborted by its signal in main)
+  const second = opener.open(1, "https://e.com/2");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(pending.length, 2, "E11: after the prune the window may ask again");
+  pending[0]!(false); // the old call ends late
+  await first;
+  assert.deepEqual(await opener.open(1, "https://e.com/3"), { ok: false, reason: "busy" }, "E10: the newer call still holds the window");
+  pending[1]!(false);
+  await second;
+  const third = opener.open(1, "https://e.com/4");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(pending.length, 3, "free again once the newer call ended");
+  pending[2]!(false);
+  await third;
+});

@@ -281,6 +281,82 @@ jobs:
         timeout-minutes: 5
         run: xvfb-run -a npm run smoke --workspace @axis/desktop
 
+  desktop-smoke-keyring:
+    # Advisory, not a required check (OS-3.2b): the tier-4 end-to-end needs an unlocked secret service, so this job installs one;
+    # the required smoke job above stays install-free. It FAILS when the keyring is not reached (the tests assert the backend).
+    name: Desktop app smoke (keyring)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned Node version from the manifest
+        id: manifest
+        run: |
+          set -euo pipefail
+          node_version="$(jq -er '.node' code-oss/upstream.json)"
+          [[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error file=code-oss/upstream.json::node is not MAJOR.MINOR.PATCH: $node_version"
+            exit 1
+          }
+          echo "node=$node_version" >>"$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.manifest.outputs.node }}
+          package-manager-cache: false
+
+      - name: Install dependencies (lockfile only, no install scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Install Xvfb, D-Bus and the GNOME keyring
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth dbus dbus-x11 gnome-keyring
+
+      - name: Electron runtime (the pinned version, checksum-verified by its installer)
+        # Ubuntu 24.04 restricts unprivileged user namespaces, so Chromium's sandbox needs its setuid helper.
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          node node_modules/electron/install.js
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+
+      - name: Build the packages
+        run: npm run build
+
+      - name: The anchor cipher and the tier-4 end-to-end, under an unlocked keyring
+        timeout-minutes: 10
+        working-directory: apps/desktop
+        run: |
+          set -euo pipefail
+          node scripts/bundle.mjs --smoke
+          # A throwaway login keyring, unlocked with a password for this session only (an empty password creates no login keyring,
+          # and Electron then uses Chromium's fixed key, which the anchor refuses). HOME and the XDG dirs are the job's own.
+          export HOME="$RUNNER_TEMP/keyring-home" XDG_DATA_HOME="$RUNNER_TEMP/keyring-home/.local/share"
+          mkdir -p "$XDG_DATA_HOME"
+          xvfb-run -a dbus-run-session -- bash -c 'set -euo pipefail
+            printf "axis-ci-throwaway" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            export XDG_CURRENT_DESKTOP=GNOME AXIS_SMOKE_KEYRING=unlocked
+            node --test --test-concurrency=1 smoke/anchor-cipher.test.mjs smoke/tier4.test.mjs
+            # The abort hooks removed from the smoke bundle must make the smoke fail (review B1): E1/E2 cannot pass vacuously.
+            node ../../scripts/mutation/os-3-2b-smoke.mjs'
+          # The locked case: the keyring daemon up but no unlocked login keyring: the anchor must be refused, within seconds. The
+          # bus has no activatable services, so gnome-keyring's prompter cannot start and wait for an unlock nobody answers.
+          export HOME="$RUNNER_TEMP/locked-home" XDG_DATA_HOME="$RUNNER_TEMP/locked-home/.local/share"
+          mkdir -p "$XDG_DATA_HOME"
+          xvfb-run -a dbus-run-session --config-file=smoke/dbus-no-activation.conf -- bash -c 'set -euo pipefail
+            gnome-keyring-daemon --start --components=secrets >/dev/null
+            export XDG_CURRENT_DESKTOP=GNOME AXIS_SMOKE_KEYRING=locked
+            node --test smoke/anchor-cipher.test.mjs'
+
   mutation:
     # The own shell's mutation runners (OS-2, OS-3h review): every mutant must be killed and no anchor may be stale. They are
     # not part of the gate (each mutant reruns test files), so CI runs them on every change.
@@ -328,6 +404,8 @@ jobs:
         run: node scripts/mutation/os-3-2.mjs "$PWD"
       - name: The audit anchor over the async safeStorage API
         run: node scripts/mutation/anchor-async.mjs "$PWD"
+      - name: The native dialog (OS-3.2b)
+        run: node scripts/mutation/os-3-2b.mjs "$PWD"
 
   workflow-lint:
     name: Workflow lint

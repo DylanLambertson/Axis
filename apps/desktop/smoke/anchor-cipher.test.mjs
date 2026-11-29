@@ -25,10 +25,12 @@ const mode = process.env.AXIS_SMOKE_KEYRING ?? "none";
 function probe(env, root) {
   const electron = createRequire(import.meta.url)("electron");
   assert.equal(typeof electron, "string", "the Electron runtime is not installed: node node_modules/electron/install.js");
+  const started = Date.now();
   const r = spawnSync(electron, [appDir, `--user-data-dir=${join(root, "profile")}`], { env: { ...env, AXIS_DESKTOP_SMOKE: "anchor" }, encoding: "utf8", timeout: 60_000 });
+  const elapsedMs = Date.now() - started;
   const line = r.stdout.split("\n").find((l) => l.startsWith(MARKER));
   assert.ok(line, `no anchor report (exit ${r.status})\n${r.stdout}\n${r.stderr}`);
-  const report = JSON.parse(line.slice(MARKER.length));
+  const report = { ...JSON.parse(line.slice(MARKER.length)), elapsedMs };
   console.log(`anchor backend: ${report.backend}, status: ${report.status}, key: ${report.keyPrefix ?? "none"}`);
   return report;
 }
@@ -62,6 +64,8 @@ test("the anchor cipher refuses basic_text, refuses Chromium's fixed key, and is
     } else {
       assert.equal(mode, "locked", `AXIS_SMOKE_KEYRING must be unlocked or locked, not ${mode}`);
       assert.equal(report.status, "insecure", `a session without the keyring's key is refused: ${JSON.stringify(report)}`);
+      // Within seconds, not after the anchor's 120 s bound: the locked fixture must not leave a prompt waiting.
+      assert.ok(report.elapsedMs < 20_000, `refused within 20 s, took ${report.elapsedMs} ms (a pending unlock prompt?)`);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
