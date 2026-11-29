@@ -45,7 +45,8 @@ test("params are plain data, read once into a frozen copy before the send; anyth
   const r = recorder();
   const sent: unknown[] = [];
   const send = r.ports.send;
-  (r.ports as { send: typeof send }).send = (c, m, params, s) => (sent.push(params), send(c, m, params, s));
+  const callers: string[] = [];
+  (r.ports as { send: typeof send }).send = (c, m, params, s, id) => (sent.push(params), callers.push(id), send(c, m, params, s, id));
   const { ctx } = await activeCtx(r);
   const cyclic: any = { a: 1 };
   cyclic.self = cyclic;
@@ -64,6 +65,7 @@ test("params are plain data, read once into a frozen copy before the send; anyth
   params.names.push("y");
   assert.notEqual(sent[0], params, "a copy is sent");
   assert.deepEqual(sent[0], { path: "a", depth: 1, names: ["x"] });
+  assert.deepEqual(callers, ["axis.files"], "the core is told which module calls");
   assert.ok(Object.isFrozen(sent[0]) && Object.isFrozen((sent[0] as { names: unknown }).names));
   r.reply({});
   await call;

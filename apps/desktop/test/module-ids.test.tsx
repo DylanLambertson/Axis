@@ -38,8 +38,11 @@ test("the registration sites are exactly the ones above (a new one must be added
     return [...text.matchAll(/registry\.register\(\{ id: ([^,]+),/g)].map((m) => `${file.slice(RENDERER.pathname.length)} ${m[1]}`);
   });
   assert.deepEqual(sites.sort(), ['App.tsx PALETTE_COMMAND', 'App.tsx `axis.go.${r.id}`', 'frame/keyboard.ts "axis.region.next"', 'frame/keyboard.ts "axis.region.previous"']);
+  // The one other site is the module host's port: it registers a module's command under `<moduleId>.<suffix>`, and every
+  // module id is outside CORE_IDS (registry refusal), so no module command can take a core namespace.
+  assert.match(readFileSync(join(RENDERER.pathname, "modules", "useModules.ts"), "utf8"), /commands\.register\(\{ id, title,/);
   const any = sources(RENDERER.pathname).reduce((n, file) => n + (readFileSync(file, "utf8").match(/\.register\(/g)?.length ?? 0), 0);
-  assert.equal(any, 4, "no other register call");
+  assert.equal(any, 5, "no other register call");
 });
 
 test("every frame route has its axis.<route> id reserved", () => {
