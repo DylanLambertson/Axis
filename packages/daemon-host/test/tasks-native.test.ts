@@ -34,7 +34,7 @@ async function setup(t: TestContext) {
   r.daemon.register(C, 1, createTasksHandlers(service, start), { content: createTasksContentHooks({ journal, onPreview: (target, digest, text) => void notes.set(`${target}|${digest}`, text) }) });
   const taskId = service.create({ kind: "user" }, { projectId: "p", title: "Fix it", body: "x" }).task.taskId;
   service.update({ kind: "agent", agentId: "w2", projectId: "p", runId: "r0", receivedHop: 2 }, { taskId, baseSeq: 1, title: "TITLE-CANARY says safe", body: "BODY-CANARY" });
-  return { r, user, service, start, starts, taskId };
+  return { r, user, service, start, starts, taskId, journal, home };
 }
 
 async function challenge(r: Rig, user: Client, method: string, payload: Record<string, unknown>, key: string) {
@@ -122,4 +122,36 @@ test("the Start line fits the dialog's own units and holds no character it would
   const bidi = taskContent(stub("\u202eevil\u200b", 3, integration), "start", { taskId: "t".padEnd(33, "a"), worker: "w9" }).text as string;
   assert.ok(bidi.endsWith(" to ?evil?"), bidi);
   assert.equal(nativeSummary("axis.tasks/1.start", "task:x", bidi), `axis.tasks/1.start: ${bidi}`, "the dialog keeps the line, marker included");
+});
+
+// No dialog for a call the handler is certain to refuse (confirm.ts certainRefusal). Mutants: the refusal removed (a dialog is
+// drawn); a worker of another project or an archived worker accepted; an unknown task accepted; the check run after the digest.
+test("no dialog for a Start or a delete the handler will refuse: an unknown task, or a worker it would not use", async (t) => {
+  const { r, user, start, starts, taskId, journal, home } = await setup(t);
+  const p = start.preview({ taskId, worker: "w1" });
+  const ok = { taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest };
+  journal.registerProject({ id: "q", path: "/repo/q", displayName: "Other", trusted: false, actor: "user" });
+  const qHome = journal.transitionWorkspace(journal.createWorkspace({ projectId: "q", branch: "axis/q", baseRef: "main", baseSha: SHA, createdBy: "user" }).value.id, "READY").id;
+  journal.agents.create({ id: "wq", projectId: "q", name: "Elsewhere", launch: { kind: "composer", connection: "conn", modelId: "m", mode: "agent" }, homeWorkspaceId: qHome, groupId: null });
+  journal.agents.create({ id: "wa", projectId: "p", name: "Retired", launch: { kind: "composer", connection: "conn", modelId: "m", mode: "agent" }, homeWorkspaceId: home, groupId: null });
+  journal.agents.archive("wa");
+  const cases: Array<[string, string, Record<string, unknown>, string, string]> = [
+    ["an unknown task", "start", { ...ok, taskId: "t-unknown" }, "E_NOT_FOUND", "not_found"],
+    ["an unknown worker", "start", { ...ok, worker: "w-none" }, "E_CONFLICT", "worker_unavailable"],
+    ["a worker of another project", "start", { ...ok, worker: "wq" }, "E_CONFLICT", "worker_unavailable"],
+    ["an archived worker", "start", { ...ok, worker: "wa" }, "E_CONFLICT", "worker_unavailable"],
+    ["delete of an unknown task", "delete", { taskId: "t-unknown" }, "E_NOT_FOUND", "not_found"],
+  ];
+  for (const [what, method, payload, code, reason] of cases) {
+    const before = r.nativeConfirms().length;
+    const out = await user.call(C, method, payload, newKey());
+    assert.deepEqual([out.error?.code, (out.error?.details as { reason?: string } | undefined)?.reason], [code, reason], `${what}: ${JSON.stringify(out.error)}`);
+    await new Promise((res) => setTimeout(res, 50));
+    assert.equal(r.nativeConfirms().length, before, `${what}: no native dialog was asked for`);
+  }
+  assert.equal(starts.length, 0);
+  // The positive control: the same Start with a usable worker still needs main's dialog.
+  const before = r.nativeConfirms().length;
+  await challenge(r, user, "start", ok, newKey());
+  assert.equal(r.nativeConfirms().length, before + 1, "a call that can succeed draws its dialog");
 });

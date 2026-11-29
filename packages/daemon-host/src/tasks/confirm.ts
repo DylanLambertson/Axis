@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 import { createHash } from "node:crypto";
-import type { ApprovalContentHook } from "@axis/daemon";
+import { DaemonError, type ApprovalContentHook } from "@axis/daemon";
 import type { Journal } from "@axis/journal";
 import { startState } from "./start.js";
 
@@ -17,6 +17,12 @@ import { startState } from "./start.js";
  *   For `start` the trust of the text comes first, then the first 12 characters of the task id (the approval binds the whole
  *   id; ids are random, so the prefix matches the card's), the revision and the worker's name, cut to what is left of the
  *   dialog's 80 units and with any unsafe character shown as `?`, so the line is never cut in the middle or dropped.
+ * - **No dialog for a call the handler will refuse:** an unknown task, and for `start` a worker the handler would not use
+ *   (unknown, archived, of another project: `worker_unavailable`), are refused inside the content lock with the handler's
+ *   own closed refusal, so no challenge is issued and main draws no dialog. The checks are the handler's (`startState` and
+ *   `workerOf` in `start.ts`); it still runs them after the approval. A stale revision is NOT refused here: a task changed
+ *   after the dialog must stay refused by the approval's binding (the hook cannot tell a retry from a first call). The tier
+ *   and the approval are unchanged for every call that can succeed.
  */
 export interface TasksConfirmDeps {
   readonly journal: Pick<Journal, "tasks" | "agents" | "getProject" | "getWorkspace">;
@@ -72,6 +78,23 @@ export function taskContent(journal: TasksConfirmDeps["journal"], method: "start
   return { digest: createHash("sha256").update(JSON.stringify(parts)).digest("hex"), text };
 }
 
+/** The handler's closed refusal for a call it is certain to refuse, or undefined (the call may succeed: the dialog is drawn). */
+export function certainRefusal(journal: TasksConfirmDeps["journal"], method: "start" | "delete", payload: unknown): { readonly code: "E_NOT_FOUND" | "E_CONFLICT"; readonly reason: string } | undefined {
+  const taskId = field(payload, "taskId");
+  if (typeof taskId !== "string") return { code: "E_NOT_FOUND", reason: "not_found" };
+  let s: ReturnType<typeof startState>;
+  try {
+    s = startState(journal, taskId);
+  } catch {
+    return { code: "E_NOT_FOUND", reason: "not_found" };
+  }
+  if (method === "delete") return undefined;
+  const worker = field(payload, "worker");
+  const a = typeof worker === "string" ? journal.agents.get(worker) : undefined;
+  if (a === undefined || a.archived || a.projectId !== s.task.projectId) return { code: "E_CONFLICT", reason: "worker_unavailable" };
+  return undefined;
+}
+
 export function createTasksContentHooks(deps: TasksConfirmDeps): { readonly start: ApprovalContentHook; readonly delete: ApprovalContentHook } {
   const hook = (method: "start" | "delete"): ApprovalContentHook => (_ctx, payload) => {
     const id = field(payload, "taskId");
@@ -79,6 +102,9 @@ export function createTasksContentHooks(deps: TasksConfirmDeps): { readonly star
     return {
       target,
       withLock: async (fn) => {
+        // Under the lock, before the digest: no challenge (and no dialog) for a call the handler is certain to refuse.
+        const refused = certainRefusal(deps.journal, method, payload);
+        if (refused !== undefined) throw new DaemonError(refused.code, "Refused", { reason: refused.reason });
         const { digest, text } = taskContent(deps.journal, method, payload);
         if (text !== undefined) deps.onPreview(target, digest, text);
         return fn(digest);
