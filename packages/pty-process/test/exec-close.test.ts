@@ -30,6 +30,9 @@ function gatedExec(versionGate: Promise<void>): { exec: ExecFn; log: ExecRequest
   return { exec, log };
 }
 
+/** A replacement control channel first hears the open data channels (DC-3b, terminal-data-broker.md 5.1): here, none. */
+const GREETING = { t: "conns", live: [] };
+
 function setup(t: { after(fn: () => void): void }, exec: ExecFn): { first: ReturnType<typeof channelPair>; reopen(): unknown[]; gitDir: string } {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), "axis-pty-close-")));
   const gitDir = join(tmp, "repo", ".git");
@@ -64,7 +67,7 @@ test("a close during the version read of scratch-begin starts no filter read and
   release();
   await settle();
   assert.deepEqual(g.log, [], "nothing started after the close");
-  assert.deepEqual(got, []);
+  assert.deepEqual(got, [GREETING], "only the replacement's conns greeting (DC-3b), nothing for the old request");
 });
 
 test("a close while the subcommand itself runs kills it, and its result never reaches the next channel", async (t) => {
@@ -77,7 +80,7 @@ test("a close while the subcommand itself runs kills it, and its result never re
   for (let i = 0; i < 4; i++) await Promise.resolve(); // the service sees the close; the killed child has not reported yet
   const got = s.reopen();
   await settle();
-  assert.deepEqual(got, []);
+  assert.deepEqual(got, [GREETING], "only the replacement's conns greeting (DC-3b), nothing for the old request");
 });
 
 test("a close while scratch-verify's write-tree runs sends nothing to the next channel", async (t) => {
@@ -95,5 +98,5 @@ test("a close while scratch-verify's write-tree runs sends nothing to the next c
   for (let i = 0; i < 4; i++) await Promise.resolve();
   const got = s.reopen();
   await settle();
-  assert.deepEqual(got, []);
+  assert.deepEqual(got, [GREETING], "only the replacement's conns greeting (DC-3b), nothing for the old request");
 });

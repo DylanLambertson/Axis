@@ -214,7 +214,7 @@ test("a call killed by a control close never answers on the next channel (review
     const probe = forgeReq({ repo: ".." });
     next.send(probe); // the new channel is served: its own request is answered
     await until(() => next.replies.some((m) => m["req"] === probe["req"]));
-    assert.deepEqual(next.replies.map((m) => m["req"]), [probe["req"]], "nothing for the old req");
+    assert.deepEqual(next.replies.map((m) => m["req"] ?? m["t"]), ["conns", probe["req"]], "the conns greeting (DC-3b), then nothing for the old req");
   });
 });
 
