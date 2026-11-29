@@ -2,60 +2,17 @@
 // DC-1a PR 5b (docs/design/files-contract.md sections 2, 3.5 and 5): axis.files/1 through the real daemon pipeline with the
 // served policy rows: the user's desktop connection only (a plugin, a web client and a worker are denied by policy), the reveal
 // row in the real audit log, and a root swapped during a slow read refused end to end. Linux only.
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AuditLog, openDatabase } from "@axis/audit";
-import { Daemon, MemoryIdempotencyStore, memoryPair, protocolRegistry, type Identity, type IdentityVerifier } from "@axis/daemon";
 import { filesMethods } from "@axis/protocol";
-import { FilesCallLimit } from "../src/bindings/files-admission.js";
 import { nodeBrokerFs, type BrokerFile, type BrokerFs } from "../src/bindings/files-fs.js";
-import { createFilesService } from "../src/bindings/files.js";
 import { composeFiles } from "../src/files-compose.js";
-import { createFilesAuditSink, createFilesHandlers, FILES_PAYLOAD_ALLOWLIST } from "../src/handlers/files.js";
-import { InMemoryTrustRegistry, RuleTablePolicy, WEB_ALLOWED } from "../src/index.js";
-import { Client } from "./approvals-rig.js";
-import { repo, skip, world } from "./files-admission-rig.js";
+import { WEB_ALLOWED } from "../src/index.js";
+import { repo, skip } from "./files-admission-rig.js";
+import { C, setup } from "./files-pipeline-rig.js";
 
-const C = "axis.files";
-/** The attestation is "<actor>#<connection>#<clientKind>". */
-const verifier: IdentityVerifier = {
-  verify(att) {
-    const [actor, conn, kind] = String(att).split("#") as [string, string, "desktop" | "web" | "plugin"];
-    // A plugin identity is exactly what main mints for a plugin view: its own actor id, a p<n> window, a w<n> host, a project.
-    if (kind === "plugin") return { connectionId: conn.padEnd(22, "_"), windowId: "p1", hostWindowId: "w1", workspaceId: "p", actorId: actor, actor: actor as Identity["actor"], trusted: true, clientKind: kind };
-    return { connectionId: conn.padEnd(22, "_"), windowId: kind === "web" ? "web" : "win-1", actorId: `${actor}-id`, actor: actor as Identity["actor"], trusted: true, clientKind: kind };
-  },
-};
-
-function setup(t: TestContext, fs?: BrokerFs) {
-  const w = world();
-  const db = openDatabase(":memory:");
-  const audit = new AuditLog(db, { payloadAllowlist: { ...FILES_PAYLOAD_ALLOWLIST } });
-  const limit = new FilesCallLimit();
-  const files = createFilesService({ journal: w.journal, limit, platform: "linux", uid: process.getuid?.(), ...(fs === undefined ? {} : { fs }) });
-  const trust = new InMemoryTrustRegistry();
-  trust.set({ windowId: "win-1" }, true);
-  const daemon = new Daemon({ identity: verifier, audit: { append: () => undefined }, registry: protocolRegistry, idempotency: new MemoryIdempotencyStore(), policy: new RuleTablePolicy(trust) });
-  daemon.register(C, 1, createFilesHandlers({ files, audit: createFilesAuditSink(audit) }));
-  const ports: { close(): void }[] = [];
-  t.after(() => {
-    daemon.stop();
-    for (const p of ports) p.close();
-  });
-  const connect = async (att = "user#conn-1#desktop"): Promise<Client> => {
-    const { client, server } = memoryPair();
-    ports.push(client);
-    const c = new Client(client);
-    daemon.accept(server, att);
-    client.postMessage({ type: "hello", protocolVersions: [1], contracts: [{ id: C, versions: [1] }] });
-    await c.until((m) => m.type !== undefined);
-    return c;
-  };
-  const reveals = () => audit.list().filter((e) => e.action === "files.reveal");
-  return { ...w, audit, limit, connect, reveals };
-}
 const P = { projectId: "p" };
 const payloads = { list: { target: P, path: "" }, stat: { target: P, path: "f.txt" }, read: { target: P, path: "f.txt" } } as const;
 
@@ -109,7 +66,7 @@ test("a root replaced by another repository during a slow read is refused end to
       return { ...f, read: async (max: number) => (swap?.(), (swap = undefined), await new Promise((r) => setTimeout(r, 20)), f.read(max)), stat: () => f.stat(), fdPath: () => f.fdPath(), close: () => f.close() };
     },
   };
-  const s = setup(t, fs);
+  const s = setup(t, { fs });
   swap = () => {
     renameSync(s.a.path, `${s.a.path}.aside`);
     repo("A", s.root, "REPO-B");
