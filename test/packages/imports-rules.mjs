@@ -13,6 +13,7 @@ import { LOADER_BUILTINS } from "../../scripts/code-oss/stage-scan.mjs";
 import { egressClientEdgeRefusal, listenerBuiltinRefusal, webHostEdgeRefusal } from "../../scripts/code-oss/web-rules.mjs";
 import { egressBuiltinRefusal } from "../../scripts/code-oss/egress-rules.mjs";
 import { RENDERER_PACKAGES } from "./renderer-packages.mjs";
+import { MODULE_IMPORTS, MODULE_PACKAGE, TYPE_ONLY_IMPORTS } from "../../scripts/lint/module-rules.mjs";
 
 export const packagesDir = fileURLToPath(new URL("../../packages/", import.meta.url));
 
@@ -143,6 +144,13 @@ export function violation(pkg, spec, file = null, pkgDir = null) {
     return rel === ".." || rel.startsWith(`..${sep}`) || resolve(rel) === rel
       ? "relative import leaves the package directory"
       : null;
+  }
+  if (MODULE_PACKAGE.test(pkg)) {
+    // A module (OS-7): @axis/shell-sdk, @axis/ui, @axis/ui-editor and @axis/protocol (as types: scripts/lint/module-rules.mjs)
+    // only; never shell-core, another module, zod, electron or node:* in what it ships.
+    if (MODULE_IMPORTS.includes(spec) || TYPE_ONLY_IMPORTS.includes(spec)) return null;
+    if (spec.startsWith("node:") && !inSrc) return null;
+    return "a module imports only @axis/shell-sdk, @axis/ui, @axis/ui-editor, @axis/protocol types and its own files";
   }
   if (spec === "zod" || spec.startsWith("zod/")) return null;
   const host = hostViolation(pkg, spec, file, pkgDir);

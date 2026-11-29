@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPtyService, type ExecFn, type ExecOutcome, type ExecRequest, type PtyService } from "../src/index.js";
-import { channelPair, ManualClock, until, type ChannelPair } from "./helpers.js";
+import { afterGreeting, channelPair, ManualClock, until, type ChannelPair } from "./helpers.js";
 
 export const FAKE_GIT = "/opt/fake-git/bin/git";
 
@@ -40,8 +40,7 @@ export function fakeRig(exec: ExecFn, maxExecs?: number): { service: PtyService;
     git: { exec, gitPath: FAKE_GIT, hooksOff: "/dev/null", scratchParent, baseEnv: { PATH: "/usr/bin", GIT_ALLOW_PROTOCOL: "file", HOME: "/home/u" }, ...(maxExecs === undefined ? {} : { maxExecs }) },
   });
   service.serveControl(pair.b);
-  const replies: Array<Record<string, unknown>> = [];
-  pair.a.onMessage((m) => void replies.push(m as Record<string, unknown>));
+  const replies = afterGreeting<Record<string, unknown>>(pair);
   return {
     service, pair, clock, scratchParent, replies,
     async send(m) {

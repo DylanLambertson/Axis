@@ -4,7 +4,8 @@ import { classifyDeniedName, isValidName } from "@axis/pty-policy";
 import type { ForgeReply } from "@axis/protocol";
 import { createForgeList, forgeRequestId, type ForgeList } from "./forge-list.js";
 import { createGitExec, type GitExec } from "./git-exec.js";
-import { controlRequest, dataRequest, relayOutbound, type ControlReply, type ControlRequest, type DataReply, type ExecReply, type RelayInbound } from "./messages.js";
+import { controlRequest, dataRequest, MAX_REPORTED_CONNS, relayOutbound, type ConnReply, type ControlReply, type ControlRequest, type DataReply, type ExecReply, type RelayInbound } from "./messages.js";
+import { createConnNames } from "./conn-names.js";
 import { createEndpointHost } from "./endpoint-host.js";
 import { DEFAULT_FLOW, OutputFlow } from "./flow.js";
 import { DEFAULT_INPUT_LIMITS, inputFull as inputOver } from "./input.js";
@@ -53,8 +54,13 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
   const terminals = new Map<string, Terminal>();
   const dataChannels = new Map<Channel, string>();
   const platform = options.platform ?? process.platform;
-  const usedNames = new Set<string>();
-  const maxNames = options.maxConnNames ?? DEFAULT_MAX_CONN_NAMES;
+  // A name is spent once for the life of the service, served or retired first (DC-3b): see conn-names.ts.
+  // Never more names than one `conns` report can list: a truncated report would make the daemon end a live entry.
+  const maxConnNames = options.maxConnNames ?? DEFAULT_MAX_CONN_NAMES;
+  // An integer budget, or the bound is gone (NaN compares false). Never more names than one `conns` report can list: a truncated
+  // report would make the daemon end a live entry.
+  if (!Number.isSafeInteger(maxConnNames) || maxConnNames < 0) throw new RangeError("maxConnNames must be a non-negative integer");
+  const names = createConnNames(Math.min(maxConnNames, MAX_REPORTED_CONNS));
   const channelSubs = new Map<Channel, Disposable[]>();
   let control: Channel | undefined;
   let disposed = false;
@@ -64,7 +70,7 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
   const forge: ForgeList | undefined = options.forge === undefined ? undefined : createForgeList(options.forge, clock, platform, (m) => void sendTo(control, m));
   const endpoints = options.messagesEndpoints === undefined ? undefined : createEndpointHost(options.messagesEndpoints, { send: (m) => sendTo(control, m), clock, random: rand });
 
-  const sendTo = (ch: Channel | undefined, msg: ControlReply | DataReply | ExecReply | ForgeReply | RelayInbound): boolean => {
+  const sendTo = (ch: Channel | undefined, msg: ControlReply | ConnReply | DataReply | ExecReply | ForgeReply | RelayInbound): boolean => {
     if (ch === undefined) return false;
     try {
       ch.send(msg);
@@ -294,6 +300,7 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
       return refuseSpawn(req, "spawn_failed");
     }
     const m = parsed.data;
+    if (m.t === "drop-conn") return dropConn(m.conn);
     if (m.t === "spawn") return handleSpawn(m);
     if (m.t === "hook") return handleHook(m);
     if (m.t === "push") return handlePush(m);
@@ -309,6 +316,7 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
     if (m.t === "revoke") return revoke(t);
     if (m.t === "grant") {
       if (t.revoked) return; // monotonic: an ended terminal is never granted again
+      if (names.retired(m.conn)) return; // DC-3b: a retired name never reaches a terminal (a data attach is refused foreign_terminal)
       if (t.owner !== undefined && dataChannels.get(t.owner) !== m.conn) {
         t.owner = undefined; // re-granted to another connection
         releaseFlow(t);
@@ -368,8 +376,29 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
     }
   };
 
-  const closeChannel = (channel: Channel): void => {
+  /**
+   * DC-3b: `drop-conn`. Retire first: a port still in flight is refused, and a later grant naming it is ignored (it would otherwise
+   * take the terminal from its live viewer). Then clear every grant naming it and close its served channel (section 5).
+   */
+  const dropConn = (conn: string): void => {
+    names.retire(conn);
+    for (const t of terminals.values()) if (t.granted === conn) t.granted = undefined;
+    for (const [ch, name] of [...dataChannels]) {
+      if (name !== conn) continue;
+      closeChannel(ch, false); // the daemon asked: no conn-closed back
+      try {
+        ch.close();
+      } catch {
+        /* already closed */
+      }
+    }
+  };
+
+  const closeChannel = (channel: Channel, report = true): void => {
     const conn = dataChannels.get(channel);
+    // DC-3b: a closed name is spent for good, so a grant still in flight for it cannot take the terminal from its live viewer.
+    if (conn !== undefined) names.retire(conn);
+    if (report && conn !== undefined) sendTo(control, { t: "conn-closed", conn }); // DC-3b: the daemon frees its entry
     for (const t of terminals.values()) {
       if (t.owner === channel) {
         t.owner = undefined;
@@ -416,21 +445,28 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
         }
       }
       control = channel;
+      // DC-3b (terminal-data-broker.md 5.1): ALWAYS first, the open data channels' names (empty included), so a report lost with an
+      // earlier channel, or sent while there was none, is reconciled. The daemon may have outlived an earlier pty process, so it
+      // requires this greeting and fails closed when it is missing or malformed. The budget clamp keeps it within the report cap.
+      sendTo(channel, { t: "conns", live: [...new Set(dataChannels.values())] });
       const subs = [channel.onMessage((m) => onControl(channel, m)), channel.onClose(() => closeChannel(channel))];
       channelSubs.set(channel, subs);
       return { dispose: () => void (subs.forEach((s) => s.dispose()), closeChannel(channel)) };
     },
     serveData(channel, conn) {
-      // A name is served once for the life of the service: a `grant` that lands after its view closed cannot be claimed by a later port.
-      if (disposed || usedNames.has(conn) || usedNames.size >= maxNames) {
+      // A name is served once for the life of the service: a `grant` that lands after its view closed cannot be claimed by a later
+      // port, and a name retired before its port arrived is never served (DC-3b). Every hand-over is answered on the control channel.
+      const claim = disposed ? undefined : names.claim(conn);
+      if (claim !== "served") {
         try {
           channel.close();
         } catch {
           /* already closed */
         }
+        if (claim !== undefined) sendTo(control, { t: "conn-refused", conn, code: claim });
         return { dispose: () => undefined };
       }
-      usedNames.add(conn);
+      sendTo(control, { t: "conn-served", conn });
       dataChannels.set(channel, conn);
       const subs = [channel.onMessage((m) => onData(channel, m)), channel.onClose(() => closeChannel(channel))];
       channelSubs.set(channel, subs);
@@ -448,7 +484,7 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
       terminals.clear();
       for (const subs of channelSubs.values()) subs.forEach((d) => d.dispose());
       channelSubs.clear();
-      usedNames.clear();
+      names.clear();
       for (const ch of [...dataChannels.keys(), ...(control === undefined ? [] : [control])]) {
         try {
           ch.close();

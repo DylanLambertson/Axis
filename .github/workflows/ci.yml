@@ -286,7 +286,7 @@ jobs:
     # the required smoke job above stays install-free. It FAILS when the keyring is not reached (the tests assert the backend).
     name: Desktop app smoke (keyring)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -332,8 +332,8 @@ jobs:
       - name: Build the packages
         run: npm run build
 
-      - name: The anchor cipher and the tier-4 end-to-end, under an unlocked keyring
-        timeout-minutes: 10
+      - name: The anchor cipher, the tier-4 end-to-end and the project actions' tier-4 cases, under an unlocked keyring
+        timeout-minutes: 20
         working-directory: apps/desktop
         run: |
           set -euo pipefail
@@ -345,9 +345,11 @@ jobs:
           xvfb-run -a dbus-run-session -- bash -c 'set -euo pipefail
             printf "axis-ci-throwaway" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
             export XDG_CURRENT_DESKTOP=GNOME AXIS_SMOKE_KEYRING=unlocked
-            node --test --test-concurrency=1 smoke/anchor-cipher.test.mjs smoke/tier4.test.mjs
+            node --test --test-concurrency=1 smoke/anchor-cipher.test.mjs smoke/tier4.test.mjs smoke/projects.test.mjs
             # The abort hooks removed from the smoke bundle must make the smoke fail (review B1): E1/E2 cannot pass vacuously.
-            node ../../scripts/mutation/os-3-2b-smoke.mjs'
+            node ../../scripts/mutation/os-3-2b-smoke.mjs
+            # OS-3b: the tier-4 cases of the project actions cannot pass vacuously either (the pre-check, the T3 flip).
+            node ../../scripts/mutation/os-3b-smoke.mjs'
           # The locked case: the keyring daemon up but no unlocked login keyring: the anchor must be refused, within seconds. The
           # bus has no activatable services, so gnome-keyring's prompter cannot start and wait for an unlock nobody answers.
           export HOME="$RUNNER_TEMP/locked-home" XDG_DATA_HOME="$RUNNER_TEMP/locked-home/.local/share"
@@ -410,6 +412,8 @@ jobs:
         run: node scripts/mutation/os-3b.mjs "$PWD"
       - name: The project actions, main side (OS-3b)
         run: node scripts/mutation/os-3b-main.mjs "$PWD"
+      - name: No tasks dialog for a call the handler will refuse
+        run: node scripts/mutation/tasks-confirm.mjs "$PWD"
 
   workflow-lint:
     name: Workflow lint
