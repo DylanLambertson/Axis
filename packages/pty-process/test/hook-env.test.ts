@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { settle, until } from "../testing/helpers.js";
+import { CONNS_GREETING, settle, until } from "../testing/helpers.js";
 import { begin, GIT, gitRig, nextReq, SKIP, verifyAttempt, type GitRig } from "../testing/git.js";
 import { rig, SPEC } from "../testing/rig.js";
 
@@ -27,7 +27,8 @@ test("PTY-5-HOOK: spawn has no bind or allow flag: a spawn carrying one is refus
   }
   await settle();
   assert.equal(r.requests.length, 0);
-  assert.deepEqual(r.pair.sent.b.map((m) => (m as { code?: string }).code), ["spawn_failed", "spawn_failed", "spawn_failed"]);
+  assert.deepEqual(r.pair.sent.b[0], CONNS_GREETING);
+  assert.deepEqual(r.pair.sent.b.slice(1).map((m) => (m as { code?: string }).code), ["spawn_failed", "spawn_failed", "spawn_failed"]);
 });
 
 /** A repository with a hook planted at `<gitDir>/hooks/<name>` that records its environment and staged diff, and an attempt ready. */
