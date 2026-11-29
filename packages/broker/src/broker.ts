@@ -6,6 +6,7 @@ import { BrokerAudit, BROKER_ACTIONS } from "./audit.js";
 import { foldName } from "./lexical.js";
 import { readContained, resolveRoot, resolveTarget, writeContained, type ContainDeps, type TargetGuard } from "./contain.js";
 import { swapContained, type SwapResult } from "./swap.js";
+import { unknownEffect } from "./durable.js";
 import { buildToolEnv, type EnvGrantSource } from "./env.js";
 import { BrokerError, denied, invalid, toBrokerError } from "./errors.js";
 import type { BrokerFs } from "./fs.js";
@@ -427,7 +428,7 @@ export class ToolBroker {
       },
       swapFile: async (path, data, o) => {
         alive();
-        const r = await swapContained(contain, worktreeId, path, data, { base: o.base, maxBytes: o.maxBytes, guard: guardFor("write"), signal });
+        const r = await swapContained(contain, worktreeId, path, data, { base: o.base, maxBytes: o.maxBytes, guard: guardFor("write"), signal }).catch((e: unknown) => unknownEffect(e, stats)); // possibly-written: an effect
         stats.effects++;
         stats.bytesWritten += r.bytes;
         return r;

@@ -80,6 +80,8 @@ export function wireOfReason(reason: Reason): FilesRefusal {
     case "git-unavailable":
     case "body-not-reviewable":
     case "content-not-reviewable":
+    case "possibly-written":
+    case "temp-left":
       return new FilesRefusal("E_UNAVAILABLE");
     default: {
       const unmapped: never = reason;
