@@ -120,12 +120,15 @@ returns while the keyring works can.
   `supervisor.start()`. `store.start()` is awaited in that same chain, before the fork; it checks the folder and removes leftover
   temporary files, and asks the cipher nothing. Its resolving proves neither a secure backend nor a clean folder (start reports
   failures as closed events): the first `info` and the first file operation decide.
+  **The start is bounded** by `SECRET_START_BOUND_MS`, 120 s, the anchor's first-operation bound (`secret-answers.ts`): a
+  hung folder holds the fork at most that long; past it the fork goes ahead, `secret_start_timeout` is reported once, and the
+  start keeps running (a `put` racing a cleanup still running fails as `failed`, never lands a partial record).
 - **The routing.** Every daemon-to-main request goes `DaemonSupervisor.onRequest` to `createMainAnswers`
   (`daemon-host/src/main/answers.ts`), wired in `startMainSeam`; nothing answers `secrets.*` today. N0c-2 branches in `onRequest`:
   `secrets.*` to the store, everything else to `createMainAnswers` as now, so the answers module stays window and anchor only.
   Main answering `secrets.*` turns nothing on in the daemon: with the option absent the daemon sends none, and an unsolicited
   `secrets.result` matches no pending request.
-- **The answers.** A `secrets.*` message is parsed with `daemon-host/src/control/secrets-messages.ts` (already in `main.cjs`'s
+- **The answers** (`daemon-host/src/main/secret-answers.ts`). A `secrets.*` message is parsed with `daemon-host/src/control/secrets-messages.ts` (already in `main.cjs`'s
   graph), handed to `store.handle`, and answered with one `secrets.result` carrying the same `requestId`. The answer object is
   built fresh for each message (guarantee 7). A message that fails the schema gets no answer; the daemon times out
   (`backend_failed`). Main logs closed event names only: never a name, a secret, a path or an exception text.
