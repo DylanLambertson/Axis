@@ -5,13 +5,17 @@
 // core's table, register commands in the window's registry, and keep every module switched on until OS-4.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { screenStateOf } from "@axis/shell-core";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ModuleHost, registerModules } from "@axis/shell-sdk";
 import { CommandRegistry } from "@axis/ui";
 import { AxisFakeDaemonClient, DEMO_SCENARIO } from "@axis/shell-core/testing";
 import { App } from "../renderer/App.js";
 import { routeOf, routeTitle } from "../renderer/frame/routes.js";
-import { MODULE_FAILED, MODULE_OFF, ModuleScreen, WORKSPACE_GONE } from "../renderer/modules/ModuleScreen.js";
+import { Boundary, MODULE_FAILED, MODULE_OFF, ModuleScreen, WORKSPACE_GONE } from "../renderer/modules/ModuleScreen.js";
+import { RouteScreen, workspacesOf } from "../renderer/frame/Screens.js";
 import { moduleEnabled, moduleNavItems, modulePorts, moduleRouteTable } from "../renderer/modules/useModules.js";
 import { sampleModule } from "./fixtures/sample-module.js";
 
@@ -87,4 +91,62 @@ test("the ports: every module switched on (until OS-4), commands namespaced in t
   assert.deepEqual(await ports.send("axis.projects/1", "list", {}, new AbortController().signal, "axis.sample"), { ok: false, code: "E_POLICY_DENIED" }, "in the core's table, not in this module's manifest");
   assert.deepEqual(await ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, "axis.other"), { ok: false, code: "unavailable" }, "an unknown module reaches nothing");
   fake.dispose();
+});
+
+test("the error boundary turns a throwing view into the failure sentence, and the module screen always wraps its view in it", () => {
+  assert.deepEqual(Boundary.getDerivedStateFromError(), { broken: true });
+  const b = new Boundary({ children: "view" });
+  assert.equal(b.render(), "view");
+  b.state = { broken: true };
+  assert.match(renderToStaticMarkup(<>{b.render()}</>), new RegExp(MODULE_FAILED.replace(".", "\\.")));
+  const source = readFileSync(fileURLToPath(new URL("../../../renderer/modules/ModuleScreen.tsx", import.meta.url)), "utf8");
+  assert.match(source, /return <Boundary>\{createElement\(view/);
+  const screens = readFileSync(fileURLToPath(new URL("../../../renderer/frame/Screens.tsx", import.meta.url)), "utf8");
+  assert.match(screens, /<ModuleScreen key=\{`\$\{moduleRoute\.moduleId\}\/\$\{moduleRoute\.suffix\}\/\$\{moduleRoute\.workspaceId \?\? ""\}`\}/, "each route is its own screen and boundary");
+});
+
+test("disposing the host retires every module: off, and its commands gone from the window's registry; the app disposes it on change", async () => {
+  const commands = new CommandRegistry("other");
+  const reg = registerModules([{ ...sampleModule((ctx) => {
+    ctx.bind.route("view", () => null);
+    ctx.bind.route("ws", () => null);
+  }), manifest: { ...(sampleModule().manifest as any), contributes: { ...(sampleModule().manifest as any).contributes, commands: [{ id: "go", title: "Go" }] } } }]);
+  const host = new ModuleHost(reg.modules, modulePorts(reg, undefined, commands, () => {}, () => {}));
+  await host.use("axis.sample");
+  assert.equal(host.stateOf("axis.sample"), "active");
+  host.dispose();
+  assert.equal(host.stateOf("axis.sample"), "disabled");
+  const source = readFileSync(fileURLToPath(new URL("../../../renderer/modules/useModules.ts", import.meta.url)), "utf8");
+  assert.match(source, /useEffect\(\(\) => \(\) => host\.dispose\(\), \[host\]\);/, "a replaced host is disposed");
+  const app = readFileSync(fileURLToPath(new URL("../../../renderer/App.tsx", import.meta.url)), "utf8");
+  assert.match(app, /const onHash = \(\) => setRoute\(routeOf\(window\.location\.hash, modules\.routes\)\);/, "the hash listener routes with the module table");
+});
+
+test("a manifest title is cleaned for the rail and the route title (a private-use character is replaced)", () => {
+  const odd = registerModules([{ ...sampleModule(), manifest: { ...(sampleModule().manifest as any), contributes: { routes: [{ id: "view", title: "View" }], navItems: [{ id: "view", title: "Nav", icon: "files", route: "view" }] } } }]);
+  assert.equal(moduleNavItems(odd)[0]!.label, "Nav�");
+  assert.equal(moduleRouteTable(odd).get("m/sample/view")!.title, "View�");
+});
+
+test("a module route: only a workspace key of the snapshot (never a project id), and the service states first", async () => {
+  const snapshot = await (async () => {
+    const fake = new AxisFakeDaemonClient(DEMO_SCENARIO);
+    const { AxisDaemonApi, AxisSnapshotLoader } = await import("@axis/shell-core");
+    const s = await new AxisSnapshotLoader(new AxisDaemonApi(fake)).load({ kind: "ready" });
+    fake.dispose();
+    return s;
+  })();
+  const ws = workspacesOf(snapshot);
+  for (const p of snapshot.projects) assert.equal(ws.has(p.id), false, `project ${p.id} is not a workspace`);
+  assert.ok(snapshot.entries.every((e) => ws.has(e.key)));
+  const host = await activeHost();
+  const ready = screenStateOf({ status: { kind: "ready" }, snapshot, secureStorage: "unknown" });
+  assert.match(renderToStaticMarkup(<RouteScreen route="m/sample/view" screen={ready} snapshot={snapshot} modules={{ host, routes }} />), /Sample module view/);
+  const projectAsWorkspace = `m/sample/ws/${snapshot.projects[0]!.id}` as const;
+  assert.match(renderToStaticMarkup(<RouteScreen route={projectAsWorkspace} screen={ready} snapshot={snapshot} modules={{ host, routes }} />), new RegExp(WORKSPACE_GONE));
+  for (const status of [{ kind: "down" }, { kind: "connecting" }] as const) {
+    const html = renderToStaticMarkup(<RouteScreen route="m/sample/view" screen={screenStateOf({ status, snapshot: undefined, secureStorage: "unknown" })} snapshot={undefined} modules={{ host, routes }} />);
+    assert.doesNotMatch(html, /Sample module view/, `${status.kind}: the service state, not the module`);
+  }
+  assert.doesNotMatch(renderToStaticMarkup(<RouteScreen route="m/sample/view" screen={ready} snapshot={snapshot} />), /Sample module view/, "no modules, no module screen");
 });

@@ -20,7 +20,7 @@ function Sentence({ text }: { readonly text: string }) {
   );
 }
 
-class Boundary extends Component<{ readonly children: ReactNode }, { readonly broken: boolean }> {
+export class Boundary extends Component<{ readonly children: ReactNode }, { readonly broken: boolean }> {
   override state = { broken: false };
   static getDerivedStateFromError(): { broken: boolean } {
     return { broken: true };

@@ -57,6 +57,10 @@ suite('Axis module send (OS-14a)', () => {
 		assert.deepStrictEqual(await send('axis.files/1', 'read', { target, path: 'a.ts', reveal: true }, signal()), { ok: false, code: 'E_INVALID_ARGUMENT' }, 'the module never reveals');
 		assert.deepStrictEqual(await send('axis.files/1', 'list', { target, path: '', extra: 1 }, signal()), { ok: false, code: 'E_INVALID_ARGUMENT' });
 		assert.deepStrictEqual(await send('axis.projects/1', 'list', { any: 1 }, signal()), { ok: false, code: 'E_INVALID_ARGUMENT' });
+		assert.deepStrictEqual(await send('axis.worktrees/1', 'list', { projectId: 'proj-1', extra: 1 }, signal()), { ok: false, code: 'E_INVALID_ARGUMENT' });
+		assert.deepStrictEqual(await send('axis.files/1', 'stat', { target, path: 'a.ts', reveal: true }, signal()), { ok: false, code: 'E_INVALID_ARGUMENT' });
+		const inherited = Object.assign(Object.create({ toJSON: () => ({ target, path: 'a.ts', reveal: true }) }), { target, path: 'a.ts' });
+		assert.deepStrictEqual(await send('axis.files/1', 'read', inherited, signal()), { ok: false, code: 'E_INVALID_ARGUMENT' }, 'a non-plain prototype is refused by the core itself');
 		assert.strictEqual(c.calls.length, 0);
 		c.dispose();
 	});
@@ -73,6 +77,33 @@ suite('Axis module send (OS-14a)', () => {
 		assert.deepStrictEqual(await send('axis.files/1', 'stat', { target, path: 'a.ts' }, signal()), { ok: false, code: 'E_NOT_FOUND' });
 		c.replies.set('axis.files.stat', () => { throw new Error('daemon said /home/u/secret'); });
 		assert.deepStrictEqual(await send('axis.files/1', 'stat', { target, path: 'a.ts' }, signal()), { ok: false, code: 'E_INTERNAL' });
+		c.dispose();
+	});
+
+	test('an abort during the call cancels it, and the listener is gone once it settles', async () => {
+		let token: { isCancellationRequested: boolean } | undefined;
+		let release!: () => void;
+		const c = client();
+		(c as { request: unknown }).request = (_c: never, _m: string, _p: object, t: typeof token) => {
+			token = t;
+			return new Promise(resolve => (release = () => resolve({ entries: [] })));
+		};
+		const send = createModuleSend(c, ALL);
+		const ctl = new AbortController();
+		const listeners = new Set<unknown>();
+		const add = ctl.signal.addEventListener.bind(ctl.signal);
+		const remove = ctl.signal.removeEventListener.bind(ctl.signal);
+		(ctl.signal as { addEventListener: unknown }).addEventListener = (type: string, l: never, o: never) => (listeners.add(l), add(type, l, o));
+		(ctl.signal as { removeEventListener: unknown }).removeEventListener = (type: string, l: never) => (listeners.delete(l), remove(type, l));
+		const pending = send('axis.files/1', 'list', { target, path: '' }, ctl.signal);
+		await Promise.resolve();
+		assert.strictEqual(token?.isCancellationRequested, false);
+		assert.strictEqual(listeners.size, 1);
+		ctl.abort();
+		assert.strictEqual(token?.isCancellationRequested, true, 'the abort reached the call in flight');
+		release();
+		await pending;
+		assert.strictEqual(listeners.size, 0, 'the listener is removed');
 		c.dispose();
 	});
 
@@ -121,6 +152,11 @@ suite('Axis files readers (OS-14a)', () => {
 	test('stat and read: targetInside only for a symlink, text within the byte cap, complete exactly with its digest, binary', () => {
 		assert.deepStrictEqual(readFilesStat({ kind: 'symlink', size: 0, executable: false, version: V, sensitive: false, protectedPath: false, protectedRules: [], targetInside: false }).targetInside, false);
 		assert.throws(() => readFilesStat({ kind: 'file', size: 0, executable: false, version: V, sensitive: false, protectedPath: false, protectedRules: [], targetInside: true }), /invalid_reply/);
+		const stat = (extra: Record<string, unknown>) => ({ kind: 'file', size: 0, executable: false, version: V, sensitive: false, protectedPath: false, protectedRules: [], ...extra });
+		for (const [i, b] of [stat({ protectedPath: true }), stat({ protectedRules: ['ci'] }), stat({ protectedPath: true, protectedRules: ['x'.repeat(65)] }), stat({ version: 'A'.repeat(64) }), stat({ version: 'abc' })].entries()) {
+			assert.throws(() => readFilesStat(b), /invalid_reply/, `bad stat ${i}`);
+		}
+		assert.strictEqual(readFilesStat(stat({ protectedPath: true, protectedRules: ['ci'] })).protectedPath, true);
 		assert.deepStrictEqual(readFilesRead({ kind: 'binary', size: 9, version: V }), { kind: 'binary', size: 9, version: V });
 		const partial = readFilesRead({ kind: 'text', text: 'ab', size: 300_000, complete: false, suspicious: false, version: V });
 		assert.ok(partial.kind === 'text' && partial.complete === false && partial.size === 300_000);

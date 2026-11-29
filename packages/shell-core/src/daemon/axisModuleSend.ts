@@ -33,6 +33,12 @@ export function createModuleSend(client: IAxisDaemonClient, declared: ReadonlySe
 		if (typeof contract !== 'string' || typeof method !== 'string' || typeof params !== 'object' || params === null || Array.isArray(params)) {
 			return { ok: false, code: 'E_POLICY_DENIED' };
 		}
+		// The host hands a plain frozen copy; the core does not rely on it: a non-plain prototype (an inherited toJSON or
+		// key) is refused here too.
+		const proto = Object.getPrototypeOf(params);
+		if (proto !== Object.prototype && proto !== null) {
+			return { ok: false, code: 'E_INVALID_ARGUMENT' };
+		}
 		const pair = `${contract} ${method}`;
 		if (!(AXIS_MODULE_PAIRS as readonly string[]).includes(pair) || !declared.has(pair)) {
 			return { ok: false, code: 'E_POLICY_DENIED' };

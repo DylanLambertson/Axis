@@ -10,17 +10,21 @@
 import { cleanDisplayText } from '../workspaces/displayText.js';
 import { AxisDaemonCallError } from './axisDaemonClient.js';
 
-/** The protocol's caps (packages/protocol/src/files.ts, pinned by test/packages/files-copies.test.mjs). */
+/** The protocol's caps (packages/protocol/src/files.ts, pinned by test/packages/files-copies.test.mjs). An entry's `name` is
+ * read a little more loosely than the protocol's name schema (it takes `.git`, say): it is only sent back, and the daemon
+ * checks every path it is sent. */
 export const AXIS_FILES_PAGE = 500;
 export const AXIS_FILES_DISPLAY_NAME = 255;
 export const AXIS_FILES_TEXT_BYTES = 262_144;
 export const AXIS_FILES_RULE_LABEL = 64;
-const MAX_RULES = 4;
+export const AXIS_FILES_RULES = 4;
+const MAX_RULES = AXIS_FILES_RULES;
 const MAX_SIZE = Number.MAX_SAFE_INTEGER;
 const KINDS = ['file', 'dir', 'symlink', 'other'] as const;
 const VERSION = /^[0-9a-f]{64}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
-const CURSOR = /^f1\.[0-9a-f]{32}\.[0-9a-f]{16}\.[A-Za-z0-9_-]{0,1366}$/;
+export const AXIS_FILES_CURSOR = /^f1\.[0-9a-f]{32}\.[0-9a-f]{16}\.[A-Za-z0-9_-]{0,1366}$/;
+const CURSOR = AXIS_FILES_CURSOR;
 /** An entry name the module may send back as a later path segment: no separator, no control, format or line separator. */
 const SEGMENT = /^(?!\.\.?$)[^/\\\p{Cc}\p{Cf}\u2028\u2029]{1,255}$/u;
 

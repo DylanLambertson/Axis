@@ -19,6 +19,9 @@ const EMPTY: Readonly<Record<NavRouteId, { readonly title: string; readonly body
 
 const NOT_YET = "This is not part of this build yet.";
 
+/** The workspace ids a module route may name: the snapshot's workspace keys (never a project id). */
+export const workspacesOf = (snapshot: IAxisSnapshot | undefined): ReadonlySet<string> => new Set((snapshot?.entries ?? []).map((e) => e.key));
+
 /** The modules a route screen may show: the host and the routes it may name. */
 export interface IRouteModules {
   readonly host: ModuleHost;
@@ -29,7 +32,8 @@ export function RouteScreen({ route, screen, snapshot, modules }: { readonly rou
   const moduleRoute = modules === undefined ? undefined : moduleRouteOf(route, modules.routes);
   if (route.startsWith("m/") && (moduleRoute === undefined || modules === undefined)) return <CoreScreen route="home" screen={screen} snapshot={snapshot} />;
   if (moduleRoute !== undefined && modules !== undefined && (screen.kind === "ready" || screen.kind === "empty")) {
-    return <ModuleScreen host={modules.host} route={moduleRoute} workspaces={new Set((snapshot?.entries ?? []).map((e) => e.key))} />;
+    // Keyed by the route: another module or suffix is a new screen, with its own state and its own error boundary.
+    return <ModuleScreen key={`${moduleRoute.moduleId}/${moduleRoute.suffix}/${moduleRoute.workspaceId ?? ""}`} host={modules.host} route={moduleRoute} workspaces={workspacesOf(snapshot)} />;
   }
   return <CoreScreen route={moduleRoute === undefined ? (route as NavRouteId) : "home"} screen={screen} snapshot={snapshot} />;
 }
