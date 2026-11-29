@@ -149,3 +149,64 @@ test("a status change publishes the new status at once with no snapshot", T, () 
     assert.equal(now.data.status.kind, "degraded");
     assert.equal(now.data.snapshot, undefined);
   }));
+
+test("a load that throws publishes nothing and the polling goes on", T, async () => {
+  epoch = 1;
+  const fake = new AxisFakeDaemonClient(scenario, { latencyMs: 0 });
+  const seen: Seen[] = [];
+  let loads = 0;
+  const stop = driveDaemonData(fake, (data) => seen.push({ at: performance.now(), data, client: fake.status }), 20, () => ({
+    load: async () => {
+      if (++loads === 1) throw new Error("loader broke");
+      return { ...(await import("@axis/shell-core")).emptySnapshot(), origin: "daemon" as const };
+    },
+  }));
+  try {
+    await until(() => seen.some((s) => s.data.snapshot !== undefined), "a read after the failed one");
+    assert.ok(loads >= 2, "polling continued after the throw");
+  } finally {
+    stop();
+    fake.dispose();
+  }
+});
+
+test("reload reads again now, and a reload during a load reads again right after it", T, async () => {
+  epoch = 1;
+  const fake = new AxisFakeDaemonClient(scenario, { latencyMs: 5 });
+  const seen: Seen[] = [];
+  const driver = driveDaemonData(fake, (data) => seen.push({ at: performance.now(), data, client: fake.status }), 60_000);
+  try {
+    await until(() => seen.some((s) => s.data.snapshot !== undefined), "the first read");
+    epoch = 2;
+    driver.reload();
+    await until(() => names(seen.at(-1)!.data).includes("billing-epoch-2"), "the reloaded read");
+    const count = seen.length;
+    epoch = 3;
+    const calls = fake.calls.length;
+    driver.reload();
+    // The fake computes a reply when it answers, so wait for the load's second call: its projects answer is already made.
+    await until(() => fake.calls.length >= calls + 2, "the reload's load past its projects read");
+    epoch = 4; // only a further read can see this
+    driver.reload(); // during the load: one more read right after it
+    await until(() => names(seen.at(-1)?.data ?? { status: { kind: "down" }, snapshot: undefined }).includes("billing-epoch-4"), "the read after the load in flight");
+    await sleep(SETTLE_MS);
+    assert.ok(seen.length - count <= 2, `${seen.length - count} reads for two reloads`);
+  } finally {
+    driver();
+    fake.dispose();
+  }
+});
+
+test("a reload after dispose reads nothing", T, async () => {
+  epoch = 1;
+  const fake = new AxisFakeDaemonClient(scenario, { latencyMs: 0 });
+  const driver = driveDaemonData(fake, () => {}, 60_000);
+  await until(() => fake.calls.length > 0, "the first read");
+  await sleep(SETTLE_MS);
+  driver();
+  const calls = fake.calls.length;
+  driver.reload();
+  await sleep(SETTLE_MS);
+  assert.equal(fake.calls.length, calls);
+  fake.dispose();
+});

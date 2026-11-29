@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { CommandRegistry, cssVariables, windowTitle, type ThemeKind } from "@axis/ui";
 import { App } from "./App.js";
+import { preloadProjectClient } from "./data/bridge.js";
 import { installKeyboard, platformOf } from "./frame/keyboard.js";
 
 function applyTokens(theme: ThemeKind): void {
@@ -20,13 +21,15 @@ document.title = windowTitle();
 const platform = platformOf(navigator);
 const commands = new CommandRegistry(platform);
 installKeyboard(window, commands, platform);
+// The project actions go to main through the one bridge; each request's nonce is 16 random bytes.
+const projects = preloadProjectClient();
 
 /** Marks the page once React has committed the frame (the smoke test waits for it). */
 function Root() {
   useEffect(() => {
     document.documentElement.dataset.axisShell = "mounted";
   }, []);
-  return <App initialHash={window.location.hash} isMac={platform === "mac"} commands={commands} />;
+  return <App initialHash={window.location.hash} isMac={platform === "mac"} commands={commands} projects={projects} />;
 }
 
 const root = document.getElementById("root");
