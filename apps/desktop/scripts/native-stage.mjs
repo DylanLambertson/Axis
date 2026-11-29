@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+// The native terminal backend's pinned inputs and staging rule (OS-3p P1, docs/design/own-shell-terminal-backend.md §5 and §6).
+// Nothing here builds or loads native code: it verifies the inputs against the committed manifest and stages ONLY the approved
+// files, compared by sha256, into a private package copy. Every refusal throws; there is no fallback and no silent skip.
+//
+// - The package: `node-pty`'s version and the lock's integrity must be the manifest's (npm ci verifies the tarball against the
+//   lock; this pins the lock entry itself).
+// - The builder (for P2): the pinned Node toolchain's own node-gyp, its version and the sha256 of its package.json.
+// - The headers (for P2): a downloaded tarball is accepted only when its sha256 is the manifest's committed literal.
+// - Staging: package.json and the top-level lib/*.js (no tests, no maps), plus exactly the manifest's native files for the target
+//   platform, each compared by sha256 before it is copied, the helper made executable. A platform the manifest does not list, or
+//   lists as "unpromoted" (linux-x64 until its first build is promoted, §5), refuses. The output directory must not exist yet,
+//   so no stale or unlisted file can sit beside the staged ones.
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+export class NativeInputError extends Error {}
+const refuse = (why) => {
+  throw new NativeInputError(why);
+};
+export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/** The manifest, with its shape checked (a malformed manifest refuses: every later check reads it). */
+export function readManifest(path) {
+  const m = JSON.parse(readFileSync(path, "utf8"));
+  if (m?.package?.name !== "node-pty" || typeof m.package.version !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(m.package.integrity ?? "")) refuse("manifest: package");
+  if (!HEX64.test(m?.headers?.sha256 ?? "") || typeof m.headers.file !== "string") refuse("manifest: headers");
+  if (m?.builder?.name !== "node-gyp" || typeof m.builder.version !== "string" || !HEX64.test(m.builder.packageJsonSha256 ?? "")) refuse("manifest: builder");
+  for (const [key, files] of Object.entries(m?.native ?? {})) {
+    if (files === "unpromoted") continue;
+    if (!Array.isArray(files) || files.length === 0) refuse(`manifest: native ${key}`);
+    for (const f of files) if (typeof f?.path !== "string" || f.path.includes("..") || f.path.startsWith("/") || !HEX64.test(f.sha256 ?? "")) refuse(`manifest: native ${key} entry`);
+  }
+  return m;
+}
+
+/** The lock's node-pty entry and the installed package are exactly the manifest's version and integrity. */
+export function verifyPackage({ manifest, lock, pkgDir }) {
+  const entry = lock?.packages?.["node_modules/node-pty"];
+  if (entry === undefined) refuse("lock: no node-pty entry");
+  if (entry.version !== manifest.package.version) refuse("lock: node-pty version");
+  if (entry.integrity !== manifest.package.integrity) refuse("lock: node-pty integrity");
+  const installed = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+  if (installed.name !== "node-pty" || installed.version !== manifest.package.version) refuse("installed: node-pty version");
+}
+
+/** The pinned toolchain's node-gyp: the manifest's version, and its package.json is byte for byte the manifest's. */
+export function verifyBuilder({ manifest, nodeRoot }) {
+  const pj = join(nodeRoot, manifest.builder.path, "package.json");
+  if (!existsSync(pj)) refuse("builder: missing");
+  const bytes = readFileSync(pj);
+  if (JSON.parse(bytes.toString("utf8")).version !== manifest.builder.version) refuse("builder: version");
+  if (sha256(bytes) !== manifest.builder.packageJsonSha256) refuse("builder: package.json hash");
+}
+
+/** A downloaded headers tarball is accepted only against the committed literal (never a hash fetched next to it). */
+export function verifyHeaders({ manifest, bytes }) {
+  if (sha256(bytes) !== manifest.headers.sha256) refuse("headers: sha256");
+}
+
+const runtimeFiles = (pkgDir) => [
+  "package.json",
+  ...readdirSync(join(pkgDir, "lib"))
+    .filter((n) => n.endsWith(".js") && !n.endsWith(".test.js") && statSync(join(pkgDir, "lib", n)).isFile())
+    .sort()
+    .map((n) => `lib/${n}`),
+];
+
+/**
+ * Stage the private package copy for `platform-arch` into `outDir` (which must not exist). `nativeDir` holds the native files at
+ * the manifest's paths (the installed package for the macOS prebuilds; P2's build output for Linux). Returns what was staged.
+ */
+export function stageNative({ manifest, pkgDir, nativeDir = pkgDir, outDir, platform, arch }) {
+  const key = `${platform}-${arch}`;
+  const files = manifest.native[key];
+  if (files === undefined) refuse(`stage: ${key} is not a supported platform`);
+  if (files === "unpromoted") refuse(`stage: ${key} has no promoted native build yet`);
+  if (existsSync(outDir)) refuse("stage: the output directory already exists");
+  // Every native file is checked before anything is written.
+  const checked = files.map((f) => {
+    const from = join(nativeDir, f.path);
+    if (!existsSync(from)) refuse(`stage: missing ${f.path}`);
+    const bytes = readFileSync(from);
+    if (sha256(bytes) !== f.sha256) refuse(`stage: ${f.path} does not match its sha256`);
+    return { ...f, bytes };
+  });
+  const staged = [];
+  for (const rel of runtimeFiles(pkgDir)) {
+    mkdirSync(dirname(join(outDir, rel)), { recursive: true });
+    copyFileSync(join(pkgDir, rel), join(outDir, rel));
+    staged.push({ path: rel, sha256: sha256(readFileSync(join(outDir, rel))) });
+  }
+  for (const f of checked) {
+    const to = join(outDir, f.path);
+    mkdirSync(dirname(to), { recursive: true });
+    copyFileSync(join(nativeDir, f.path), to);
+    // Compared again AFTER the copy: what is staged is the approved bytes.
+    if (sha256(readFileSync(to)) !== f.sha256) refuse(`stage: ${f.path} changed while it was copied`);
+    chmodSync(to, f.executable === true ? 0o755 : 0o644);
+    staged.push({ path: f.path, sha256: f.sha256, executable: f.executable === true });
+  }
+  return staged;
+}

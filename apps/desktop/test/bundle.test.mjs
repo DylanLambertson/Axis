@@ -142,6 +142,13 @@ test("@axis/daemon-host exports exactly its root, ./main, ./entry, ./signal-guar
   assert.equal(pkg.exports["./entry"].default, "./dist/src/entry.js");
 });
 
+// OS-3p: the native backend's package reaches NO bundle until its loader lands (P4), and then only the pty entry's.
+test("no bundle reaches node-pty yet", () => {
+  for (const [name, m] of Object.entries(meta)) {
+    assert.deepEqual(Object.keys(m.inputs).filter((i) => /node_modules\/node-pty\//.test(i)), [], `the ${name} bundle reaches node-pty`);
+  }
+});
+
 test("the forked files reach only their guard, and load their entry bundle by import()", () => {
   for (const name of ["daemon", "pty"]) {
     const inputs = Object.keys(meta[name].inputs).filter((i) => !i.startsWith("<"));

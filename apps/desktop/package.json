@@ -27,6 +27,7 @@
     "@axis/ui-editor": "0.0.0",
     "@xterm/xterm": "6.0.0",
     "monaco-editor": "0.57.0",
+    "node-pty": "1.1.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

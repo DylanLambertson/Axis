@@ -1,0 +1,31 @@
+{
+  "comment": "OS-3p (docs/design/own-shell-terminal-backend.md §5): every expected value the native staging and build check. A change is a reviewed commit.",
+  "package": {
+    "name": "node-pty",
+    "version": "1.1.0",
+    "integrity": "sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg=="
+  },
+  "headers": {
+    "file": "node-v45.3.2-headers.tar.gz",
+    "url": "https://electronjs.org/headers/v45.3.2/node-v45.3.2-headers.tar.gz",
+    "sha256": "34a9cbe0cb9851b657b676fef9ce3913d0bf9ff8fe29a84f405ad3836e612493"
+  },
+  "builder": {
+    "name": "node-gyp",
+    "version": "12.4.0",
+    "path": "lib/node_modules/npm/node_modules/node-gyp",
+    "packageJsonSha256": "be870d036a73791dab2e00cdfad8090548ef20c5490846641e3d7899261dc901"
+  },
+  "runtimeFiles": ["package.json", "lib/*.js"],
+  "native": {
+    "darwin-arm64": [
+      { "path": "prebuilds/darwin-arm64/pty.node", "sha256": "e6457d66f45af3facd02920a5b212164e80fe0bb758afe6e6eab1eceeba3fc9a" },
+      { "path": "prebuilds/darwin-arm64/spawn-helper", "sha256": "21c589109bca43e287df884f3c34ab888033a83927ea7d273949ac5030583f26", "executable": true }
+    ],
+    "darwin-x64": [
+      { "path": "prebuilds/darwin-x64/pty.node", "sha256": "edab585d5c5c7bf35143a7a53b7d72652e90723b5f9635dfd55b2333f7069198" },
+      { "path": "prebuilds/darwin-x64/spawn-helper", "sha256": "46a4455777c6122d7e71cd706ea4b37b19bedd297684be8b6dabb833ff2a3965", "executable": true }
+    ],
+    "linux-x64": "unpromoted"
+  }
+}
