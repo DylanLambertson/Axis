@@ -2,6 +2,7 @@
 import { PTY_ENV_GH, PTY_ENV_GIT, PTY_ENV_SCRATCH, readPtyExecConfig } from "./config.js";
 import { defaultEndpointDir, type EndpointHostConfig } from "./endpoint-host.js";
 import { createNodeExec } from "./exec-node.js";
+import { LIMITS } from "./messages.js";
 import { adaptMessagePort, type MessagePortLike } from "./port-adapter.js";
 import type { SpawnFn } from "./ports.js";
 import { createPtyService, type PtyService, type PtyServiceOptions } from "./service.js";
@@ -48,7 +49,7 @@ export interface PtyEntryTimers {
   set(fn: () => void, ms: number): unknown;
   clear(handle: unknown): void;
 }
-const MAX_CONN_CHARS = 128;
+const MAX_CONN_CHARS = LIMITS.idChars; // the schema's own id bound: a longer name would void every report naming it
 const DEBUG_FLAG = /^--(?:inspect|debug|remote-debugging)/i;
 
 export interface PtyParentPortLike {

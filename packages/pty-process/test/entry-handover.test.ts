@@ -44,6 +44,9 @@ function control() {
   const pair = nodePair();
   let closed = false;
   pair.a.on("close", () => void (closed = true));
+  // The daemon's end reads its channel, as the real one does: a new control channel first hears `conns` (DC-3b), and a Node port
+  // withholds its `close` event while a message it has never read is queued on it.
+  pair.a.on("message", () => undefined);
   return { pair, port: electronShaped(pair.b), closed: () => closed };
 }
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPtyService, type ExecFn, type ExecRequest, type ForgeListConfig, type PtyService } from "../src/index.js";
 import { pipeExec } from "./exec.js";
-import { channelPair, ManualClock, until, type ChannelPair } from "./helpers.js";
+import { afterGreeting, channelPair, ManualClock, until, type ChannelPair } from "./helpers.js";
 
 /** TEST ONLY. A real `gh` version line. */
 export const GH_VERSION_OK = 'process.stdout.write("gh version 2.45.0 (2024-03-04)\\nhttps://github.com/cli/cli/releases/tag/v2.45.0\\n");';
@@ -79,8 +79,7 @@ export function forgeRig(opts: { list?: string; version?: string; exec?: (inner:
     forge: { exec: opts.exec === undefined ? inner : opts.exec(inner, ghPath), ghPath, scratchParent, baseEnv: opts.baseEnv ?? { PATH: "/usr/bin:/bin", HOME: dir }, ...opts.config },
   });
   service.serveControl(pair.b);
-  const replies: Array<Record<string, unknown>> = [];
-  pair.a.onMessage((m) => void replies.push(m as Record<string, unknown>));
+  const replies = afterGreeting<Record<string, unknown>>(pair);
   return {
     service, pair, clock, dir, scratchParent, ghPath, ghLog, execs, replies,
     runs: () => readFileSync(ghLog, "utf8").split("\n").filter((l) => l !== "").map((l) => JSON.parse(l) as { args: string[]; pid: number; cwd: string }),
