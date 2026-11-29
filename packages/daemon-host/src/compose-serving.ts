@@ -52,9 +52,7 @@ import { createTaskStart } from "./tasks/start.js";
 import { createTasksContentHooks } from "./tasks/confirm.js";
 import type { TasksService } from "./tasks/service.js";
 import { createProvidersHandlers } from "./handlers/providers.js";
-import { FilesCallLimit } from "./bindings/files-admission.js";
-import { createFilesService } from "./bindings/files.js";
-import { createFilesAuditSink, createFilesHandlers } from "./handlers/files.js";
+import { createFilesServing } from "./files-serving.js";
 import { createReviewAuditSink } from "./handlers/review-audit.js";
 import { createReviewHandlers } from "./handlers/review.js";
 import { ReviewedTrees } from "./handlers/review-store.js";
@@ -234,8 +232,8 @@ export function registerServing(registrar: HandlerRegistrar, services: HostServi
   }
   // DC-1a PR 5b: axis.files/1 only when the composition kept it (Linux, files-compose.ts). One daemon-wide call limit.
   if (services.served.includes(FILES_CONTRACT)) {
-    const files = createFilesService({ journal, limit: new FilesCallLimit(), platform: config.platform, uid: typeof process.getuid === "function" ? process.getuid() : undefined });
-    registrar.register(FILES_CONTRACT, FILES_VERSION, createFilesHandlers({ files, audit: createFilesAuditSink({ append: (e) => (audit.append(e), services.anchors.noteWrite()) }) }));
+    const files = createFilesServing({ journal, platform: config.platform, uid: typeof process.getuid === "function" ? process.getuid() : undefined, audit, noteWrite: () => services.anchors.noteWrite() });
+    registrar.register(FILES_CONTRACT, FILES_VERSION, files.handlers);
   }
   registrar.register(
     REVIEW_CONTRACT,

@@ -4,10 +4,8 @@
 import type { TestContext } from "node:test";
 import { AuditLog, openDatabase } from "@axis/audit";
 import { Daemon, MemoryIdempotencyStore, memoryPair, protocolRegistry, type ContractRegistry, type Identity, type IdentityVerifier } from "@axis/daemon";
-import { FilesCallLimit } from "../src/bindings/files-admission.js";
 import type { BrokerFs } from "../src/bindings/files-fs.js";
-import { createFilesService } from "../src/bindings/files.js";
-import { createFilesAuditSink, createFilesHandlers } from "../src/handlers/files.js";
+import { createFilesServing } from "../src/files-serving.js";
 import { HOST_PAYLOAD_ALLOWLIST } from "../src/host.js";
 import { InMemoryTrustRegistry, RuleTablePolicy } from "../src/index.js";
 import type { PluginGrantReader } from "../src/policy/rule-table-policy.js";
@@ -19,6 +17,10 @@ export interface PipelineOptions {
   readonly plugins?: PluginGrantReader;
   /** The contract registry the daemon serves from; files handlers are registered only when it offers axis.files. */
   readonly registry?: ContractRegistry;
+  /** The audit writer throws, as a full disk would. */
+  readonly failAudit?: boolean;
+  /** RuleTablePolicy's method sets (a test that puts files methods into a plugin set). */
+  readonly sets?: Readonly<Record<string, readonly string[]>>;
 }
 export const C = "axis.files";
 /** The attestation is "<actor>#<connection>#<clientKind>". */
@@ -35,12 +37,15 @@ export function setup(t: TestContext, o: PipelineOptions = {}) {
   const w = world();
   const db = openDatabase(":memory:");
   const audit = new AuditLog(db, { payloadAllowlist: HOST_PAYLOAD_ALLOWLIST });
-  const limit = new FilesCallLimit();
-  const files = createFilesService({ journal: w.journal, limit, platform: "linux", uid: process.getuid?.(), ...(o.fs === undefined ? {} : { fs: o.fs }) });
+  let noteWrites = 0;
+  // The host's own assembly (one limit per host), over a writer the test may make fail.
+  const writer = { append: (e: Parameters<AuditLog["append"]>[0]) => (o.failAudit === true ? (() => { throw new Error("disk full"); })() : audit.append(e)) };
+  const serving = createFilesServing({ journal: w.journal, platform: "linux", uid: process.getuid?.(), audit: writer, noteWrite: () => void noteWrites++, ...(o.fs === undefined ? {} : { fs: o.fs }) });
+  const limit = serving.limit;
   const trust = new InMemoryTrustRegistry();
   trust.set({ windowId: "win-1" }, true);
-  const daemon = new Daemon({ identity: verifier, audit: { append: () => undefined }, registry: o.registry ?? protocolRegistry, idempotency: new MemoryIdempotencyStore(), policy: new RuleTablePolicy(trust, undefined, o.plugins) });
-  if ((o.registry ?? protocolRegistry).versions(C).includes(1)) daemon.register(C, 1, createFilesHandlers({ files, audit: createFilesAuditSink(audit) }));
+  const daemon = new Daemon({ identity: verifier, audit: { append: () => undefined }, registry: o.registry ?? protocolRegistry, idempotency: new MemoryIdempotencyStore(), policy: new RuleTablePolicy(trust, undefined, o.plugins, ...(o.sets === undefined ? [] : [o.sets])) });
+  if ((o.registry ?? protocolRegistry).versions(C).includes(1)) daemon.register(C, 1, serving.handlers);
   const ports: { close(): void }[] = [];
   t.after(() => {
     daemon.stop();
@@ -56,5 +61,5 @@ export function setup(t: TestContext, o: PipelineOptions = {}) {
     return c;
   };
   const reveals = () => audit.list().filter((e) => e.action === "files.reveal");
-  return { ...w, audit, limit, connect, reveals };
+  return { ...w, audit, limit, connect, reveals, noteWrites: () => noteWrites };
 }

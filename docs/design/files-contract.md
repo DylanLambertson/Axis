@@ -53,8 +53,10 @@ own registry for each call instead:
   - **Fail closed** with `E_NOT_FOUND` `not_found`: a legacy row without a binding (`commonDir` or `gitDirId` null, from
     before schema v11); a binding that reads `not_a_repository` (the path's `.git` is gone, is a symlink, is not owned by
     this user, or is a FILE: a project registered at a linked worktree has no binding); a bare repository.
-  - `E_UNAVAILABLE`: the binding could not be read in time (2 s), or the platform has none (Windows in v1). Workspace
-    admission needs the project's binding too, so on Windows v1 serves no files target at all.
+  - `E_UNAVAILABLE`: the binding could not be read in time (2 s).
+  - **Served on Linux only (a spec change made with DC-1a PR 5b).** The host serves `axis.files/1` only where the root can
+    be anchored (Linux, `files-compose.ts`); on macOS and Windows the contract is not served at all, so `hello` does not
+    offer it and a call answers `E_METHOD_NOT_FOUND`. Admission also refuses any other platform (`E_UNAVAILABLE`).
   - A project registered at a linked worktree is therefore not readable as `{ projectId }` in v1. Its files are readable
     through a workspace target, or by registering the main checkout itself.
 - **Workspace admission: the project's repository, not the pathname.** For `{ workspaceId }` the host reads the workspace
@@ -85,7 +87,8 @@ own registry for each call instead:
   - the final check runs through the same descriptors.
 
   Containment stays in the broker; repository identity stays in host admission; the two meet only at the anchor.
-- **macOS: path-based, and said so (RR-105).** Node has no descriptor-relative lookup on macOS, so there the checks are
+- **macOS, if it is ever served: path-based, and said so (RR-105).** Not served in v1 (above). Node has no
+  descriptor-relative lookup on macOS, so there the checks would be
   the two binding and membership checks around the call, on paths. A persistent replacement is refused. A swap-and-restore
   of the whole root around one call is not: a local process with the user's rights that moves the repository away and back
   within one call can make one reply carry another repository's content under this target. That process could read that
@@ -148,7 +151,7 @@ opened descriptor itself:
   - A special child (FIFO, socket, device) is described from the parent-handle `lstat` only; nothing opens it.
   - If `/proc/self/fd` cannot be used (or `fdPath()` reports nothing), `list` refuses with `E_UNAVAILABLE`. It does not fall
     back to path checks.
-- **macOS and Windows:** Node offers no handle-relative enumeration there. `list` opens the directory by path with
+- **macOS and Windows, if they are ever served (not in v1, section 2):** Node offers no handle-relative enumeration there. `list` opens the directory by path with
   `O_NOFOLLOW` and checks the handle's identity. It enumerates by path and checks the handle's identity and real path
   again after the last entry.
   - **Residual (stated, not claimed away):** a swap-and-restore of the directory between those checks can show names and
