@@ -2,7 +2,7 @@
 // The bundle (scripts/bundle.mjs, run by the test script before this): what dist/app holds and what each bundle reaches.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -225,4 +225,30 @@ test("the test-only check fails for each way the conformance list could reach a 
   assert.ok(testOnlyInputs(bypass.metafile).length > 0, "a relative import around the exports map: caught");
   const clean = await probe('import { createMainSecrets } from "@axis/daemon-host/main"; console.log(typeof createMainSecrets);');
   assert.deepEqual(testOnlyInputs(clean.metafile), [], "the production subpath alone passes");
+});
+
+test("the renderer is an ES module with code splitting: the page loads it as a module script and a dynamic import is its own chunk", async () => {
+  const { rendererBuildOptions } = await import("../scripts/bundle.mjs");
+  const html = readFileSync(join(out, "renderer", "index.html"), "utf8");
+  assert.match(html, /<script type="module" src="\.\/renderer\.js"><\/script>/);
+  assert.equal(html.match(/<script\b/g)?.length, 1, "one script element, no inline script");
+  const outputs = Object.keys(meta.renderer.outputs).map((o) => o.split("\\").join("/"));
+  assert.ok(outputs.some((o) => o.endsWith("renderer/renderer.js")), "the entry keeps its name");
+  assert.deepEqual(outputs.filter((o) => o.includes("/chunks/")), [], "the product has no dynamic import yet, so no chunk");
+  const work = mkdtempSync(join(tmpdir(), "axis-renderer-split-"));
+  try {
+    const src = join(work, "src");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(join(src, "lazy.js"), 'export const value = "only-in-the-chunk";\n');
+    writeFileSync(join(src, "main.js"), 'import("./lazy.js").then((m) => console.log(m.value));\n');
+    const r = await build({ ...rendererBuildOptions(join(work, "page"), join(src, "main.js")), logLevel: "silent" });
+    const files = Object.keys(r.metafile.outputs).map((o) => o.split("\\").join("/"));
+    const chunk = files.filter((f) => /\/chunks\/lazy-[A-Z0-9]+\.js$/.test(f));
+    assert.equal(chunk.length, 1, files.join(", "));
+    assert.doesNotMatch(readFileSync(join(work, "page", "renderer.js"), "utf8"), /only-in-the-chunk/, "the chunk's code is not in the entry");
+    assert.match(readFileSync(join(work, "page", "renderer.js"), "utf8"), /import\("\.\/chunks\/lazy-[A-Z0-9]+\.js"\)/, "the entry loads it by a relative dynamic import");
+    assert.equal(r.metafile.outputs[Object.keys(r.metafile.outputs).find((o) => o.endsWith("renderer.js"))].entryPoint !== undefined, true);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 });

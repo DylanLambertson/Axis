@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // Bundles the own shell with the pinned esbuild into dist/app: main.cjs, preload.cjs, daemon.cjs and pty.cjs (Node, CommonJS, Electron
-// external), renderer/renderer.js (browser, one classic script), the page and its stylesheet, and the notices:
+// external), renderer/renderer.js (browser, an ES module; a dynamic import is its own file under renderer/chunks/), the page and its stylesheet, and the notices:
 // THIRD-PARTY-NOTICES.txt (generated from the lockfile, scripts/notices.mjs) and, when the Electron runtime is
 // installed, its LICENSES.chromium.html (the Chromium licences), which ship next to the app.
 //   node scripts/bundle.mjs [--out <dir>] [--smoke] [--dev]   (--dev: the development bundle in dist/dev-app)
@@ -14,6 +14,36 @@ export const appDir = dirname(dirname(fileURLToPath(import.meta.url)));
 /** The Chromium licence file inside the installed Electron runtime (absent when the runtime was not downloaded). */
 export function chromiumLicences(root = appDir) {
   return join(root, "..", "..", "node_modules", "electron", "dist", "LICENSES.chromium.html");
+}
+
+/**
+ * The renderer's esbuild options: the one place they live, so the module smoke (smoke/modules.test.mjs) builds its fixture
+ * exactly as the product is built. An ES module with code splitting: a dynamic import() becomes its own chunk under
+ * `chunks/`, loaded only when called (the module table's loaders, OS-7); same-origin module scripts under the page's CSP
+ * (script-src 'self').
+ */
+export function rendererBuildOptions(outdir, entry) {
+  return {
+    bundle: true,
+    metafile: true,
+    logLevel: "warning",
+    legalComments: "linked",
+    sourcemap: false,
+    absWorkingDir: appDir,
+    platform: "browser",
+    format: "esm",
+    splitting: true,
+    target: "chrome140",
+    jsx: "automatic",
+    define: { "process.env.NODE_ENV": '"production"' },
+    minify: true,
+    // A module is strict already; the directive stays first in every file so the strictness check reads the same.
+    banner: { js: '"use strict";' },
+    entryPoints: { renderer: entry },
+    outdir,
+    entryNames: "[name]",
+    chunkNames: "chunks/[name]-[hash]",
+  };
 }
 
 /** Builds everything into `out`; returns esbuild's metafiles by bundle name. */
@@ -40,21 +70,7 @@ export async function bundle(out = join(appDir, "dist", "app"), { smoke = false,
     meta[name] = (await build({ ...node, entryPoints: [join(appDir, dir, `${name}-main.ts`)], outfile: join(out, `${name}.cjs`), external: ["electron", `./${name}-entry.cjs`] })).metafile;
     meta[`${name}Entry`] = (await build({ ...node, entryPoints: [join(appDir, dir, `${name}-entry.ts`)], outfile: join(out, `${name}-entry.cjs`) })).metafile;
   }
-  meta.renderer = (
-    await build({
-      ...common,
-      platform: "browser",
-      format: "iife",
-      target: "chrome140",
-      jsx: "automatic",
-      define: { "process.env.NODE_ENV": '"production"' },
-      minify: true,
-      // A classic script is sloppy by default: `this` in a plain function would be the window.
-      banner: { js: '"use strict";' },
-      entryPoints: [join(appDir, "renderer", dev ? "dev-main.tsx" : "main.tsx")],
-      outfile: join(out, "renderer", "renderer.js"),
-    })
-  ).metafile;
+  meta.renderer = (await build(rendererBuildOptions(join(out, "renderer"), join(appDir, "renderer", dev ? "dev-main.tsx" : "main.tsx")))).metafile;
   copyFileSync(join(appDir, "renderer", "index.html"), join(out, "renderer", "index.html"));
   copyFileSync(join(appDir, "renderer", "shell.css"), join(out, "renderer", "shell.css"));
   copyFileSync(join(appDir, "THIRD-PARTY-NOTICES.txt"), join(out, "THIRD-PARTY-NOTICES.txt"));
