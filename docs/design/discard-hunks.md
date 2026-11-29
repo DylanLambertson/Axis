@@ -1,8 +1,12 @@
 # Discarding hunks, and undoing a discard (DC-4)
 
-Status: contract note for ticket DC-4 (`docs/design/own-shell-plan.md`), round 3, for review before any code. NEW methods
-in `axis.worktrees/1`: `discardHunks`, `restoreBackup`, `releaseBackup`, and the recovery reads `discardOperations` and
-`discardOperation`.
+Status: contract note for ticket DC-4 (`docs/design/own-shell-plan.md`), round 4, for review before any code.
+
+NEW methods in `axis.worktrees/1`:
+- `discardHunks`;
+- `restoreBackup`;
+- `releaseBackup` (tier 4);
+- the recovery reads `discardOperations` and `discardOperation`.
 
 Prerequisites:
 - **DC-1a's anchored root and workspace admission** (`docs/design/files-contract.md` sections 2 and 3.8), implemented and
@@ -10,9 +14,11 @@ Prerequisites:
 - **DC-4a, a durable swap in `@axis/broker`** (section 0), its own PR with its own review.
 
 Decisions recorded with the master session (2026-11-28):
-- tier 2 with project trust, under the conditions of section 7;
+- tier 2 with project trust for the discard and the restore, under the conditions of section 7;
+- tier 4 (native, request-bound confirmation) for `releaseBackup`, which destroys an undo;
 - the undo and the recovery reads are in scope, and all the methods are served only together;
-- a selected cut hunk needs the REV-1 acknowledgement.
+- a selected cut hunk needs the REV-1 acknowledgement;
+- a scanner finding does not refuse (section 9.2).
 
 ## 0. Prerequisite DC-4a: a durable swap
 
@@ -31,31 +37,30 @@ sequence exactly:
   - a missing temp-file sync, or one after the rename;
   - a missing directory sync, or one before the rename.
 - The pre-rename sync failure and the post-rename directory-sync failure are tested separately.
-- On macOS, `fsync` does not flush the drive cache (`F_FULLFSYNC` is not reachable from Node for these files), so a
-  power loss can undo the working-tree replacement there. The backup is unaffected (section 9). This is part of RR-103.
+- On macOS, `fsync` does not flush the drive cache, so a power loss can undo the working-tree replacement there. The
+  backup is unaffected (section 9). This is part of RR-103.
 - The composer's writes get the same durability; that behaviour change is reviewed in DC-4a.
 
 ## 1. Why
 
 The Changes module v1 (OS-15) offers **-** per hunk. DC-2 gave the identities (`fileId`, `versionId`, `hunkId`) and the
 proven applier. Missing are a backed-up, journalled working-tree write of exactly the selected hunks, an undo, and a way to
-find an interrupted operation. The whole-file `axis.worktrees/1.discard` is in the contract but not served
-(`handlers/worktrees.ts`, `notServed`).
+find an interrupted operation. The whole-file `axis.worktrees/1.discard` is in the contract but not served.
 
 ## 2. The methods
 
 ```text
 discardHunks { id, head, selection: [ { fileId, versionId, hunkIds, acknowledgedHunkIds? } ] }   (write, tier 2, project)
-  -> { operationId, discarded: [ { fileId, hunkIds } ], lostChange: [fileId] }
+  -> { operationId, discarded: [ { fileId, hunkIds } ], lostChange: [fileId], secretInBackup: boolean }
 restoreBackup { id, operationId, fileIds, acceptUncertain?: true }                                 (write, tier 2, project)
   -> { operationId (the restore's), restored: [fileId], lostChange: [fileId] }
-releaseBackup { id, operationId }                                                                  (write, tier 2, project)
-  -> { released: true }
+releaseBackup { id, operationId, approval? }                                         (destructive, tier 4, native confirm)
+  -> { released: true, compacted: boolean }
 discardOperations { id, cursor? }                                                                  (read, tier 0)
   -> { operations: [ Summary ], nextCursor? }
 discardOperation { id, operationId }                                                               (read, tier 0)
-  -> { summary: Summary, files: [ { fileId, state } ] }
-Summary = { operationId, kind: "discard" | "restore", state, sourceOperationId?, fileCount, counts: { <state>: n } }
+  -> { summary: Summary, files: [ { fileId, state, consistentWith?, observedAt? } ] }
+Summary = { operationId, kind, state, sourceOperationId?, fileCount, counts, secretInBackup, released }
 ```
 
 - **Identities.** `id` is the workspace. The selection's ids are those of `axis.review/1.hunks`. A restore and a release
@@ -64,215 +69,286 @@ Summary = { operationId, kind: "discard" | "restore", state, sourceOperationId?,
   - `selection`: 1 to 200 unique `fileId`s, each with 1 to 200 unique `hunkIds`; `acknowledgedHunkIds` is a subset; at
     most 2,000 ids.
   - `fileIds`: 1 to 200, unique.
-  - `discardOperations`: at most 50 summaries a page, newest first, with an opaque cursor (the journal sequence of the last
-    summary, bound to the workspace), so EVERY retained operation is reachable.
-  - `discardOperation`: one operation with at most 200 files.
-- **Message budget.** A summary is at most 12 values; a 50-summary page is under 700 values. A detail is under 700 values.
-  Both are far inside the 10,000-value and 1 MiB walk. The maximum page and the maximum detail are pinned through the
-  real dispatch and client validation. Every candidate reply and error detail is checked before any effect.
-- **Callers.** User only: `userRule(2, "project")` for the writes and `userRule(0)` for the reads, and each handler also
-  refuses a non-user actor (`E_NOT_FOUND`). All join `PLUGIN_DENY_METHODS` and stay outside `WEB_ALLOWED`. None has a
-  composer, CLI or messaging route. No reply carries a path.
-- **Idempotency.** The three writes require an idempotency key (section 10).
+  - `discardOperations`: at most 50 summaries a page, newest first, with an opaque cursor bound to the workspace, so every
+    retained operation is reachable.
+  - `discardOperation`: at most 200 files, each with at most 5 values; the whole detail is under 1,300 values.
+- **Message budget.** All replies are far inside the 10,000-value and 1 MiB walk. The maximum page and the maximum detail
+  are pinned through the real dispatch and client validation. Every candidate reply and error detail is checked before
+  any effect.
+- **Callers.** User only. The policy rows are:
+  - `userRule(2, "project")` for the discard and the restore;
+  - `userRule(4)` for the release: the native confirmation, the `approval` retry reference, idempotency required, as
+    `finalise` and `remove`;
+  - `userRule(0)` for the reads.
+
+  Each handler also refuses a non-user actor (`E_NOT_FOUND`). All join `PLUGIN_DENY_METHODS` and stay outside
+  `WEB_ALLOWED`. None has a composer, CLI or messaging route. No reply carries a path or backup bytes.
 
 ## 3. `discardHunks`: binding and freshness
 
 A new review round per call, as `build`. Each check refuses the whole call before anything is written:
 
 1. **Head and branch:** `head_moved`, `not_head`.
-2. **Version:** `file_not_found`, `selection_stale`. A version mismatch and an id that is not a hunk of this round are
-   both `selection_stale`.
+2. **Version:** `file_not_found`, `selection_stale`.
 3. **Kind:** a modified regular text file with hunks (`no_hunks` otherwise). `not_hunk_discardable` refuses:
    - a rename, an add, a delete, a mode change or a type change;
    - a symlink or a submodule;
    - an unusable path or a content filter (`unsafe_path`, `filtered_path`).
 4. **Raw round trip:** `hash-object --no-filters` of the worktree file equals the round's `newOid`, else
-   `unsupported_conversion` (`core.autocrlf`, `eol`, `ident`, `working-tree-encoding`). The CAS stays on raw bytes.
+   `unsupported_conversion` (`core.autocrlf`, `eol`, `ident`, `working-tree-encoding`).
 5. **Acknowledgement:** every selected `truncated` hunk is in `acknowledgedHunkIds`, else `truncated_hunk` (section 6).
 6. **Not during a run:** `run_active`.
-7. **Storage budget:** section 9's quotas, else `backup_quota`.
-8. **Under the project mutex,** from the backup through the final transaction. The project trust ticket is spent inside
-   the mutex.
+7. **Live admission** (section 10.1): no unresolved operation in the workspace, else it is settled first or `operation_busy`.
+8. **Capacity:** the quotas and the daemon-wide backup admission of section 9.3, else `backup_quota` or
+   `E_UNAVAILABLE`.
+9. **Under the project mutex,** from the backup through the final transaction. The project trust ticket is spent inside
+   it.
 
 ## 4. What is written, and where
 
 - **The complement, a new core operation.** `ReviewSession.discardPlan(path, hunkIds, { acknowledged })` returns
   `applyHunks(old, hunks, all minus S)`.
-  - It is the proven applier, with the all-hunks round-trip proof, separate from `build()`: `build`'s REV-1 gate is
-    unchanged, and retained cut hunks need nothing.
-  - The result is proved against `git apply -R` of exactly S.
+  - It is the proven applier, separate from `build()`, whose REV-1 gate is unchanged.
+  - It is proved against `git apply -R` of exactly S.
 - **The path adapter: no link in any component, the exact path.**
-  - Every component, walked from the workspace root with `lstat`, is a real directory, and the leaf is a regular file
-    (`symlink` otherwise).
-  - On Linux the walk goes through DC-1a's anchored root, one `O_NOFOLLOW | O_DIRECTORY` open per component. The leaf is
-    opened `O_NOFOLLOW` relative to its parent descriptor, and its descriptor path must equal root plus the selected path,
-    byte for byte; otherwise `alias`.
-  - Two selected paths with one `dev:ino` refuse `alias`. A leaf with more than one link refuses `hard_link`.
-  - `dev:ino` at the content check must equal it at the final swap check.
-  - The workspace is admitted by DC-1a's workspace admission. The descriptors follow DC-1a section 3.8.
+  - `lstat` on every component; on Linux a descriptor walk through DC-1a's anchored root, the leaf opened `O_NOFOLLOW`
+    relative to its parent descriptor, and its descriptor path equal to root plus the selected path, byte for byte
+    (`symlink` and `alias` otherwise).
+  - Two selections on one `dev:ino` refuse `alias`. More than one link refuses `hard_link`.
+  - `dev:ino` is rechecked at the final swap.
+  - The workspace is admitted by DC-1a, and the descriptors follow DC-1a section 3.8.
   - On macOS the walk is path-based (RR-103).
-- **Content compare-and-swap reaching the final swap.** The leaf is read through its descriptor and must have object id
-  `newOid` (`changed` otherwise). The swap runs with `base: contentDigest(those bytes)`, so `swap.ts` re-hashes at its
-  last check.
-- **The write** is DC-4a's durable swap, the mode kept. It is read back after.
-- **Only the selected files** are opened for writing. Unselected bytes and other files are unchanged.
+- **Content compare-and-swap reaching the final swap:** the bytes must have object id `newOid` (`changed`), and the swap
+  runs with `base: contentDigest(those bytes)`.
+- **The write** is DC-4a's durable swap, the mode kept, then a read-back.
+- **Only the selected files** are written.
 - **The real index is never staged into or written.** Classification reads are allowed, and the index file is byte for
   byte unchanged.
-
-| Case | Decision |
-|---|---|
-| Hard link | Refused `hard_link`. |
-| A symlink in any component, internal or external | Refused `symlink`. |
-| Case or normalisation alias; two selections on one file | Refused `alias`. |
-| Workspace root replaced or retargeted | Refused at DC-1a admission; on Linux the anchor keeps lookups on the admitted directory. |
-| Extended attributes, ACLs | The mode is kept; xattrs and ACLs are not. Undo is of bytes. RR-102. |
-| Network file systems | No all-or-nothing guarantee. RR-103. |
+- **Edge cases:**
+  - extended attributes and ACLs are not kept (RR-102);
+  - network file systems have no all-or-nothing guarantee (RR-103).
 
 ## 5. File states: what is known, and what is only consistent
 
-A file's history is not inferred from its current bytes. Equal digests show what the bytes ARE, not who wrote them (a user
-can write the same bytes). The journal records per file:
+Equal digests show what the bytes ARE, not who wrote them.
 
 | State | Set when | Terminal |
 |---|---|---|
 | `pending` | journalled; no write intent yet | no |
 | `replacing` | committed durably just before the rename | no |
 | `written` | the rename returned in this process and the read-back matched, committed in the final transaction | yes |
-| `possibly_written` | the rename was attempted and a later step failed (directory sync, parent check, read-back) | yes |
-| `not_applied` | the call stopped before this file's `replacing` mark, or, after a crash, it was still `pending` (whatever its bytes) | yes |
-| `uncertain` | after a crash in `replacing`, with a `consistentWith` of `after`, `before` or `neither` (the current digest), never "written by Axis" | yes |
-| `restored` / `restore_uncertain` | on a discard's file, set by a restore in its own final transaction (section 10) | yes |
+| `possibly_written` | the rename was attempted and a later step failed | yes |
+| `not_applied` | stopped before `replacing`, or still `pending` when settled (whatever its bytes) | yes |
+| `uncertain` | `replacing` when settled; with `consistentWith` | yes |
+| `reserved` | on a discard's file, while a restore of it is unresolved (section 10.1) | no |
+| `restored` / `restore_uncertain` | on a discard's file, set by its restore's final or settling transaction | yes |
 
-- A failure reply after the first `replacing` mark is `E_CONFLICT` (or the mapped code) with `details`: `operationId`,
-  `written`, `possiblyWritten`, `notApplied` and `lostChange`, at most 200 each, checked before effects. The failing file
-  is in `possiblyWritten` whenever its rename ran.
-- **What the UI says** (OS-15) for `uncertain`: "Axis cannot tell whether it changed this file. It now holds the discarded
-  version", or "its original text", or "something else". Restoring an `uncertain` file needs an explicit decision
-  (`acceptUncertain: true`), bound to the bytes by the restore's CAS. `consistentWith: neither` is never overwritten.
+- **`consistentWith`** is `after`, `before` or `neither`, as the digest was when the file was settled. It is on the wire
+  for `uncertain` and `restore_uncertain`, with `observedAt` (the journal sequence of that observation). It is "last
+  observed", not "now". A restore re-checks the current bytes by its CAS. For a discard file, `after` is the discarded
+  version and `before` the original text; for `restore_uncertain`, they mean the same two versions of the restore.
+- **UI wording** (OS-15) for `uncertain`: "Axis cannot tell whether it changed this file. When last checked it held the
+  discarded version", or "its original text", or "something else". `neither` is never restorable.
+- **Failure reply** after the first `replacing` mark: `E_CONFLICT` (or the mapped code) with `details`: `operationId`,
+  `written`, `possiblyWritten`, `notApplied` and `lostChange`, at most 200 each, checked before effects.
 
 ## 6. Cut lines: the acknowledgement is required
 
-- **Selected cut hunks.** Each selected hunk that is `truncated` in this round must be in `acknowledgedHunkIds`, otherwise
-  `truncated_hunk`. The acknowledgement is bound to the `versionId` and the selection, and audited like `build`'s
-  (`review.acknowledge`, by `fileId`).
-- **Retained cut hunks** need nothing.
-- **OS-15** must name the truncated selected hunks and say that bytes not shown will be discarded. A flag alone is never an
-  acknowledgement.
+- Each selected hunk that is `truncated` in this round must be in `acknowledgedHunkIds`, otherwise `truncated_hunk`. It is
+  bound to the `versionId` and the selection, and audited like `build`'s.
+- Retained cut hunks need nothing.
+- OS-15 must name the truncated selected hunks and say that bytes not shown will be discarded.
 
-## 7. Tier: 2 with project trust (decision), tier 4 rejected
+## 7. Tiers: discard and restore at 2, release at 4
 
-**Decision: tier 2 with project trust,** under conditions that are part of the decision:
+**Discard and restore: tier 2 with project trust,** under conditions that are part of the decision:
 
-- **(a) a durable backup and journalled intent, committed together, or nothing.** The backup is in the journal (section 9),
-  durable at commit (`synchronous=FULL`, and `fullfsync` on macOS), and committed in the same transaction as the intent and
-  the `start` audit row, before any replacement. A secret-scanner refusal of a selected file's content is `backup_refused`,
-  and a full quota is `backup_quota`; both are fail-closed, with nothing written.
-- **(b) a product undo and recovery:** `restoreBackup`, `discardOperations` and `discardOperation`, served with the discard
-  (section 12).
+- **(a) a durable backup and journalled intent, published in order, or nothing** (section 9): the backup bytes are
+  durable in the backup store before the journal intent and the `start` audit are committed, and both before any
+  replacement. A scanner FAILURE, a full store or a full quota refuses, with nothing written.
+- **(b) an undo the renderer cannot erase:**
+  - `restoreBackup` and the recovery reads are served with the discard;
+  - the only way to destroy a backup short of removing the workspace is `releaseBackup` at **tier 4**, which needs main's
+    native, request-bound confirmation;
+  - workspace removal is `remove`, itself tier 4 with its own native confirmation, owned by main.
 
-Why not tier 4. Native confirmation is for writes the product cannot undo: `finalise` and `remove`. A hunk discard is undone
-byte for byte by `restoreBackup`, within section 8's limits. Raising it above the whole-file discard (tier 2 once served)
-would be inconsistent, and a native dialog on every **-** trains click-through.
+Why not tier 4 for the discard. Native confirmation is for writes the product cannot undo. A discard is undone byte for
+byte by `restoreBackup`, within section 8's limits, and a compromised renderer cannot remove that undo without a native
+confirmation (R3-M1). A native dialog on every **-** would train click-through.
 
-**Residual (RR-104).** A compromised authorised renderer can discard without a click, as it could call the whole-file discard
-once served. This is bounded by the backup, the journal, the audit, the undo and the project trust gate. It is accepted
-under ADR 0011's renderer model.
+**Residual (RR-104).** A compromised authorised renderer can discard without a click. This is bounded by the backup it
+cannot erase, the journal, the audit, the undo and the project trust gate. It is accepted under ADR 0011's renderer model.
 
 ## 8. What "recoverable" means, exactly
 
-Undo restores the bytes the backup holds. It cannot recover a write it never saw. The broker's outside-lock window
-(`swap.ts` items 4 and 5) applies to discard AND restore, between the last check and the rename:
-- an editor's atomic save in that window is lost unseen (`lostChange: false`);
-- an in-place edit is lost and reported. Its `fileId` goes in `lostChange` in the reply, partial replies included, and in
-  the audit's `lostChangeCount`, and OS-15 tells the user;
+Undo restores the bytes the backup holds. The broker's outside-lock window (`swap.ts` items 4 and 5) applies to discard
+AND restore, between the last check and the rename:
+- an editor's atomic save in that window is lost unseen;
+- an in-place edit is lost and reported (`lostChange` in every reply, partial ones included; `lostChangeCount` in the
+  audit; OS-15 tells the user);
 - a late parent swap is the same window.
 
-All of it is RR-103. So a restore protects a newer edit made before its last check, not one made in that window.
+All of it is RR-103.
 
-## 9. Backup, journal, storage
+## 9. The backup store
 
-- **The backup lives in the journal, not the repository.** No repository ref and no git object is relied on, so a CLI run
-  deleting refs, `git gc`, or an unsynced git object or ref cannot lose it. In one journal transaction, before any
-  replacement, the daemon records:
-  - `discard_operations`: `operationId`, workspace, kind, state, a monotonic sequence, `sourceOperationId` for a restore;
-  - `discard_operation_files`: per file, the `fileId`, the repository path (journal-private), the before and after
-    digests, the state, and for a discard the before BYTES (the backup);
-  - the `start` audit row.
+### 9.1 A separate store, published before the journal
 
-  The journal and the audit share one database, so all of it commits atomically and durably (`synchronous=FULL`, plus
-  `fullfsync` on macOS). Before the commit, the before bytes are the very bytes the content check read. After it, they are
-  read back from the journal and compared, before the first write.
-- **The write sequence.** Per file: commit `replacing`, swap, read back. Then ONE final transaction commits every file's
-  terminal state, the operation's terminal state (`done` or `partial`), the outcome audit row and, for a restore, the
-  source discard's `restored` marks. An unaudited terminal state cannot exist. If the final transaction fails after
-  renames, the rows stay non-terminal for reconciliation, and the reply is `possiblyWritten`.
-- **Restart reconciliation.** Only non-terminal operations are scanned, through an index on state. At most one is in
-  flight per workspace (the mutex), so the work per start is bounded by the number of workspaces.
-  - Each operation is settled in ONE transaction, with its `reconciled` audit row: `pending` gives `not_applied`;
-    `replacing` gives `uncertain` with `consistentWith`.
-  - A second restart is a no-op.
-  - A restore's source marks are settled in that transaction too: `restore_uncertain` on the discard's file.
-- **Storage bounds.**
-  - Per operation, the selected files' before bytes total at most 16 MiB (each file is at most 1 MiB).
-  - Per workspace, at most 256 MiB of backup bytes and 1,000 retained operations.
-  - A call that would exceed either refuses `backup_quota` before anything is written. Nothing is pruned silently.
-  - `releaseBackup` (the user's explicit choice, audited) deletes one terminal operation and its backup.
-  - Removing the workspace deletes its operations in the same transaction as the removal.
-- **Migration.** One forward-only journal migration after the current version (`JOURNAL_SCHEMA_VERSION`) adds:
-  - both tables, with foreign keys to the workspace (cascade on removal) and from a restore to its source;
-  - `CHECK` constraints on kind and states, and indexes on (workspace, sequence) and on state.
+The backup BYTES live in `discard-backups.db`, a SQLite file in the daemon data directory, not in the journal and audit
+database. Its settings: mode 0600, WAL, `synchronous=FULL`, `fullfsync` on macOS, `secure_delete=ON`,
+`auto_vacuum=INCREMENTAL`. So the journal and audit database (its anchor, WAL and startup checks) holds only small rows.
+Cross-file atomicity is not claimed (WAL transactions across files are not atomic as a set). Instead, a publication order:
 
-  Its tests: a populated current-version database migrated and reopened, a migration failure and reopen, the quota
-  boundary, and removal followed by a restart.
+1. For each selected file, its before bytes are committed in the backup store: one transaction per file, keyed by
+   `operationId` and `fileId`, with their digest. Then they are read back and compared.
+2. Only then, ONE journal transaction holds:
+   - `discard_operations` (`operationId`, workspace, kind, state, sequence, `sourceOperationId` for a restore);
+   - `discard_operation_files` (`fileId`, journal-private path, before and after digests, state);
+   - the `start` audit row.
 
-## 10. `restoreBackup`, `releaseBackup`, idempotency, audit, errors
+The invariant: **a journal row without its blob never exists**, because step 2 runs only after step 1 returned.
+Restore still checks each blob's digest against the journal: missing or mismatched refuses `backup_missing`, nothing
+written.
 
-**`restoreBackup { id, operationId, fileIds, acceptUncertain? }`** writes back, per named file, the discard's backed-up
-bytes.
+**Orphans** (a crash between 1 and 2):
+- the startup sweep deletes blobs whose `operationId` has no journal row, in batches of 200 per transaction, at most one
+  quota's worth per workspace, resumable; a second restart is a no-op;
+- the quota counts the store's actual bytes, so an orphan counts until it is swept.
 
-- **Trusted operations only.** The operation must belong to THIS workspace and be a discard (`operation_not_found`). Each
+### 9.2 What the store holds, and who can read it
+
+The backup is **plaintext**: user file content, not encrypted. A secret in a discarded hunk is already on the user's disk
+in the worktree; the backup adds a second, longer-lived copy in a store the user does not see. So:
+- the store is readable by the same OS user only (0600);
+- only the daemon's backup worker reads it, and no method returns backup bytes except as a restored file;
+- plugin, web, composer, CLI and messaging callers never reach it;
+- it is excluded from every daemon export, diagnostic and support bundle;
+- no log line, audit row or error carries a store path, a blob, or a blob digest;
+- only `releaseBackup` (tier 4) and workspace removal (`remove`, tier 4) delete it.
+
+**The scanner** (REF-1) still runs on each backed-up file. It is not a guarantee that private content is absent; it flags
+what it recognises.
+- A **finding does not refuse.** It sets `secretInBackup` on the operation (the reply, the summary, and a
+  `secretFindingCount` in the audit, with no content). Refusing would make the most common reason to discard, removing a
+  pasted secret, impossible.
+- A scanner **failure** refuses `backup_refused`.
+- **"Discard without backup" is rejected.** An irreversible discard is exactly what the backup and the tier-2 decision
+  exist to prevent.
+- Instead, OS-15 offers "discard and delete the undo copy" for a `secretInBackup` operation: the discard, then, after it
+  succeeded, `releaseBackup` with its native confirmation (explicit consent). The second copy lives until that release.
+  If the release fails or is declined, the UI says the copy still exists and offers it again.
+
+### 9.3 Responsiveness, capacity, failure
+
+- **One owner, off the event loop.** The backup store is owned by a worker thread and is the only writer to that file; the
+  main thread sends requests and awaits replies. No insert, fsync, checkpoint or vacuum runs on the daemon's event loop or
+  on the audit database's handle, so the audit path never waits on the store.
+- **No timeout race.** A call waits for its worker request to settle. Cancellation is honoured before the first blob
+  write. After that, the call finishes or refuses with its accounting, and keeps its mutex and slot until the worker has
+  settled.
+- **Daemon-wide admission:** at most 32 MiB of backup bytes in flight or queued, across all workspaces. A call over it
+  refuses `E_UNAVAILABLE` at once, nothing written.
+- **Per operation**, at most 16 MiB of before bytes (each file at most 1 MiB, one transaction per file). **Per
+  workspace**, at most 256 MiB stored and 1,000 retained operations with bytes, refused `backup_quota` before effects.
+- **The store failing:** a full disk, a failed checkpoint or a worker crash refuses with nothing written (`E_UNAVAILABLE`)
+  as long as the journal intent was not yet committed. After it, the operation follows section 5's states. The journal and
+  audit database is unaffected.
+- **Tests:**
+  - an interval heartbeat and an unrelated cancellation request during a maximum (16 MiB, 200-file) backup: main-thread
+    lag under 50 ms, and the cancellation answered;
+  - a slow store, a full store, and a checkpoint-failing store;
+  - the 32 MiB admission boundary;
+  - bounded startup work.
+
+  Removing the worker isolation or the admission bound fails them.
+
+### 9.4 Release, retention and erasure
+
+- **Retention.** Until `releaseBackup` or workspace removal. Nothing is pruned silently.
+- **What release does:**
+  1. In the backup store: it deletes the operation's blobs with `secure_delete=ON`, so the freed pages are zeroed.
+  2. Then `wal_checkpoint(TRUNCATE)` and an `incremental_vacuum` of the freed pages, in the worker, off the audit path.
+     This is never a full `VACUUM`.
+  3. In the journal: the operation is marked `released: true`. Its operation and file rows stay, without bytes, as a
+     small tombstone. A restore row that references it stays valid, so no foreign key or cascade is involved.
+
+  The reply says `compacted: false` if step 2 failed; it is retried at the next release and at startup.
+- **Accounting:** the bytes leave the 256 MiB quota at once, and a released operation leaves the 1,000-operation count.
+  Tombstones are bounded at 10,000 per workspace; the oldest released tombstones beyond that are deleted, with a
+  `history_pruned` audit row. Only tombstones are deleted, never a backup.
+- **Not erased:** copies kept outside SQLite's control, such as SSD wear levelling, file-system snapshots, and backups of
+  the data directory. RR-111.
+
+## 10. Live admission, restore, release, idempotency, audit, errors
+
+### 10.1 Live admission and settlement
+
+The journal enforces **at most one unresolved operation per workspace**, by a partial unique index on the workspace over
+non-terminal states. Under the project mutex, before admitting any discard, restore or release:
+- if the workspace has an unresolved operation whose call is still running in this process, the new call refuses
+  `operation_busy`;
+- if its call has ended (a failed final transaction, say), the daemon settles it NOW, exactly as the startup
+  reconciliation does: one transaction with its `reconciled` audit row, and `consistentWith` recorded. Then it admits the
+  new call. So a restart is never needed for the next operation to see the truth.
+- A restore **reserves** its source discard's files (`reserved`) in its intent transaction. They stay reserved for the
+  whole restore lifetime, a failed finalisation included, until the restore is settled to `restored` or
+  `restore_uncertain`. A reserved file cannot be restored again, and its source cannot be released (`operation_busy`).
+
+### 10.2 `restoreBackup`
+
+`restoreBackup { id, operationId, fileIds, acceptUncertain? }` writes back, per named file, the discard's backed-up bytes.
+- **Trusted operations only:** a discard of THIS workspace, not released (`operation_not_found`, `backup_released`). Each
   `fileId` must be one of its files (`file_not_found`).
-- **The path** comes from the journal row, validated again (request path rules and `lexicalSegments`), not only by hashing
-  it to the `fileId`. An unsafe path refuses `unsafe_path`.
+- **The path** comes from the journal row, validated again (request path rules and `lexicalSegments`), not only by
+  hashing it to the `fileId` (`unsafe_path`).
 - **By file state:**
-  - `written` or `possibly_written`: restorable;
-  - `uncertain`: restorable only with `acceptUncertain: true` (`uncertain_needs_decision` otherwise), and never when
-    `consistentWith` is `neither`;
-  - `not_applied`: nothing to restore (`not_applied`);
-  - already `restored`: `already_restored`; `restore_uncertain`: needs `acceptUncertain`.
+  - `written` and `possibly_written` are restorable;
+  - `uncertain` is restorable only with `acceptUncertain: true` (`uncertain_needs_decision`), and never with `neither`;
+  - `not_applied` refuses `not_applied`;
+  - `restored` refuses `already_restored`; `restore_uncertain` needs `acceptUncertain`;
+  - `reserved` refuses `operation_busy`.
 - **Content CAS to the final swap:** the current bytes must equal the discard's after digest, else `changed`.
-- **The write and its accounting.** The path adapter, the durable swap and the read-back of section 4. The restore is its
-  own operation, with the states of section 5, a `start` audit committed with its intent, and one final transaction with
-  the source marks.
+- **The blob** is read from the backup store and checked against the before digest (`backup_missing`).
+- **The write:** the path adapter, the durable swap and the read-back of section 4. It is its own operation, with a
+  `start` audit committed with its intent, and one final transaction with the source marks.
 - Refused during a CLI run (`run_active`).
 
-**`releaseBackup { id, operationId }`** deletes a TERMINAL operation of this workspace and its backup bytes, in one
-transaction with its audit row. A non-terminal operation is refused (`operation_busy`), and an unknown one
-(`operation_not_found`). A replay returns `released: true`.
+### 10.3 `releaseBackup` (tier 4)
 
-**Idempotency** (pipeline behaviour, then the journal):
-- completed and retained: the stored reply;
-- in flight: refused as a duplicate;
-- same key, different payload: refused;
-- a call that failed, or a crash: the pipeline answers `outcome-unknown`, and `discardOperations` and `discardOperation` are
-  the answer, after reconciliation;
-- expired key, or a fresh key: a NEW intent. The once-only claim holds within the retention only. After a discard, a
-  restore and a fresh request, the same hunks are discarded again as a new operation (the DC-2 exact-revert identity).
-  This is tested.
+`releaseBackup { id, operationId, approval? }` destroys one operation's backup, after main's native confirmation, which
+is bound to the request (workspace, operation, and the file count shown to the user). The first call returns the
+challenge; the retry carries `approval`.
+- It is refused for a non-terminal operation, or one with a reserved file or an unresolved dependent restore
+  (`operation_busy`), and for an unknown operation (`operation_not_found`).
+- A replay of a completed release returns `released: true`.
+- It works as section 9.4 describes.
 
-**Audit**, NEW actions on the allow-list, with no path, no hunk id and no content:
-- `worktree.discard_hunks` and `worktree.restore_backup`, with `workspaceId`, `operationId`, `fileCount`, `hunkCount`
-  (discard), a `phase` (`start`, `done`, `partial` or `reconciled`) and the counts per state, including `lostChangeCount`;
-- `worktree.release_backup`, with `workspaceId` and `operationId`.
+### 10.4 Idempotency, audit, errors
 
-**Errors.** Handler codes only, with a closed reason enum from `@axis/protocol`. Messages are fixed.
+- **Idempotency** (the pipeline, then the journal):
+  - completed and retained: the stored reply;
+  - in flight: refused as a duplicate;
+  - same key, different payload: refused;
+  - a failed call, or a crash: `outcome-unknown` from the pipeline; the recovery reads answer, after live settlement or
+    reconciliation;
+  - an expired or fresh key: a NEW intent. The once-only claim holds within the retention only: after a discard, a restore
+    and a fresh request, the same hunks are discarded again as a new operation (tested).
+- **Audit:** NEW actions, with no path, no hunk id and no content:
+  - `worktree.discard_hunks` and `worktree.restore_backup`: `workspaceId`, `operationId`, `fileCount`, `hunkCount`, a
+    `phase` (`start`, `done`, `partial` or `reconciled`), the counts per state, `lostChangeCount`, `secretFindingCount`;
+  - `worktree.release_backup`: `workspaceId`, `operationId`, `compacted`;
+  - `history_pruned` for pruned tombstones.
+- **Errors:** handler codes only, with a closed reason enum from `@axis/protocol`. Messages are fixed.
 
 | Code | Reasons |
 |---|---|
-| `E_CONFLICT` | `head_moved`, `not_head`, `selection_stale`, `changed`, `not_hunk_discardable`, `unsupported_conversion`, `unsafe_path`, `filtered_path`, `symlink`, `alias`, `hard_link`, `truncated_hunk`, `run_active`, `backup_refused`, `backup_quota`, `already_restored`, `not_applied`, `uncertain_needs_decision`, `operation_busy` |
+| `E_CONFLICT` | `head_moved`, `not_head`, `selection_stale`, `changed`, `not_hunk_discardable`, `unsupported_conversion`, `unsafe_path`, `filtered_path`, `symlink`, `alias`, `hard_link`, `truncated_hunk`, `run_active`, `backup_refused`, `backup_quota`, `backup_missing`, `backup_released`, `already_restored`, `not_applied`, `uncertain_needs_decision`, `operation_busy` |
 | `E_NOT_FOUND` | `file_not_found`, `operation_not_found` |
 | `E_INVALID_ARGUMENT` | `no_hunks`, `bad_cursor` |
 | `E_UNAVAILABLE`, `E_CANCELLED`, `E_INTERNAL` | no reason |
+
+The tier-4 release refusals of the challenge flow (declined, expired, replayed, altered) are the approval layer's, as for
+`finalise`.
 
 ## 11. Tests (written first)
 
@@ -282,65 +358,69 @@ Real repositories through the composed daemon.
   - a seeded property test against `git apply -R` of exactly S;
   - the cut bound (1023, 1024, 1025) with CRLF, a bare final CR and no final newline;
   - identical hunks at two places;
-  - unselected bytes and other files unchanged; the index file byte for byte unchanged after success and every failure.
+  - unselected bytes and other files unchanged; the index byte for byte unchanged after success and every failure.
 - **Conversions:** each fixture first shows the raw OID differs from the snapshot OID, then the call refuses
-  `unsupported_conversion` (`core.autocrlf`, `eol=crlf`, `ident`, `working-tree-encoding`). A no-conversion CRLF file is
-  discarded exactly.
-- **The path adapter**, interleaved after the round, after the backup commit and before the swap:
-  - parent links, internal and external (the review's `other/file.txt` reproduction stays unchanged);
+  `unsupported_conversion`; a no-conversion CRLF file is exact.
+- **The path adapter**, interleaved after the round, after the backup and before the swap:
+  - parent links, internal and external (the round-1 reproduction);
   - leaf links and workspace-root replacement;
-  - aliases on folding file systems (real platform fixtures, never passing by default on Linux);
-  - two selections on one file, and a hard link added late.
-- **Freshness:**
-  - a same-size, mtime-restored edit, at the read and at the final swap;
-  - HEAD moved, a forged id, a trust revocation while waiting for the mutex;
-  - active-run refusal.
-- **Cut lines:** a selected cut hunk without the acknowledgement refuses; with it, the discard and the restore are exact; a
-  retained cut hunk needs nothing.
-- **Durability (DC-4a):** the exact call trace, each sync omitted or misordered, the pre-rename and post-rename failures.
-- **Backup and journal:**
-  - the backup bytes read back from the journal;
-  - a scanner refusal (`backup_refused`) and the quota boundary (`backup_quota`), each with nothing written;
-  - a CLI run deleting refs and running `git gc` does not affect a restore;
-  - the migration tests of section 9.
-- **States and crashes:** kill the daemon before the intent commit, after it, after each `replacing` mark, after each
-  rename, during the final transaction, and during reconciliation. Each time check that:
-  - the states and audits are those of section 5 and 9;
-  - a second restart is a no-op;
-  - EXACT user edits to the before and to the after digests are classified `uncertain`, never `written` or untouched;
-  - a `pending` file whose bytes equal the after digest is `not_applied`;
-  - undo is reachable through the lookup, and `acceptUncertain` is required where section 10 says.
-- **Restore:**
-  - another workspace's operation, a foreign fileId and an unsafe journal path are refused;
-  - a restore after an edit refuses `changed`; a second restore `already_restored`;
-  - a crash in the restore's final transaction leaves the source marks consistent;
-  - content ABA before another restore;
-  - restore's own start audit failing writes nothing.
-- **Recovery reads:**
-  - a lost-reply operation older than the first page is reached through the cursor;
-  - a 200-file operation's detail;
-  - the maximum page and detail through the real client validation;
-  - a forged or foreign cursor refuses `bad_cursor`.
-- **Idempotency:** retained replay, in flight, changed payload, a failed partial call retried as `outcome-unknown` and
-  answered by the lookup, an expired key after discard and restore (a new operation).
+  - aliases on folding file systems (real platform fixtures);
+  - two selections on one file, and a late hard link.
+- **Freshness:** a same-size, mtime-restored edit at the read and at the final swap; HEAD moved; a forged id; a trust
+  revocation while waiting for the mutex; an active run.
+- **Cut lines:** without and with the acknowledgement, exact discard and restore; a retained cut hunk.
+- **Durability (DC-4a):** the exact call trace, each sync omitted or misordered, the pre- and post-rename failures.
+- **Backup store:**
+  - publication order: a kill after each blob commit, after the journal commit, after each replacement, and during the
+    orphan sweep. No journal row ever lacks its blob, orphans are swept, and the quota counts them until then;
+  - a missing or mismatched blob refuses `backup_missing`;
+  - the responsiveness, capacity and failure tests of 9.3;
+  - the scanner: a finding gives `secretInBackup`, a failure gives `backup_refused`;
+  - no log, audit row, error or bundle carries a store path or a blob;
+  - release: `secure_delete` (a marker gone from the store file after release), `compacted`, and the tombstone bound.
+- **Live admission:**
+  - a one-shot final-audit failure after the rename, then:
+    - a fresh restore without restart (refused or settled first, never a silent second restore);
+    - exact-content ABA (the user writes the after bytes);
+    - concurrent restore attempts;
+    - a release of a source with an unresolved dependent (`operation_busy`);
+  - the partial unique index refusing a second unresolved operation;
+  - dropping the live guard fails these.
+- **States and crashes:** kill points before and after the intent, at each mark, each rename, the final transaction and
+  reconciliation.
+  - States and audits are those of section 5, and a second restart is a no-op.
+  - Exact before and after edits are `uncertain`; a `pending` file is `not_applied`.
+  - `consistentWith` reaches the client for before, after and neither, and an edit between settlement, the detail read and
+    the restore is caught by the CAS.
+- **Release (tier 4):**
+  - discard, an attempted release without a native approval (refused), then a byte-exact restore;
+  - missing, expired, replayed and altered approvals refused;
+  - the release of a source after several terminal restores keeps them valid;
+  - workspace removal deletes everything, and the daemon reopens cleanly.
+  - Lowering the release tier fails these.
+- **Recovery reads:** a lost-reply operation older than the first page reached through the cursor; a 200-file detail; the
+  maximum page and detail through the real client validation; a forged cursor refuses `bad_cursor`.
+- **Idempotency:** retained replay, in flight, changed payload, a failed partial call as `outcome-unknown`, an expired key
+  after discard and restore.
 - **Callers and audit:**
-  - user only, a non-user actor `E_NOT_FOUND`;
-  - plugin and web denied by the REAL policy dispatch;
-  - no reply holds a journal path;
-  - errors and audit hold no hostile path, hunk text or request string;
-  - a start audit failure writes nothing.
-- **Serving:** a composition missing DC-1a's anchor or admission, the restore, either read or the release serves none of
-  the methods. Injected compositions are tested too, by inspecting the registered methods.
+  - user only; a non-user actor gets `E_NOT_FOUND`;
+  - plugin and web are denied by the REAL policy dispatch;
+  - no path or bytes in any reply;
+  - a start-audit failure writes nothing.
+- **Serving:** a composition missing any prerequisite or method serves none, injected compositions included.
 - **Mutants to kill:**
-  - stat data in place of the content digest; the CAS digest not passed to the final swap; no backup read-back;
-  - internal symlink following; counting only resolved swaps;
-  - digest equality taken as proof of a write; a `pending` file classified by its bytes;
-  - a terminal state committed before its audit; restore consumption omitted;
-  - pagination removed; the nested reply budget removed;
-  - either sync omitted or misordered;
-  - a foreign workspace's operation accepted; restore without its CAS or pre-write audit;
-  - the complement inverted, or changed for a selected byte only;
-  - the discard served without its prerequisites.
+  - the content digest and the CAS: stat data in place of the digest; the CAS digest not passed to the final swap;
+  - the backup: no read-back; the journal written before the blob; orphans not counted in the quota;
+  - the path adapter and accounting: internal symlink following; counting only resolved swaps;
+  - provenance: digest equality as proof of a write; a `pending` file classified by its bytes;
+  - transactions: a terminal state before its audit; restore consumption or the source reservation omitted; the live
+    guard dropped;
+  - the reads: pagination or the nested budget removed;
+  - durability: either sync omitted or misordered;
+  - restore: a foreign operation accepted; restore without its CAS or pre-write audit;
+  - the complement: inverted, or changed for a selected byte only;
+  - release and serving: the release tier lowered; the backup store on the event loop; the discard served without its
+    prerequisites.
 
 ## 12. Serving order
 
@@ -348,28 +428,26 @@ Real repositories through the composed daemon.
 (the DC-3c pattern):
 - DC-1a's anchor and workspace admission;
 - DC-4a;
-- `restoreBackup`, `releaseBackup`, `discardOperations` and `discardOperation`.
+- the backup store worker;
+- `restoreBackup`, `releaseBackup` with its tier-4 approval, `discardOperations` and `discardOperation`.
 
-The PRs, in order: DC-1a (its code, with the anchor); DC-4a; the journal, reconciliation, restore, release and reads;
-`discardHunks` with the core `discardPlan`. The whole-file `discard` can later use the same journal; that is not part of
-DC-4.
+The PRs, in order: DC-1a's code; DC-4a; the backup store, journal, live settlement, reconciliation, restore, release and
+reads; `discardHunks` with the core `discardPlan`.
 
 ## 13. Residuals
 
-Allocation (checked 2026-11-28 against main 04ad1baa, whose register holds RR-101 and RR-107, and the open branches):
-- RR-102 to RR-104: this note's;
-- RR-105 and RR-106: DC-1a's;
-- RR-108 and RR-109: PV-N2's;
-- RR-110: DC-3b's.
-
-Each number is rechecked when the code registers it.
+Allocation, checked 2026-11-28 against main 04ad1baa (whose register holds RR-101 and RR-107) and the open branches:
+RR-102 to RR-104 and RR-111 are this note's; RR-105 and RR-106 DC-1a's; RR-108 and RR-109 PV-N2's; RR-110 DC-3b's. Each
+number is rechecked when the code registers it.
 
 - **RR-102:** xattrs and ACLs are not kept; undo is of bytes.
 - **RR-103:** late races and platform limits:
-  - the broker's outside-lock window for discard and restore (an atomic save lost unseen, an in-place edit lost and
-    reported, a late parent swap);
-  - macOS's path-based component walk, and no `F_FULLFSYNC` for the working-tree swap (a power loss can undo a
-    replacement; the journal and the backup are durable);
+  - the broker's outside-lock window (an atomic save lost unseen, an in-place edit lost and reported, a late parent swap);
+  - macOS's path-based walk and no `F_FULLFSYNC` for the working-tree swap;
   - case-folding and network rename semantics.
-- **RR-104:** a compromised authorised renderer can discard without a click; it is backed up, journalled, audited and
-  undoable.
+- **RR-104:** a compromised authorised renderer can discard without a click; the backup it cannot erase, the journal, the
+  audit and the undo bound it.
+- **RR-111:** backups are plaintext user content, secrets included when the scanner flags them or not:
+  - they are kept until a tier-4 release or workspace removal, and readable by the same OS user;
+  - after release, copies outside SQLite's control (SSD wear levelling, file-system snapshots, data-directory backups)
+    remain.
