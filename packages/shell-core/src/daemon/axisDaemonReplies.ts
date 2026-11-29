@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // Ported from the legacy overlay (services/daemon/common/axisDaemonReplies.ts) by OS-5.
 
-import { AXIS_ID_PATTERN, type IAxisCliRun, type IAxisProjectInfo, type IAxisWorktreeInfo } from '../workspaces/axisWorkspaceData.js';
+import { AXIS_ID_PATTERN, type AxisComposerMode, type AxisRunState, type IAxisAttentionInfo, type IAxisCliRun, type IAxisComposerRun, type IAxisCount, type IAxisProjectInfo, type IAxisWorkerInfo, type IAxisWorktreeInfo } from '../workspaces/axisWorkspaceData.js';
 import { cleanDisplayText } from '../workspaces/displayText.js';
 import { type IAxisApprovalCard, type IAxisApprovalResolveReply } from '../approvals/axisApprovals.js';
 import { AxisDaemonCallError } from './axisDaemonClient.js';
@@ -230,5 +230,140 @@ export function readResolveReply(reply: unknown): IAxisApprovalResolveReply {
 		challengeId: match(r.challengeId, CHALLENGE_ID),
 		state: oneOf(r.state, ['approved', 'denied', 'expired'] as const),
 		nativeRequired: bool(r.nativeRequired),
+	};
+}
+
+/** The renderer copies of `@axis/protocol`'s bounds (pinned equal by test/daemon/axisHomeReplies.test.ts). */
+export const MAX_WORKERS = 500;
+export const MAX_WORKER_NAME = 64;
+export const MAX_COMPOSER_RUNS = 200;
+export const ATTENTION_CAP = 999;
+const MAX_ATTENTION_AGENTS = 64;
+const LAUNCH_KINDS = ['composer', 'cli'] as const;
+const COMPOSER_MODES: readonly AxisComposerMode[] = ['ask', 'edit', 'agent'];
+/** An ISO 8601 UTC time exactly as the daemon writes it (`toISOString()`); anything else is refused, never shown. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const CLI_ENTRY = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const MODEL_ID = /^[\x21-\x7e]{1,256}$/;
+const CONNECTION_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+/** A time of the protocol's `timestampSchema`: the exact pattern, and a real date (`2026-99-99...` is refused). */
+export function readIsoTime(value: unknown): string {
+	const t = match(value, ISO_TIME);
+	return !Number.isNaN(Date.parse(t)) && new Date(t).toISOString() === t ? t : invalid();
+}
+
+/** A worker's launch: exactly the composer or the CLI shape of the protocol. Only its kind is kept. */
+export function readLaunchKind(value: unknown): 'composer' | 'cli' {
+	const kind = oneOf(record(value, ['kind', 'connection', 'modelId', 'mode', 'entryId'], ['kind']).kind, LAUNCH_KINDS);
+	if (kind === 'composer') {
+		const c = record(value, ['kind', 'connection', 'modelId', 'mode'], ['kind', 'connection', 'modelId', 'mode']);
+		match(c.connection, CONNECTION_NAME);
+		match(c.modelId, MODEL_ID);
+		oneOf(c.mode, COMPOSER_MODES);
+	} else {
+		match(record(value, ['kind', 'entryId'], ['kind', 'entryId']).entryId, CLI_ENTRY);
+	}
+	return kind;
+}
+
+/**
+ * `axis.agents/1.list` reply for `projectId`: the workers of that project only (a row of another project refuses the
+ * whole reply), each launch kept as its kind, the name cleaned for display.
+ */
+export function readWorkers(reply: unknown, projectId: string): IAxisWorkerInfo[] {
+	const keys = ['id', 'projectId', 'name', 'launch', 'homeWorkspaceId', 'groupId', 'archived', 'createdAt', 'updatedAt'];
+	const workers = array(record(reply, ['agents'], ['agents']).agents, MAX_WORKERS).map(item => {
+		const a = record(item, keys, keys);
+		readIsoTime(a.createdAt);
+		readIsoTime(a.updatedAt);
+		if (id(a.projectId) !== projectId) {
+			invalid();
+		}
+		return {
+			id: id(a.id),
+			projectId: id(a.projectId),
+			name: cleanDisplayText(text(a.name, MAX_WORKER_NAME), MAX_WORKER_NAME),
+			kind: readLaunchKind(a.launch),
+			homeWorkspaceId: id(a.homeWorkspaceId),
+			groupId: nullable(a.groupId, id),
+			archived: bool(a.archived),
+		};
+	});
+	noDuplicates(workers.map(w => w.id));
+	return workers;
+}
+
+/** `axis.runs/1.list` reply: composer runs, display data only (no provider, model or usage), times as ISO strings. */
+export function readComposerRuns(reply: unknown): IAxisComposerRun[] {
+	const keys = ['runId', 'workspaceId', 'mode', 'providerId', 'modelId', 'state', 'reason', 'createdAt', 'startedAt', 'endedAt', 'live', 'awaitingApproval', 'usage'];
+	const runs = array(record(reply, ['runs'], ['runs']).runs, MAX_COMPOSER_RUNS).map(item => {
+		const r = record(item, keys, keys);
+		const state = oneOf(r.state, RUN_STATES as AxisRunState[]);
+		const startedAt = nullable(r.startedAt, readIsoTime);
+		const endedAt = nullable(r.endedAt, readIsoTime);
+		const live = bool(r.live);
+		const awaitingApproval = bool(r.awaitingApproval);
+		if ((endedAt !== null) !== TERMINAL.has(state) || (startedAt === null && state !== 'QUEUED' && state !== 'CANCELLED') || (awaitingApproval && !live)) {
+			invalid();
+		}
+		return {
+			runId: id(r.runId),
+			workspaceId: id(r.workspaceId),
+			mode: nullable(r.mode, v => oneOf(v, COMPOSER_MODES)),
+			state,
+			reason: nullable(r.reason, v => typeof v === 'string' && REASON.test(v) ? v : invalid()),
+			createdAt: readIsoTime(r.createdAt),
+			startedAt,
+			endedAt,
+			live,
+			awaitingApproval,
+		};
+	});
+	noDuplicates(runs.map(r => r.runId));
+	return runs;
+}
+
+/** One saturating count of an attention summary: at most the cap, and `capped` only at the cap. */
+export function readCount(value: unknown): IAxisCount {
+	const c = record(value, ['n', 'capped'], ['n', 'capped']);
+	const n = count(c.n);
+	const capped = bool(c.capped);
+	if (n > ATTENTION_CAP || (capped && n !== ATTENTION_CAP)) {
+		invalid();
+	}
+	return { n, capped };
+}
+
+/** `axis.attention/1.summary` reply for `projectId`: a summary of another project refuses the reply. */
+export function readAttention(reply: unknown, projectId: string): IAxisAttentionInfo {
+	const keys = ['projectId', 'approvalsWaiting', 'failedRuns', 'quietCliRuns', 'driftFlags', 'unreadMessages'];
+	const r = record(reply, keys, keys);
+	if (id(r.projectId) !== projectId) {
+		invalid();
+	}
+	const waiting = record(r.approvalsWaiting, ['total', 'byAgent', 'more'], ['total', 'byAgent', 'more']);
+	// Only the total is shown; the per-agent rows are still read whole, so a contradictory summary is refused.
+	const total = readCount(waiting.total);
+	const byAgent = array(waiting.byAgent, MAX_ATTENTION_AGENTS).map(item => {
+		const e = record(item, ['agentId', 'n'], ['agentId', 'n']);
+		const n = count(e.n);
+		if (n < 1 || n > ATTENTION_CAP) {
+			invalid();
+		}
+		return { agentId: nullable(e.agentId, id), n };
+	});
+	const more = bool(waiting.more);
+	const listed = byAgent.reduce((t, e) => t + e.n, 0);
+	if (new Set(byAgent.map(e => e.agentId)).size !== byAgent.length || (more && byAgent.length !== MAX_ATTENTION_AGENTS) || !(total.capped || (more ? listed < total.n : listed === total.n))) {
+		invalid();
+	}
+	return {
+		projectId: id(r.projectId),
+		approvalsWaiting: total,
+		failedRuns: readCount(r.failedRuns),
+		quietCliRuns: readCount(r.quietCliRuns),
+		driftFlags: readCount(r.driftFlags),
+		unreadMessages: readCount(r.unreadMessages),
 	};
 }

@@ -19,11 +19,14 @@ import ts from "typescript6";
 import { parse } from "./renderer-ast.mjs";
 
 export const ALLOWED = Object.freeze([
+  "axis.agents list",
   "axis.approvals pending",
   "axis.approvals resolve",
+  "axis.attention summary",
   "axis.audit status",
   "axis.cli-runs list",
   "axis.projects list",
+  "axis.runs list",
   "axis.worktrees list",
   "axis.worktrees status",
 ]);
@@ -120,7 +123,7 @@ function intoReadReply(call) {
  * `requireReaders` (the own shell), every `.request` reply must go straight into a read*() reader and every core `.call`
  * result into readReply (above), so no daemon reply reaches the shell except through a reader.
  */
-export function scanDaemonCalls(file, text, core, { requireReaders = false } = {}) {
+export function scanDaemonCalls(file, text, core, { requireReaders = false, allowed = ALLOWED } = {}) {
   if (typeof core !== "string" || core === "") throw new Error("scanDaemonCalls needs the core's path");
   const { sf, errors } = parse(file, text);
   const violations = [...errors];
@@ -132,7 +135,7 @@ export function scanDaemonCalls(file, text, core, { requireReaders = false } = {
     const method = literal(call.arguments[1]);
     if (contract === undefined || method === undefined) return violations.push(`${at(call)}: ${via} with a non-literal contract or method`);
     const pair = `${contract} ${method}`;
-    if (!ALLOWED.includes(pair)) return violations.push(`${at(call)}: ${via} ${pair} is not on the allow-list`);
+    if (!allowed.includes(pair)) return violations.push(`${at(call)}: ${via} ${pair} is not on the allow-list`);
     if (contract === "axis.audit" && (via !== ".call" || file !== core)) return violations.push(`${at(call)}: axis.audit outside the core's .call`);
     pairs.push(pair);
   };

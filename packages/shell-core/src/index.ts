@@ -24,6 +24,7 @@ export * from "./daemon/axisEventFrames.js";
 export * from "./daemon/axisEventSubscription.js";
 export * from "./files/axisFileTreeText.js";
 export * from "./frame/axisCommitDone.js";
+export * from "./home/axisHomeModel.js";
 export * from "./frame/axisRefusalText.js";
 export * from "./frame/axisScreenState.js";
 export * from "./projects/axisProjectActions.js";

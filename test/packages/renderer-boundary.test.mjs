@@ -49,7 +49,7 @@ test("a file that does not parse fails every scan, never skipped", () => {
 });
 
 test("daemon calls: literal allowed pairs only, all in use, only in the shell-core daemon layer; axis.audit only through the core's .call", () => {
-  assert.deepEqual([...ALLOWED], ["axis.approvals pending", "axis.approvals resolve", "axis.audit status", "axis.cli-runs list", "axis.projects list", "axis.worktrees list", "axis.worktrees status"], "a new pair needs a review and this list");
+  assert.deepEqual([...ALLOWED], ["axis.agents list", "axis.approvals pending", "axis.approvals resolve", "axis.attention summary", "axis.audit status", "axis.cli-runs list", "axis.projects list", "axis.runs list", "axis.worktrees list", "axis.worktrees status"], "a new pair needs a review and this list");
   const all = { violations: [], pairs: new Set(), passThroughs: [], outside: [] };
   for (const f of FILES) {
     const r = scanDaemonCalls(f, read(f), CORE, { requireReaders: true });
@@ -62,7 +62,7 @@ test("daemon calls: literal allowed pairs only, all in use, only in the shell-co
   assert.deepEqual([...all.pairs].sort(), [...ALLOWED], "every allowed pair is in use");
   assert.deepEqual(all.outside, [], "no daemon call outside packages/shell-core/src/daemon/");
   assert.deepEqual(all.passThroughs, [`${CORE}: contract, method, params`], "the core's request() pass-through, and nothing else");
-  assert.match(read("packages/shell-core/src/daemon/axisDaemonClient.ts"), /export type AxisReadContract = 'axis\.projects' \| 'axis\.worktrees' \| 'axis\.cli-runs' \| 'axis\.approvals';/, "request() cannot name axis.audit");
+  assert.match(read("packages/shell-core/src/daemon/axisDaemonClient.ts"), /export type AxisReadContract = 'axis\.projects' \| 'axis\.worktrees' \| 'axis\.cli-runs' \| 'axis\.approvals' \| 'axis\.agents' \| 'axis\.runs' \| 'axis\.attention';/, "request() cannot name axis.audit");
 });
 
 test("R1 and R4: no file reaches the preload global, a message port, the network or a navigation (PORT_MODULES is empty)", () => {

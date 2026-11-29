@@ -16,7 +16,7 @@ const PARAMS: Record<string, Record<string, unknown>> = {
 	'axis.worktrees/1 list': { projectId: 'proj-billing', includeLocal: true },
 	'axis.worktrees/1 status': { ids: ['ws-proration', 'ws-webhooks'] },
 	'axis.cli-runs/1 list': { limit: 200 },
-	'axis.runs/1 list': { limit: 100 },
+	'axis.runs/1 list': { limit: 200 },
 	'axis.approvals/1 pending': {},
 	'axis.attention/1 summary': { projectId: 'proj-billing' },
 	'axis.agents/1 list': { projectId: 'proj-billing' },
