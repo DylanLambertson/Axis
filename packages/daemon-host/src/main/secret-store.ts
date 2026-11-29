@@ -9,10 +9,15 @@
  * - **Records:** one file per entry, `<lower-case hex of the name's UTF-8>.v1`, holding strict JSON `{ v: 1, meta, ct }`; `ct` is
  *   the base64 of the cipher's output over the frame `axis.secret/1\n<name>\n<secret>`. A read requires the exact frame and the
  *   file's own name, so a record copied under another entry's name is `corrupt`.
- * - **Weak backends store nothing** (§3.3): an unavailable cipher, or a Linux `basic_text` or `unknown` backend, refuses every
- *   `put`; on Linux the ciphertext itself must start with `v11` (a keyring key), so a session switched to the hardcoded key
- *   (`v10`) is refused too. On macOS and Windows protection comes from the platform report, never from a prefix.
- * - **Bounds** (§3.4): `info` never queues (it reads the cipher status only). For the five file operations: one request per name
+ * - **The cipher is asynchronous** (`secret-broker-main.md` §2.1; `secret-readiness.ts`): one shared readiness per process (its
+ *   status and, on Linux, a probe whose prefix decides protection), waited for OUTSIDE the running slots by `info`, `put` and
+ *   `get` only; `meta`, `list` and `remove` never wait for it. Cipher calls run inside the operation's slot and keep its name
+ *   until they settle; past the budget the operation starts no step it had not begun, but a started file write is awaited.
+ * - **Weak backends store nothing** (§3.3): an unavailable cipher, a Linux `basic_text` or `unknown` backend, or a probe that is
+ *   not `v11` refuses every `put`; every Linux put's own ciphertext must start with `v11` too. On read a hand-placed `v10` record
+ *   is reported `none` (the vault then refuses it), unlike the anchor, which refuses one: kept on purpose (§4 guarantee 6). On
+ *   macOS and Windows protection comes from the platform report, never from a prefix.
+ * - **Bounds** (§3.4): `info` never queues behind file work and has its own fast budget. For the five file operations: one request per name
  *   at a time, the next for the same name queues behind it; at most 2 run at once (a hung one pins a thread of the libuv pool
  *   main shares), at most 4 wait, and at most 6 are outstanding in all (a timed-out operation that has not settled still counts),
  *   more answer `failed` at once. When every running slot is held by an overdue operation the broker is jammed: `secret_jammed`
@@ -26,12 +31,16 @@
 export type CipherBackend = "macos_keychain" | "windows_dpapi" | "gnome_libsecret" | "kwallet" | "kwallet5" | "kwallet6" | "basic_text" | "unknown";
 export type Protection = "os_protected" | "none";
 
-/** The OS cipher as main sees it now. */
+/**
+ * The OS cipher, asynchronous only (docs/design/secret-broker-main.md §2.1): a call returns while the keyring works, so main's
+ * budgets, `info` and other names keep running. A throw and a rejection are the same failure.
+ */
 export interface SecretCipher {
-  /** `available` false when encryption cannot be used at all. On Linux `backend` is `getSelectedStorageBackend()`. */
-  status(): { readonly available: boolean; readonly backend: CipherBackend };
-  encrypt(plain: string): Uint8Array;
-  decrypt(data: Uint8Array): string;
+  /** `available` false when encryption cannot be used at all. On Linux `backend` is `getSelectedStorageBackend()` (any string). */
+  status(): Promise<{ readonly available: boolean; readonly backend: string }>;
+  encrypt(plain: string): Promise<Uint8Array>;
+  /** `reencrypt`: the key was rotated; reported as one closed event, never acted on (a rewrite is a put nobody asked for). */
+  decrypt(data: Uint8Array): Promise<{ readonly plain: string; readonly reencrypt?: boolean }>;
 }
 
 /** The record folder (`secret-files.ts`). Every method throws on anything unusual; the store turns a throw into a closed error. */
@@ -85,7 +94,7 @@ export type SecretValue =
 export type SecretAnswer = { readonly ok: true; readonly value: SecretValue } | { readonly ok: false; readonly error: SecretError };
 
 /** Closed event names only: never a name, a secret or a path. */
-export type SecretEvent = "secret_refused_weak" | "secret_refused_elsewhere" | "secret_refused_prefix" | "secret_refused_full" | "secret_corrupt" | "secret_failed" | "secret_timeout" | "secret_overloaded" | "secret_jammed" | "secret_name_ignored";
+export type SecretEvent = "secret_reencrypt_advised" | "secret_refused_weak" | "secret_refused_elsewhere" | "secret_refused_prefix" | "secret_refused_full" | "secret_corrupt" | "secret_failed" | "secret_timeout" | "secret_overloaded" | "secret_jammed" | "secret_name_ignored";
 
 export interface SecretStoreOptions {
   readonly cipher: SecretCipher;
@@ -103,9 +112,11 @@ export interface SecretStore {
   handle(request: SecretRequest): Promise<SecretAnswer>;
 }
 
-export const SECRET_FRAME_TAG = "axis.secret/1";
-export const MAX_RECORD_BYTES = 16_384;
-export const MAX_ENTRIES = 256;
+import { createReadiness, keyProtection, type Ready } from "./secret-readiness.js";
+import { MAX_ENTRIES, MAX_RECORD_BYTES, Refusal, SECRET_FRAME_TAG, SECRET_RE, ascii, base64, cleanMeta, fileOf, nameOf, unbase64, utf8, validName } from "./secret-records.js";
+
+export { MAX_ENTRIES, MAX_RECORD_BYTES, SECRET_FRAME_TAG, base64, fileOf, nameOf, unbase64, validName } from "./secret-records.js";
+
 /**
  * File operations running at once. A hung file system operation pins one thread of libuv's pool, which main shares with all its
  * own file and crypto work (4 threads by default), so at most 2 may run: a jam of the broker can never take the whole pool.
@@ -120,98 +131,6 @@ export const MAX_WAITING = 4;
 export const MAX_OUTSTANDING = 6;
 export const SLOW_BUDGET_MS = 60_000;
 export const FAST_BUDGET_MS = 5_000;
-const NAME_RE = /^(?:integration:)?[a-z0-9][a-z0-9._-]{0,63}$/;
-const NAME_MAX = 100;
-const SECRET_RE = /^[\x21-\x7e]{8,4096}$/;
-const LABEL_RE = /^[\x20-\x7e]{1,64}$/;
-const FILE_RE = /^((?:[0-9a-f]{2}){1,100})\.v1$/;
-const BACKENDS: ReadonlySet<string> = new Set(["macos_keychain", "windows_dpapi", "gnome_libsecret", "kwallet", "kwallet5", "kwallet6", "basic_text", "unknown", "memory"]);
-const PROTECTIONS: ReadonlySet<string> = new Set(["os_protected", "none", "ephemeral"]);
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-class Refusal extends Error {
-  constructor(readonly code: SecretError, readonly event?: SecretEvent) {
-    super(code);
-  }
-}
-
-export const validName = (name: unknown): name is string => typeof name === "string" && name.length <= NAME_MAX && NAME_RE.test(name);
-
-/** The record file of a name: the lower-case hex of its UTF-8 bytes (names are ASCII) and `.v1`. */
-export function fileOf(name: string): string {
-  let hex = "";
-  for (let i = 0; i < name.length; i++) hex += name.charCodeAt(i).toString(16).padStart(2, "0");
-  return `${hex}.v1`;
-}
-
-/** The name of a record file, only when the file name is the canonical form of a valid name; else null. */
-export function nameOf(file: string): string | null {
-  const m = FILE_RE.exec(file);
-  if (m === null) return null;
-  const hex = m[1] as string;
-  let name = "";
-  for (let i = 0; i < hex.length; i += 2) name += String.fromCharCode(parseInt(hex.slice(i, i + 2), 16));
-  return validName(name) && fileOf(name) === file ? name : null;
-}
-
-export function base64(bytes: Uint8Array): string {
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const a = bytes[i] as number;
-    const b = bytes[i + 1];
-    const c = bytes[i + 2];
-    out += B64[a >> 2];
-    out += B64[((a & 3) << 4) | ((b ?? 0) >> 4)];
-    out += b === undefined ? "=" : B64[((b & 15) << 2) | ((c ?? 0) >> 6)];
-    out += c === undefined ? "=" : B64[c & 63];
-  }
-  return out;
-}
-
-export function unbase64(text: string): Uint8Array | null {
-  if (text.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(text)) return null;
-  const pad = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
-  const out = new Uint8Array((text.length / 4) * 3 - pad);
-  let o = 0;
-  for (let i = 0; i < text.length; i += 4) {
-    const v = [0, 1, 2, 3].map((k) => (text[i + k] === "=" ? 0 : B64.indexOf(text[i + k] as string)));
-    const n = ((v[0] as number) << 18) | ((v[1] as number) << 12) | ((v[2] as number) << 6) | (v[3] as number);
-    for (const byte of [(n >> 16) & 255, (n >> 8) & 255, n & 255]) if (o < out.length) out[o++] = byte;
-  }
-  return base64(out) === text ? out : null;
-}
-
-function utf8(text: string): Uint8Array {
-  const out = new Uint8Array(text.length);
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    if (c > 0x7e) throw new Refusal("corrupt");
-    out[i] = c;
-  }
-  return out;
-}
-
-function ascii(bytes: Uint8Array): string {
-  let s = "";
-  for (const b of bytes) {
-    if (b > 0x7e) throw new Refusal("corrupt", "secret_corrupt");
-    s += String.fromCharCode(b);
-  }
-  return s;
-}
-
-function cleanMeta(v: unknown): StoredMeta | null {
-  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
-  const o = v as Record<string, unknown>;
-  const keys = Object.keys(o);
-  if (keys.some((k) => !["label", "storedAt", "backend", "protection", "weakConsent"].includes(k))) return null;
-  const { label, storedAt, backend, protection, weakConsent } = o;
-  if (label !== undefined && (typeof label !== "string" || !LABEL_RE.test(label))) return null;
-  if (!Number.isSafeInteger(storedAt) || (storedAt as number) < 0) return null;
-  if (typeof backend !== "string" || !BACKENDS.has(backend) || typeof protection !== "string" || !PROTECTIONS.has(protection) || typeof weakConsent !== "boolean") return null;
-  return { ...(label === undefined ? {} : { label: label as string }), storedAt: storedAt as number, backend, protection, weakConsent };
-}
-
 export function createSecretStore(options: SecretStoreOptions): SecretStore {
   const { cipher, files, platform, timers } = options;
   const linux = platform === "linux";
@@ -225,19 +144,16 @@ export function createSecretStore(options: SecretStoreOptions): SecretStore {
     }
   };
 
-  /** The backend now, its protection, and whether a store may happen at all. */
-  const now = (): { backend: CipherBackend; protection: Protection; available: boolean; strong: boolean } => {
-    const s = cipher.status();
-    const platformBackend: CipherBackend = platform === "darwin" ? "macos_keychain" : platform === "win32" ? "windows_dpapi" : s.backend;
-    const strong = s.available && platformBackend !== "basic_text" && platformBackend !== "unknown";
-    return { backend: platformBackend, protection: strong ? "os_protected" : "none", available: s.available, strong };
-  };
+  /** The one shared readiness (secret-readiness.ts); while it is pending, nothing is strong. */
+  const readiness = createReadiness(cipher, platform);
+  const PENDING: Ready = Object.freeze({ backend: "unknown", protection: "none", available: false, strong: false });
+  const now = (): Ready => readiness.settled() ?? PENDING;
 
-  /** Linux only: what the ciphertext says about its key. */
+  /** Linux only: what the ciphertext says about its key. A record under neither prefix is corrupt. */
   const prefixProtection = (ct: Uint8Array): Protection => {
-    if (ct.length >= 3 && ct[0] === 0x76 && ct[1] === 0x31 && ct[2] === 0x31) return "os_protected"; // "v11"
-    if (ct.length >= 3 && ct[0] === 0x76 && ct[1] === 0x31 && ct[2] === 0x30) return "none"; // "v10"
-    throw new Refusal("corrupt", "secret_corrupt");
+    const p = keyProtection(ct);
+    if (p === null) throw new Refusal("corrupt", "secret_corrupt");
+    return p;
   };
 
   const parseRecord = (bytes: Uint8Array): { meta: StoredMeta; ct: Uint8Array } => {
@@ -257,8 +173,12 @@ export function createSecretStore(options: SecretStoreOptions): SecretStore {
     return { meta, ct };
   };
 
-  /** The protection to report for a stored record: from the prefix on Linux, from the platform elsewhere. */
-  const reported = (meta: StoredMeta, ct: Uint8Array): StoredMeta => ({ ...meta, protection: linux ? prefixProtection(ct) : now().protection });
+  /**
+   * The protection to report for a stored record: from the prefix on Linux; elsewhere from the platform once readiness settled,
+   * and the record's own (only a strong put writes one) while it is pending, so a healthy keychain entry never reads `none`
+   * merely because the first status is still on its way. A file-only path never starts the readiness.
+   */
+  const reported = (meta: StoredMeta, ct: Uint8Array): StoredMeta => ({ ...meta, protection: linux ? prefixProtection(ct) : (readiness.peek()?.protection ?? meta.protection) });
 
   const readRecord = async (name: string): Promise<{ meta: StoredMeta; ct: Uint8Array } | null> => {
     await files.check();
@@ -270,24 +190,36 @@ export function createSecretStore(options: SecretStoreOptions): SecretStore {
 
   let newPuts = 0;
 
-  const run = async (r: SecretRequest): Promise<SecretValue> => {
+  /** `overdue()`: this request's budget passed. A step not yet begun is then never started (no write after a late encrypt). */
+  const run = async (r: SecretRequest, overdue: () => boolean): Promise<SecretValue> => {
     switch (r.type) {
-      case "secrets.info": {
-        const n = now();
-        return { op: "info", backend: n.backend, protection: n.protection, available: n.available };
-      }
+      case "secrets.info":
+        throw new Refusal("failed"); // never reached: `info` is answered from readiness in `handle`, outside the slots
       case "secrets.put": {
         const n = now();
         if (!n.strong) throw new Refusal("refused", "secret_refused_weak");
+        const step = (): void => {
+          if (overdue()) throw new Refusal("failed"); // already answered `failed`: no step that has not begun is started
+        };
         // The vault decided where the write lands; a write elsewhere is refused, never made (the SecretBackend contract).
         if (r.meta.backend !== n.backend || r.meta.protection !== n.protection) throw new Refusal("refused", "secret_refused_elsewhere");
-        const ct = cipher.encrypt(`${SECRET_FRAME_TAG}\n${r.name}\n${r.secret}`);
+        let ct: Uint8Array;
+        try {
+          ct = await cipher.encrypt(`${SECRET_FRAME_TAG}\n${r.name}\n${r.secret}`);
+        } catch {
+          throw new Refusal("failed", "secret_failed");
+        }
+        step(); // the late ciphertext is dropped: no file call follows
         if (!(ct instanceof Uint8Array) || ct.length === 0) throw new Refusal("failed", "secret_failed");
-        if (linux && prefixProtection(ct) !== "os_protected") throw new Refusal("refused", "secret_refused_prefix");
+        // Every put checks its OWN ciphertext, whatever readiness said: a Linux write is only ever under the keyring's key.
+        if (linux && keyProtection(ct) !== "os_protected") throw new Refusal("refused", "secret_refused_prefix");
         await files.check();
+        step();
         const record = utf8(JSON.stringify({ v: 1, meta: r.meta, ct: base64(ct) }));
         if (record.length > MAX_RECORD_BYTES) throw new Refusal("failed", "secret_failed");
         const existing = await files.read(fileOf(r.name));
+        step();
+        // A started file write is never abandoned: it is awaited under its name and slot, and its late result still counts.
         if (existing !== null) {
           await files.write(fileOf(r.name), record);
         } else {
@@ -296,6 +228,7 @@ export function createSecretStore(options: SecretStoreOptions): SecretStore {
           try {
             const count = (await files.names()).filter((f) => nameOf(f) !== null).length;
             if (count + newPuts > MAX_ENTRIES) throw new Refusal("refused", "secret_refused_full");
+            step();
             await files.write(fileOf(r.name), record);
           } finally {
             newPuts -= 1;
@@ -305,14 +238,18 @@ export function createSecretStore(options: SecretStoreOptions): SecretStore {
       }
       case "secrets.get": {
         const rec = await readRecord(r.name);
+        if (overdue()) throw new Refusal("failed"); // already answered: no keyring call (no prompt) for it
         if (rec === null) throw new Refusal("not_found");
         const meta = reported(rec.meta, rec.ct);
         let plain: string;
         try {
-          plain = cipher.decrypt(rec.ct);
+          const d = await cipher.decrypt(rec.ct);
+          if (d?.reencrypt === true) emit("secret_reencrypt_advised");
+          plain = d?.plain as string;
         } catch {
           throw new Refusal("failed", "secret_failed");
         }
+        if (overdue()) throw new Refusal("failed"); // a late plaintext is dropped
         const head = `${SECRET_FRAME_TAG}\n${r.name}\n`;
         const secret = typeof plain === "string" && plain.startsWith(head) ? plain.slice(head.length) : "";
         if (!SECRET_RE.test(secret)) throw new Refusal("corrupt", "secret_corrupt");
@@ -357,14 +294,33 @@ export function createSecretStore(options: SecretStoreOptions): SecretStore {
   const busyNames = new Set<string>();
   let running = 0;
   let outstanding = 0;
-  const waiting: Array<{ key: string; start: () => void }> = [];
+  const waiting: Array<{ key: string; seq: number; start: () => void }> = [];
+  /** Arrival order: within one name, requests run in this order across the readiness wait and the queue. */
+  let arrivals = 0;
 
   const keyOf = (r: SecretRequest): string => ("name" in r ? `n:${r.name}` : `*:${r.type}`);
-  const canStart = (key: string): boolean => running < MAX_RUNNING && !busyNames.has(key);
+  /**
+   * Names held by requests still waiting for readiness: a later request for the same name (a file-only one too) queues behind
+   * them, so per-name order holds across both waits, as for a running operation.
+   */
+  const readyHeld = new Map<string, Set<number>>();
+  const hold = (key: string, seq: number): void => {
+    const s = readyHeld.get(key) ?? new Set<number>();
+    s.add(seq);
+    readyHeld.set(key, s);
+  };
+  const unhold = (key: string, seq: number): void => {
+    const s = readyHeld.get(key);
+    s?.delete(seq);
+    if (s !== undefined && s.size === 0) readyHeld.delete(key);
+  };
+  /** An EARLIER request for the same name still waiting for readiness blocks this one; a later one never does. */
+  const heldBefore = (key: string, seq: number): boolean => [...(readyHeld.get(key) ?? [])].some((h) => h < seq);
+  const canStart = (key: string, seq: number): boolean => running < MAX_RUNNING && !busyNames.has(key) && !heldBefore(key, seq);
   const pump = (): void => {
     for (let i = 0; i < waiting.length; i++) {
-      const w = waiting[i] as { key: string; start: () => void };
-      if (canStart(w.key)) {
+      const w = waiting[i] as { key: string; seq: number; start: () => void };
+      if (canStart(w.key, w.seq)) {
         waiting.splice(i, 1);
         i -= 1;
         w.start();
@@ -390,10 +346,10 @@ export function createSecretStore(options: SecretStoreOptions): SecretStore {
   const budgetOf = (r: SecretRequest): number => ((r.type === "secrets.get" || r.type === "secrets.put") && (platform === "darwin" || platform === "linux") ? slowMs : fastMs);
 
   /** Runs `r` now; `finish` answers at most once; the slot and the name are held until the operation settles. */
-  const execute = (r: SecretRequest, key: string, finish: (a: SecretAnswer) => void, settled: () => void): void => {
+  const execute = (r: SecretRequest, key: string, finish: (a: SecretAnswer) => void, settled: () => void, overdue: () => boolean): void => {
     running += 1;
     busyNames.add(key);
-    run(r)
+    run(r, overdue)
       .then((value) => finish({ ok: true, value }))
       .catch((e: unknown) => {
         if (e instanceof Refusal) {
@@ -423,13 +379,8 @@ export function createSecretStore(options: SecretStoreOptions): SecretStore {
     },
     handle(request: SecretRequest): Promise<SecretAnswer> {
       if (typeof request !== "object" || request === null) return Promise.resolve({ ok: false, error: "failed" });
-      // `info` reads the cipher's status only (no file, cannot hang): it never queues, so the daemon can always learn that
-      // storage is unavailable, even while the broker is jammed.
-      if (request.type === "secrets.info") {
-        const n = now();
-        return Promise.resolve({ ok: true, value: { op: "info", backend: n.backend, protection: n.protection, available: n.available } });
-      }
-      if ("name" in request && !validName(request.name)) return Promise.resolve({ ok: false, error: "failed" });
+      const isInfo = request.type === "secrets.info";
+      if (!isInfo && "name" in request && !validName(request.name)) return Promise.resolve({ ok: false, error: "failed" });
       let cleaned: StoredMeta | null = null;
       if (request.type === "secrets.put") {
         cleaned = cleanMeta(request.meta);
@@ -437,49 +388,94 @@ export function createSecretStore(options: SecretStoreOptions): SecretStore {
       }
       // Run the validated copy: a put stores the cleaned metadata, never the caller's object.
       const r: SecretRequest = request.type === "secrets.put" && cleaned !== null ? { type: "secrets.put", name: request.name, secret: request.secret, meta: cleaned } : request;
-      const key = keyOf(r);
-      const runsNow = canStart(key) && !waiting.some((w) => w.key === key);
-      if (outstanding >= MAX_OUTSTANDING || (!runsNow && waiting.length >= MAX_WAITING)) {
-        emit("secret_overloaded");
-        return Promise.resolve({ ok: false, error: "failed" });
-      }
-      outstanding += 1;
+      // `info`, `put` and `get` need the cipher's readiness and wait for it OUTSIDE the running slots; `meta`, `list` and `remove`
+      // never wait for it, so they stay served while it hangs (secret-broker-main.md §2.1, RR-107).
+      const needsReady = isInfo || r.type === "secrets.put" || r.type === "secrets.get";
       return new Promise<SecretAnswer>((resolve) => {
         let answered = false;
+        let phase: "ready" | "queued" | "running" = "ready";
+        let overdue = false;
         const finish = (a: SecretAnswer): void => {
           if (answered) return;
           answered = true;
           timers.clearTimeout(timer);
           resolve(a);
         };
-        let started = false;
-        let overdue = false;
+        const key = keyOf(r);
+        const seq = ++arrivals;
         const entry = {
           key,
+          seq,
           start: () => {
-            started = true;
+            phase = "running";
             execute(r, key, finish, () => {
               outstanding -= 1;
               if (overdue) settleOverdue();
-            });
+            }, () => overdue);
           },
         };
-        // The budget starts now, whether the request runs or waits; a waiting request that times out leaves the queue, a running
-        // one keeps its slot until it settles (and counts towards a jam).
+        // The budget starts at accept, whether the request waits for readiness, waits in the queue or runs. Past it: a readiness
+        // waiter leaves its set, a queued request leaves the queue, a running one keeps its slot until it settles (and counts
+        // towards a jam).
         const timer = timers.setTimeout(() => {
-          const at = waiting.indexOf(entry);
-          if (at >= 0) {
-            waiting.splice(at, 1);
-            outstanding -= 1;
-          } else if (started) {
-            overdue = true;
-            noteOverdue();
+          if (phase === "ready") {
+            readiness.leave(wake);
+            if (named) unhold(key, seq);
+            pump(); // a request queued behind this name may start now
+          } else {
+            const at = waiting.indexOf(entry);
+            if (at >= 0) {
+              waiting.splice(at, 1);
+              outstanding -= 1;
+            } else if (phase === "running") {
+              overdue = true;
+              noteOverdue();
+            }
           }
           emit("secret_timeout");
           finish({ ok: false, error: "failed" });
-        }, budgetOf(r));
-        if (runsNow) entry.start();
-        else waiting.push(entry);
+        }, budgetOf(r)); // `info` is never a get or put: its own fast budget
+        const admit = (): void => {
+          if (isInfo) {
+            // Answered from readiness alone: no file, never queued, so the daemon can learn that storage is unavailable even
+            // while the broker is jammed.
+            const n = now();
+            finish({ ok: true, value: { op: "info", backend: n.backend, protection: n.protection, available: n.available } });
+            return;
+          }
+          // Per name, arrival order holds across the readiness wait and the queue: a request runs now only when no earlier one for
+          // its name runs, waits for readiness or is queued; else it is queued before the later ones.
+          const runsNow = canStart(key, seq) && !waiting.some((w) => w.key === key && w.seq < seq);
+          if (outstanding >= MAX_OUTSTANDING || (!runsNow && waiting.length >= MAX_WAITING)) {
+            emit("secret_overloaded");
+            finish({ ok: false, error: "failed" });
+            pump();
+            return;
+          }
+          outstanding += 1;
+          phase = "queued";
+          if (runsNow) entry.start();
+          else {
+            const later = waiting.findIndex((w) => w.key === key && w.seq > seq);
+            waiting.splice(later < 0 ? waiting.length : later, 0, entry);
+          }
+        };
+        const named = "name" in r;
+        function wake(): void {
+          if (answered) return;
+          if (named) unhold(key, seq);
+          admit();
+        }
+        if (!needsReady) admit();
+        else {
+          // Held BEFORE joining: a settled readiness wakes this request synchronously inside `join`, which releases the hold.
+          if (named) hold(key, seq);
+          if (!readiness.join(wake)) {
+            if (named) unhold(key, seq);
+            emit("secret_overloaded");
+            finish({ ok: false, error: "failed" });
+          }
+        }
       });
     },
   };
