@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-// axis.integrations/1 (PV-N1a; read slice PV-N1f): list, status and read served, connect, disconnect and write planned;
-// axis.net/1 planned, never served. No URL, header, cookie or credential field can be written
+// axis.integrations/1 (PV-N1a; read slice PV-N1f; disconnect PV-N2-disc): list, status, read and disconnect served, connect
+// and write planned; axis.net/1 planned, never served. No URL, header, cookie or credential field can be written
 // in a request or read in a reply; composed paths, origins, arguments and bodies are refused before anything exists to send.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -34,9 +34,9 @@ const base = { projectId: "proj-1", integrationId: "github", operation: "list_pu
 const net = { projectId: "proj-1", origin: "https://api.example.com", path: "/v1/items", method: "GET" };
 const send = { projectId: "proj-1", origin: "https://api.example.com", path: "/v1/items" };
 
-test("the read slice splits axis.integrations/1 by method: list, status and read served; connect, disconnect and write planned", () => {
-  const served = ["list", "status", "read"];
-  const planned = ["connect", "disconnect", "write"];
+test("axis.integrations/1 is split by method: list, status, read and disconnect served; connect and write planned", () => {
+  const served = ["list", "status", "read", "disconnect"];
+  const planned = ["connect", "write"];
   assert.deepEqual(Object.keys(contracts["axis.integrations/1"] ?? {}), served);
   assert.deepEqual(Object.keys(plannedContracts["axis.integrations/1"] ?? {}), planned);
   for (const m of served) {
