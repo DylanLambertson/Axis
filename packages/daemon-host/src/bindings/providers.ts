@@ -282,13 +282,13 @@ export function createProvidersBinding(deps: ProvidersBindingDeps): ProvidersBin
     ...(deps.observeVault === undefined ? {} : { onChange: (e: { readonly outcome: string }) => void outcomes.push(e.outcome) }),
   });
   deps.observeVault?.({ store: (id, secret) => vault.store(id, secret), outcomes });
-  /** The startup reveal while it runs; a provider request waits for it, bounded (STARTUP_WAIT_MS). */
+  /**
+   * The startup reveal while it runs, raced against ONE deadline STARTUP_WAIT_MS from its start (review n0c1-b nit): a provider
+   * request waits for whichever comes first, so no request waits longer than the reveal's own bound, however late it arrives.
+   */
   let startup: Promise<unknown> | undefined;
   const afterStartup = async (): Promise<void> => {
-    if (startup === undefined) return;
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([startup, new Promise((r) => (timer = setTimeout(r, STARTUP_WAIT_MS) as unknown as NodeJS.Timeout))]); // opaque handle under Code OSS's typings (ADR 0005)
-    clearTimeout(timer);
+    if (startup !== undefined) await startup;
   };
 
   const audited = (purpose: KeyPurpose, outcome: string, id: string = connectionId): void => {
@@ -374,7 +374,19 @@ export function createProvidersBinding(deps: ProvidersBindingDeps): ProvidersBin
     },
     validateStored(signal?: AbortSignal) {
       const run = validateAll(signal);
-      startup = run.finally(() => (startup = undefined));
+      let timer: NodeJS.Timeout | undefined;
+      const deadline = new Promise<void>((r) => {
+        timer = setTimeout(r, STARTUP_WAIT_MS) as unknown as NodeJS.Timeout; // opaque handle under Code OSS's typings (ADR 0005)
+        (timer as { unref?: () => void }).unref?.(); // never keeps the daemon alive on its own
+      });
+      const gate = Promise.race([run.catch(() => undefined), deadline]);
+      startup = gate;
+      void run
+        .catch(() => undefined)
+        .then(() => {
+          clearTimeout(timer);
+          if (startup === gate) startup = undefined;
+        });
       return run;
     },
   };

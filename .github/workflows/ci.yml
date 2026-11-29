@@ -326,6 +326,8 @@ jobs:
         run: node scripts/mutation/os-3h.mjs "$PWD"
       - name: The renderer connect and the window lifetime (OS-3.2)
         run: node scripts/mutation/os-3-2.mjs "$PWD"
+      - name: The audit anchor over the async safeStorage API
+        run: node scripts/mutation/anchor-async.mjs "$PWD"
 
   workflow-lint:
     name: Workflow lint
