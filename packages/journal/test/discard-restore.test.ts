@@ -89,7 +89,8 @@ test("the schema refuses a restore of a released source, a restore ending with a
   r.journal.discards.releaseIntent(d.id);
   r.journal.discards.releaseDone(d.id);
   assert.equal(reasonOf(() => r.journal.discards.begin(op(w, { kind: "restore", sourceOperationId: d.id }))), "backup_released");
-  const ins = "INSERT INTO discard_operations (id, workspace_id, kind, source_operation_id, seq, state, release, secret_in_backup, file_count, hunk_count, bytes, lost_change_count, created_at, updated_at) VALUES (?, ?, 'restore', ?, 500, 'open', 'none', 0, 1, 1, 0, 0, ?, ?)";
+  const ins = "INSERT INTO discard_operations (id, workspace_id, kind, source_operation_id, seq, state, release, secret_in_backup, file_count, hunk_count, bytes, lost_change_count, created_at, updated_at) VALUES (?, ?, 'restore', ?, (SELECT n FROM discard_sequence), 'open', 'none', 0, 1, 1, 0, 0, ?, ?)";
+  r.db.exec("UPDATE discard_sequence SET n = n + 1"); // the sequence's next value, so only the released source refuses it
   assert.equal(raw(r.db, ins, newId(), w, d.id, T, T), "refused", "the schema refuses it too");
 });
 
@@ -239,15 +240,19 @@ test("the insert guard refuses replacing an open workspace's operation even with
   const w = r.workspace();
   const OPS = "INSERT INTO discard_operations (id, workspace_id, kind, source_operation_id, seq, state, release, secret_in_backup, file_count, hunk_count, bytes, lost_change_count, created_at, updated_at) VALUES (?, ?, 'discard', NULL, ?, 'open', 'none', 0, 1, 1, 0, 0, ?, ?)";
   const bare = newId();
-  assert.equal(raw(r.db, OPS, bare, w, 600, T, T), "ok", "an open operation with no files yet (raw only)");
-  assert.equal(raw(r.db, OPS.replace("INSERT", "INSERT OR REPLACE"), newId(), w, 601, T, T), "refused");
+  /** The sequence's next value, taken as the store takes it. */
+  const next = (): number => (r.db.exec("UPDATE discard_sequence SET n = n + 1"), Number((r.db.prepare("SELECT n FROM discard_sequence").get() as { n: number }).n));
+  assert.equal(raw(r.db, OPS, newId(), w, 999_999, T, T), "refused", "a sequence number not the sequence's own");
+  assert.equal(raw(r.db, OPS, bare, w, next(), T, T), "ok", "an open operation with no files yet (raw only)");
+  assert.equal(raw(r.db, OPS.replace("INSERT", "INSERT OR REPLACE"), newId(), w, next(), T, T), "refused");
   r.db.exec("PRAGMA foreign_keys = OFF");
   try {
-    assert.equal(raw(r.db, OPS.replace("INSERT", "INSERT OR REPLACE"), newId(), w, 602, T, T), "refused");
+    assert.equal(raw(r.db, OPS.replace("INSERT", "INSERT OR REPLACE"), newId(), w, next(), T, T), "refused");
   } finally {
     r.db.exec("PRAGMA foreign_keys = ON");
   }
   assert.ok(r.db.prepare("SELECT 1 FROM discard_operations WHERE id = ?").get(bare) !== undefined, "the open operation is kept");
+  assert.equal(raw(r.db, "UPDATE discard_operations SET state = 'reconciled' WHERE id = ?", bare), "refused", "it cannot end without the file rows it declared");
 });
 
 test("UPDATE OR REPLACE of a release cannot delete the workspace's open operation; the index holds behind the guard", () => {

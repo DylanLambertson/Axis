@@ -18,6 +18,11 @@ import { SQL_RULES } from "./schema-pages.js";
  *   and UPDATE OR REPLACE are refused by the insert and release triggers before any conflict resolution: an existing id,
  *   sequence, file or path, or another unresolved operation of the workspace. So the partial unique index, kept as the
  *   second line, is never resolved by deleting a row, with or without foreign keys.
+ * - The schema's lines guard against a buggy writer, not a hostile holder of the database handle: `DROP TRIGGER` and
+ *   `PRAGMA writable_schema` work on that handle (RR-119).
+ * - Every operation's sequence and every observation's `observed_at` is the sequence's current value, so a raw insert
+ *   cannot take a later number and break every later `begin()`. An operation ends only with as many file rows, and as
+ *   many bytes, as it declared.
  * - A reservation ends only with its restore's own outcome for that file: `restored` when the restore wrote it,
  *   `restore_uncertain` when it possibly wrote it or was settled uncertain, back to its origin when not applied.
  * - Bounds: 200 files per operation, 16 MiB per operation, 1 MiB per file, 10,000 operations per workspace.
@@ -43,13 +48,25 @@ export const DISCARD_LIMITS = Object.freeze({
 const L = DISCARD_LIMITS;
 /** The reserving restore's own state for the file a source row names (OLD side of an update). */
 const OWN_STATE = "(SELECT own.state FROM discard_operation_files own WHERE own.operation_id = OLD.reserved_by AND own.file_id = OLD.file_id)";
+/** The reserving restore's own observation of that file (OLD side of an update). */
+const OWN = (col: string): string => `(SELECT own.${col} FROM discard_operation_files own WHERE own.operation_id = OLD.reserved_by AND own.file_id = OLD.file_id)`;
+const SEQUENCE = "(SELECT n FROM discard_sequence WHERE id = 1)";
 /**
- * 1 when the operation row `o` may be deleted by history pruning (section 9.4): terminal, without bytes (released, or a
- * restore that never held any), and no restore of it left. Pruning deletes a discard's restores first, then the discard.
+ * 1 when the discard `d` heads a prunable UNIT (section 9.4): terminal and released, and every restore of it terminal and
+ * holding no bytes (none, or released). The same rule as `DiscardReads.pruneOldestUnit`.
+ */
+const UNIT = (d: string): string =>
+  `(${d}.kind = 'discard' AND ${d}.state <> 'open' AND ${d}.release = 'done'
+     AND NOT EXISTS (SELECT 1 FROM discard_operations r WHERE r.source_operation_id = ${d}.id
+                       AND (r.state = 'open' OR r.release = 'pending' OR (r.bytes > 0 AND r.release <> 'done'))))`;
+/**
+ * 1 when the row `o` may be deleted: a restore only while its source heads a prunable unit, a discard only as the head of
+ * one with its restores already gone. Pruning deletes a unit's restores first, then its discard, in one transaction.
+ * Compared with `IS NOT 1`, so a missing source (NULL) never allows a delete.
  */
 const PRUNABLE = (o: string): string =>
-  `(${o}.state <> 'open' AND ${o}.release <> 'pending' AND (${o}.release = 'done' OR ${o}.bytes = 0)
-     AND NOT EXISTS (SELECT 1 FROM discard_operations r WHERE r.source_operation_id = ${o}.id))`;
+  `(CASE WHEN ${o}.kind = 'discard' THEN ${UNIT(o)} AND NOT EXISTS (SELECT 1 FROM discard_operations r WHERE r.source_operation_id = ${o}.id)
+         ELSE (SELECT ${UNIT("s")} FROM discard_operations s WHERE s.id = ${o}.source_operation_id) END)`;
 
 export const DISCARD_MIGRATION: Migration = {
   version: 22,
@@ -86,9 +103,10 @@ export const DISCARD_MIGRATION: Migration = {
     CREATE UNIQUE INDEX discard_one_unresolved ON discard_operations (workspace_id) WHERE state = 'open' OR release = 'pending';
     CREATE INDEX discard_by_workspace ON discard_operations (workspace_id, seq);
     CREATE INDEX discard_by_source ON discard_operations (source_operation_id) WHERE source_operation_id IS NOT NULL;
+    CREATE INDEX discard_unresolved_by_seq ON discard_operations (seq) WHERE state = 'open' OR release = 'pending';
 
     CREATE TRIGGER discard_operation_new BEFORE INSERT ON discard_operations
-      WHEN NEW.state <> 'open' OR NEW.release <> 'none' OR NEW.lost_change_count <> 0
+      WHEN NEW.state <> 'open' OR NEW.release <> 'none' OR NEW.lost_change_count <> 0 OR NEW.seq IS NOT ${SEQUENCE}
         OR EXISTS (SELECT 1 FROM discard_operations WHERE id = NEW.id OR seq = NEW.seq
                      OR (workspace_id = NEW.workspace_id AND (state = 'open' OR release = 'pending')))
         OR (SELECT count(*) FROM discard_operations WHERE workspace_id = NEW.workspace_id) >= ${L.operationsPerWorkspace}
@@ -102,6 +120,9 @@ export const DISCARD_MIGRATION: Migration = {
         OR (NEW.state <> OLD.state AND EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.id AND state IN ('pending', 'replacing')))
         OR (NEW.state = 'done' AND OLD.state <> 'done' AND EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.id AND state <> 'written'))
         OR (NEW.state <> 'open' AND EXISTS (SELECT 1 FROM discard_operation_files WHERE reserved_by = NEW.id))
+        OR (OLD.state = 'open' AND NEW.state <> 'open' AND (
+              (SELECT count(*) FROM discard_operation_files WHERE operation_id = NEW.id) <> NEW.file_count
+           OR (SELECT coalesce(sum(bytes), 0) FROM discard_operation_files WHERE operation_id = NEW.id) <> NEW.bytes))
       ${abort("the operation state change is not allowed")}
     CREATE TRIGGER discard_operation_release BEFORE UPDATE OF release ON discard_operations
       WHEN ${forbiddenChangeSql(RELEASE_TRANSITIONS, "release")}
@@ -118,8 +139,8 @@ export const DISCARD_MIGRATION: Migration = {
       ${abort("the operation bytes leave only at its release")}
 
     CREATE TRIGGER discard_operation_pruned BEFORE DELETE ON discard_operations
-      WHEN ${PRUNABLE("OLD")} = 0
-      ${abort("only a terminal operation without bytes, with no restore left, is pruned")}
+      WHEN ${PRUNABLE("OLD")} IS NOT 1
+      ${abort("only a prunable unit is pruned, its restores first")}
 
     CREATE TABLE discard_operation_files (
       operation_id    TEXT NOT NULL REFERENCES discard_operations(id),
@@ -147,7 +168,7 @@ export const DISCARD_MIGRATION: Migration = {
         OR (SELECT count(*) FROM discard_operation_files WHERE operation_id = NEW.operation_id) >= ${L.filesPerOperation}
       ${abort("a new file is pending, of an open operation, within its bound")}
     CREATE TRIGGER discard_file_pruned BEFORE DELETE ON discard_operation_files
-      WHEN (SELECT ${PRUNABLE("o")} FROM discard_operations o WHERE o.id = OLD.operation_id) = 0
+      WHEN (SELECT ${PRUNABLE("o")} FROM discard_operations o WHERE o.id = OLD.operation_id) IS NOT 1
       ${abort("a file row leaves only with its prunable operation")}
     CREATE TRIGGER discard_file_fixed BEFORE UPDATE OF operation_id, file_id, path, before_digest, after_digest, bytes ON discard_operation_files
       ${abort("the file identity, path, digests and size are fixed")}
@@ -171,12 +192,16 @@ export const DISCARD_MIGRATION: Migration = {
     CREATE TRIGGER discard_file_reservation BEFORE UPDATE OF reserved_from, reserved_by ON discard_operation_files
       WHEN NOT ((NEW.state = 'reserved' AND OLD.state <> 'reserved') OR (OLD.state = 'reserved' AND NEW.state <> 'reserved'))
       ${abort("a reservation is set and cleared only with the state")}
-    CREATE TRIGGER discard_file_observation BEFORE UPDATE OF consistent_with, observed_at ON discard_operation_files
-      WHEN (NEW.consistent_with IS NOT OLD.consistent_with OR NEW.observed_at IS NOT OLD.observed_at)
-        AND NOT (OLD.state = 'replacing' AND NEW.state = 'uncertain' AND OLD.consistent_with IS NULL)
-        AND NOT (OLD.state = 'reserved' AND NEW.state IN ('restored', 'restore_uncertain')
-              AND NEW.consistent_with IS (SELECT own.consistent_with FROM discard_operation_files own WHERE own.operation_id = OLD.reserved_by AND own.file_id = OLD.file_id)
-              AND NEW.observed_at IS (SELECT own.observed_at FROM discard_operation_files own WHERE own.operation_id = OLD.reserved_by AND own.file_id = OLD.file_id))
-      ${abort("an observation is recorded when a file is settled uncertain, or taken from the restore that resolves it")}
+    CREATE TRIGGER discard_file_observation BEFORE UPDATE OF state, consistent_with, observed_at ON discard_operation_files
+      WHEN CASE
+        WHEN OLD.state = 'replacing' AND NEW.state = 'uncertain'
+          THEN NOT (OLD.consistent_with IS NULL AND NEW.consistent_with IS NOT NULL AND NEW.observed_at IS ${SEQUENCE})
+        WHEN OLD.state = 'reserved' AND NEW.state <> 'reserved' AND ${OWN_STATE} = 'not_applied'
+          THEN NOT (NEW.consistent_with IS OLD.consistent_with AND NEW.observed_at IS OLD.observed_at)
+        WHEN OLD.state = 'reserved' AND NEW.state <> 'reserved'
+          THEN NOT (NEW.consistent_with IS ${OWN("consistent_with")} AND NEW.observed_at IS ${OWN("observed_at")})
+        ELSE NOT (NEW.consistent_with IS OLD.consistent_with AND NEW.observed_at IS OLD.observed_at)
+      END
+      ${abort("an observation is set when a file is settled uncertain, taken from the restore that ends its reservation, and otherwise kept")}
   `,
 };

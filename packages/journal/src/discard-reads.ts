@@ -126,10 +126,15 @@ export class DiscardReads {
     }));
   }
 
-  /** Operations needing settlement (open, or a release pending), oldest first, at most `limit`. */
-  unresolved(limit = DISCARD_PAGE_MAX): OperationSummary[] {
-    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw new AxisError("E_INVALID_ARGUMENT", "The page size is not valid");
-    return (this.#db.prepare(`${SUMMARY} WHERE state = 'open' OR release = 'pending' ORDER BY seq LIMIT ?`).all(limit) as Record<string, unknown>[]).map(summary);
+  /**
+   * Operations needing settlement (open, or a release pending), oldest first, at most `limit` (1..50) after the sequence
+   * `afterSeq`; through the partial index `discard_unresolved_by_seq`, so it does not scan settled history.
+   */
+  unresolved(o: { readonly afterSeq?: number; readonly limit?: number } = {}): OperationSummary[] {
+    const limit = o.limit ?? DISCARD_PAGE_MAX;
+    const after = o.afterSeq ?? 0;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > DISCARD_PAGE_MAX || !Number.isSafeInteger(after) || after < 0) throw new AxisError("E_INVALID_ARGUMENT", "The page is not valid");
+    return (this.#db.prepare(`${SUMMARY} WHERE (state = 'open' OR release = 'pending') AND seq > ? ORDER BY seq LIMIT ?`).all(after, limit) as Record<string, unknown>[]).map(summary);
   }
 
   /** For the backup store's sweep: a blob is live while its operation exists and its release is not done. */
