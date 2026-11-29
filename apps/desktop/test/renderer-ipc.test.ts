@@ -279,7 +279,7 @@ test("S3: a refusal and a not_available answer never reach a document other than
 
 // OS-3b: the project channel served by main's project actions. Mutants: P1 the window id taken from the payload (or anything but
 // the sender check); P2 a bad sender or a malformed payload reaching the actions; P3 an answer posted after the sending document
-// ended; P4 an action refusing (undefined) answered anyway.
+// ended; P4 an action refusing (undefined) left unanswered or answered with its result; P5 a failure left unanswered or echoed.
 test("projectAction (OS-3b): a good sender's request reaches main's project actions with main's own window id; the outcome goes back through reply", async () => {
   const acts: Array<{ id: number; request: unknown }> = [];
   let answer: unknown = { nonce: "p1", outcome: "no_folder" };
@@ -298,12 +298,12 @@ test("projectAction (OS-3b): a good sender's request reaches main's project acti
   r.send(IPC_CHANNELS.projectAction, frame(), { nonce: "p5", action: "add" }, "extra");
   await new Promise((res) => setImmediate(res));
   assert.equal(acts.length, 1, "P2: nothing else reached the actions");
-  // P4: a refused request (undefined) answers nothing.
+  // P4: a refused request (undefined) is answered the closed `unavailable`, never left to wait out the renderer's bound.
   answer = undefined;
   const g = frame();
   r.send(IPC_CHANNELS.projectAction, g, { nonce: "p6", action: "status" });
   await new Promise((res) => setImmediate(res));
-  assert.deepEqual(g.posted, []);
+  assert.deepEqual(g.posted, [{ channel: IPC_REPLY_CHANNELS.projectAction, message: { nonce: "p6", outcome: "unavailable" } }]);
 });
 
 test("projectAction (OS-3b): an outcome that arrives after the sending document ended is never posted (P3)", async () => {
@@ -318,4 +318,15 @@ test("projectAction (OS-3b): an outcome that arrives after the sending document 
   release({ nonce: "p1", outcome: "added" });
   await new Promise((res) => setImmediate(res));
   assert.deepEqual(f.posted, [], "the old document's answer never reaches the new one");
+});
+
+test("projectAction (OS-3b): an action that throws or rejects is answered the closed `unavailable` (P5)", async () => {
+  for (const act of [async () => Promise.reject(new Error("boom /home/u/secret")), () => { throw new Error("boom"); }]) {
+    const r = rig(undefined, "ok", { act: act as never });
+    const f = frame();
+    r.send(IPC_CHANNELS.projectAction, f, { nonce: "p7", action: "add" });
+    await new Promise((res) => setImmediate(res));
+    await new Promise((res) => setImmediate(res));
+    assert.deepEqual(f.posted, [{ channel: IPC_REPLY_CHANNELS.projectAction, message: { nonce: "p7", outcome: "unavailable" } }], "no error text, just the closed outcome");
+  }
 });
