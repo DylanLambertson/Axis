@@ -40,6 +40,13 @@ export interface ChoiceRequest {
   readonly codeWindowId: number;
   readonly show: (codeWindowId: number, signal: AbortSignal) => Promise<number>;
   readonly done: (result: { readonly index: number } | { readonly refused: NativeRefusal }) => void;
+  /**
+   * OS-3b, the own shell's folder picker (own-shell-project-actions.md §4): a dialog main cannot close (Electron's open dialog
+   * takes no signal). It has no lifetime bound, and it HOLDS the queue's single slot until `show` settles, so no confirmation is
+   * ever drawn alongside it. When its window closes or its lifetime ends, `done` is answered `no_window` at once (its result is
+   * then never applied), but the slot is freed only when the picker itself returns (RR-114).
+   */
+  readonly unbounded?: true;
 }
 
 export const NATIVE_REFUSALS = ["no_window", "expired", "queue_full", "dialog_failed"] as const;
@@ -69,6 +76,8 @@ interface Entry {
   readonly choice?: ChoiceRequest;
   readonly at: number;
   readonly reply: (message: unknown) => void;
+  /** An unbounded choice already answered while it still holds the slot. */
+  answered?: boolean;
 }
 
 export const DEFAULT_NATIVE_TTL_MS = 60_000;
@@ -136,13 +145,22 @@ export class NativeQueue {
     for (let i = this.#waiting.length - 1; i >= 0; i--) if (gone(this.#waiting[i] as Entry)) this.#waiting.splice(i, 1);
     for (const e of refused) this.#answer(e, false, "no_window");
     const open = this.#open;
-    if (open !== undefined && this.#openWindow === codeWindowId) this.#close(open, false, "no_window");
+    if (open === undefined || this.#openWindow !== codeWindowId) return;
+    if (open.choice?.unbounded === true) {
+      // Answered now and never applied; the slot stays held until the picker returns (main cannot close it).
+      if (open.answered !== true) {
+        open.answered = true;
+        this.#answer(open, false, "no_window");
+      }
+      return;
+    }
+    this.#close(open, false, "no_window");
   }
 
   dispose(): void {
     // A main-started choice gets its closed answer (`dialog_failed`: the caller reports it unavailable), so nothing waits on a
     // queue that is gone; a `native.confirm` gets nothing more (the host times out, which is a refusal).
-    const choices = [...this.#waiting, ...(this.#open === undefined ? [] : [this.#open])].filter((e) => e.choice !== undefined);
+    const choices = [...this.#waiting, ...(this.#open === undefined ? [] : [this.#open])].filter((e) => e.choice !== undefined && e.answered !== true);
     this.#disposed = true;
     this.#waiting.length = 0;
     this.#settleOpen();
@@ -182,7 +200,7 @@ export class NativeQueue {
       this.#openAbort = abort;
       const timers = this.#o.timers ?? realTimers;
       const left = Math.max(0, this.#ttl - (this.#o.now() - entry.at));
-      this.#openTimer = timers.set(() => this.#close(entry, false, "expired"), left);
+      if (entry.choice?.unbounded !== true) this.#openTimer = timers.set(() => this.#close(entry, false, "expired"), left);
       let shown: Promise<boolean | number>;
       try {
         const window = codeWindowId;
@@ -201,7 +219,7 @@ export class NativeQueue {
     if (this.#open !== entry) return; // disposed, or already ended by its time bound
     this.#settleOpen();
     this.#open = undefined;
-    this.#answer(entry, confirmed, reason);
+    if (entry.answered !== true) this.#answer(entry, confirmed, reason);
     this.#pump();
   }
 
