@@ -83,6 +83,7 @@ The Code OSS shell keeps its synchronous cipher: the store takes either (`Anchor
 **OS-21 must prove:**
 - on macOS and Windows, on the real Keychain and DPAPI: the format equivalence; the async availability answer when the Keychain is locked or its prompt is denied; and the prompt's duration against the 120 s bound;
 - on Linux, real desktop sessions under the `v11` rule: unlocked, locked, no login keyring, and KWallet.
+- **a locked keyring at start:** the first anchor operation can wait up to its 120 s bound for an unlock prompt. The window opens at once, and the daemon is not started until the read settles. If the prompt is unanswered, it starts degraded (read only) after the bound. OS-21 must measure the prompt on real desktops and decide what the shell shows meanwhile (a "waiting for the keyring" state, not a silent wait). The CI fixture for this case runs on a bus with no activatable services, so no prompter can hold it.
 
 **One operation at a time, each bounded.** The store runs every read and write in call order, each after the one before it settles, so an asynchronous encrypt and file write can never interleave with a read of the same file.
 - Each operation is bounded: the first (the startup read, so a keyring unlock prompt still fits) by 120 s, later ones by 30 s.

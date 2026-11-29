@@ -43,7 +43,7 @@ const M = [
   ["n", "D2 confirmed on any answer", "answer?.response === NATIVE_CONFIRM", "answer !== undefined"],
   ["n", "D2 confirmed after the abort", "const confirmed = !signal.aborted && answer?.response === NATIVE_CONFIRM;", "const confirmed = answer?.response === NATIVE_CONFIRM;"],
   ["n", "D2 an aborted request shown", "if (signal.aborted)\n                return false;\n            let win;", "let win;"],
-  ["n", "D3 the summary unsanitised", 'Request: "${sanitizeDialogText(summary)}"', 'Request: "${String(summary)}"'],
+  ["n", "D3 the summary unsanitised", '${sanitizeDialogText(summary).replace(', '${String(summary).replace('],
   ["n", "D9 a throwing lookup shown", "                win = undefined;\n            }", "                win = {};\n            }"],
   ["h", "D10 the link dialog not aborted on close", "open.get(id)?.abort();", ""],
   ["h", "D10 a late Open opens", "return !abort.signal.aborted && answer?.response === OPEN_BUTTON;", "return answer?.response === OPEN_BUTTON;"],
@@ -70,12 +70,15 @@ const M = [
   ["x", "X8 default-ignorable fillers kept", "\\p{Default_Ignorable_Code_Point}]", "]"],
   ["x", "X9 the braille blank kept", "\\u0085\\u2800]", "\\u0085]"],
   ["x", "X10 combining-mark towers kept", '.replace(MARK_RUN, "$1")', ""],
-  ["n", "S2 the summary unlabelled", 'nativeDetail = (summary) => `Request: "${sanitizeDialogText(summary)}"`', "nativeDetail = (summary) => sanitizeDialogText(summary)"],
+  ["n", "S2 the summary unlabelled", 'nativeDetail = (summary) => `Request: "${sanitizeDialogText(summary).replace(/"/g, "\'")}"`', "nativeDetail = (summary) => sanitizeDialogText(summary)"],
   ["n", "D15 no aborted event", 'signal.addEventListener("abort", () => emit({ kind: "native", event: "aborted" }), { once: true });', ""],
   ["o", "E10 an old call clears a newer call's busy marker", "if (waiting.get(windowId) === token)", "if (true)"],
   ["l", "L15 the dialog's window lookup ignores the epoch", "return windowEpoch === undefined || registry.epochOf(id) === windowEpoch ? id : undefined;", "return id;"],
   ["a", "Q6 the request's epoch not passed to the lookup", "codeWindowOf: (w, epoch) => options.windows.codeWindowOf(w, epoch),", "codeWindowOf: (w) => options.windows.codeWindowOf(w),"],
   ["a", "Q6 the request's epoch not taken from the message", "...(message.windowEpoch === undefined ? {} : { windowEpoch: message.windowEpoch })", ""],
   ["g", "E1 the native confirmation without the window epoch", "                        ...epochOf(input.identity),\n", ""],
+  // Review round 2 nits.
+  ["n", "D17 a quote inside the summary kept", '.replace(/"/g, "\'")', ""],
+  ["h", "D11 an old link call drops the newer call's abort", "if (open.get(id) === abort)\n                    open.delete(id);", "open.delete(id);"],
 ];
 runMutants({ root, files: F, tests: T, mutants: M });

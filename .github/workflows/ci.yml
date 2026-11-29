@@ -348,10 +348,11 @@ jobs:
             node --test --test-concurrency=1 smoke/anchor-cipher.test.mjs smoke/tier4.test.mjs
             # The abort hooks removed from the smoke bundle must make the smoke fail (review B1): E1/E2 cannot pass vacuously.
             node ../../scripts/mutation/os-3-2b-smoke.mjs'
-          # The locked case: the keyring daemon up but no unlocked login keyring: the anchor must be refused.
+          # The locked case: the keyring daemon up but no unlocked login keyring: the anchor must be refused, within seconds. The
+          # bus has no activatable services, so gnome-keyring's prompter cannot start and wait for an unlock nobody answers.
           export HOME="$RUNNER_TEMP/locked-home" XDG_DATA_HOME="$RUNNER_TEMP/locked-home/.local/share"
           mkdir -p "$XDG_DATA_HOME"
-          xvfb-run -a dbus-run-session -- bash -c 'set -euo pipefail
+          xvfb-run -a dbus-run-session --config-file=smoke/dbus-no-activation.conf -- bash -c 'set -euo pipefail
             gnome-keyring-daemon --start --components=secrets >/dev/null
             export XDG_CURRENT_DESKTOP=GNOME AXIS_SMOKE_KEYRING=locked
             node --test smoke/anchor-cipher.test.mjs'

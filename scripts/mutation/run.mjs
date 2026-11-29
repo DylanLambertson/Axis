@@ -32,7 +32,7 @@ export function runMutants({ root, files, tests, mutants, timeoutMs = 300_000 })
     for (const [f, name, from, to, equivalent] of mutants) {
       const n = orig[f].split(from).length - 1;
       if (n !== 1) {
-        console.log(`STALE(${n}) ${name}`);
+        console.log(`STALE(${n}) ${name} [${f}: ${files[f]}]`);
         tally.stale++;
         continue;
       }
