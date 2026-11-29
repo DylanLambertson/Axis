@@ -139,3 +139,42 @@ test("a refused swap whose temporary file cannot be removed says temp-left; afte
   const v = arena();
   assert.equal(await reason(swapContained(v.deps(recording({ fail: "unlink" }).fs), "wt1", "n.txt", Buffer.from("n"), { base: ABSENT, maxBytes: 1024 })), "possibly-written", "linked, its temporary name stuck");
 });
+
+test("the legacy swap leaves no descriptor open, including the directory it opens to sync", async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.txt"), "old");
+  const fds = (): number => readdirSync("/proc/self/fd").length;
+  if (process.platform !== "linux") return;
+  const before = fds();
+  await swapContained(w.deps(), "wt1", "a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 });
+  await swapContained(w.deps(), "wt1", "n.txt", Buffer.from("n"), { base: ABSENT, maxBytes: 1024 });
+  await swapContained(w.deps(recording({ fail: "syncDir" }).fs), "wt1", "a.txt", Buffer.from("x"), { base: dg("new"), maxBytes: 1024 }).catch(() => undefined);
+  assert.equal(fds(), before);
+});
+
+test("a temp-left after a stale refusal says which refusal it followed, and setuid bits are never carried", async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.txt"), "old");
+  const p = swapContained(w.deps(recording({ fail: "unlink" }).fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("other"), maxBytes: 1024 });
+  await assert.rejects(p, (e: unknown) => e instanceof BrokerError && e.reason === "temp-left" && e.details["refusal"] === "stale");
+  const v = arena();
+  writeFileSync(join(v.wt, "s.sh"), "old");
+  chmodSync(join(v.wt, "s.sh"), 0o4755);
+  await swapContained(v.deps(), "wt1", "s.sh", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 });
+  assert.equal(statSync(join(v.wt, "s.sh")).mode & 0o7777, 0o755);
+});
+
+test("a swap that may have replaced the file is audited as an effect of unknown outcome, never as no effect", async () => {
+  const { rig, call } = await import("./rig.js");
+  const { z } = await import("zod");
+  const r = rig({ fs: { ...recording({ fail: "syncDir" }).fs } });
+  writeFileSync(join(r.w.wt, "a.txt"), "old");
+  r.broker.register({
+    name: "swap_file", tier: "write", args: z.strictObject({ path: z.string() }),
+    targets: (a: { path: string }) => [{ path: a.path, access: "write" as const }],
+    run: async (ctx: { swapFile(p: string, d: Uint8Array, o: { base: string; maxBytes: number }): Promise<unknown> }, a: { path: string }) => ctx.swapFile(a.path, Buffer.from("new"), { base: dg("old"), maxBytes: 1024 }),
+  } as never);
+  assert.equal(await reason(r.broker.invoke(call("swap_file", { path: "a.txt" }))), "possibly-written");
+  const result = r.events.find((e) => e.action === "broker.result")?.payload as { effects: number; endedBy: string | null; ok: boolean };
+  assert.deepEqual([result.ok, result.effects, result.endedBy], [false, 1, "possibly-written"]);
+});

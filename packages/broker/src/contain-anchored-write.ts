@@ -4,13 +4,14 @@
 // retained parent handle, the base is checked through it, the temporary file is renamed (or, for a create, linked) over the
 // name through it, and the parent is synced through it. Nothing here ever forms an absolute path. For DC-4's core only.
 import { randomBytes } from "node:crypto";
+import { posix } from "node:path";
 import { cancelled, checkLimit, type ContainDeps, type TargetGuard } from "./contain.js";
 import { resolveTargetAnchored } from "./contain-anchored.js";
-import { possiblyWritten, syncFile, syncHandle, tempLeft } from "./durable.js";
+import { possiblyWritten, syncFile, tempLeft } from "./durable.js";
 import { BrokerError, denied, invalid, toBrokerError } from "./errors.js";
-import type { BrokerFile, FileStat } from "./fs.js";
+import type { BrokerDir, BrokerFile, FileStat } from "./fs.js";
 import { ABSENT, contentDigest, type SwapResult } from "./swap.js";
-import { checkAnchor, viaAnchor, walkAnchored } from "./walk.js";
+import { anchorClosed, checkAnchor, viaAnchor, walkAnchored } from "./walk.js";
 
 /** Attempts at a fresh temporary name before the create refuses (`exists`): 128 random bits each, so a collision is an attack. */
 export const TEMP_NAME_TRIES = 4;
@@ -54,84 +55,148 @@ export async function replaceAnchored(deps: ContainDeps, worktreeId: string, pat
   const base = o.base;
   if (typeof base !== "string" || (base !== ABSENT && !DIGEST.test(base))) throw invalid("invalid-args", "the base of the write is not valid");
   const fs = deps.fs;
-  if (fs.rename === undefined || fs.link === undefined || fs.unlink === undefined || fs.openDir === undefined) throw denied("fs-error", "the file system cannot replace files");
-  const rename = fs.rename.bind(fs);
-  const link = fs.link.bind(fs);
-  const unlink = fs.unlink.bind(fs);
+  const { rename: renameF, link: linkF, unlink: unlinkF, openDir, readlink } = fs;
+  if (renameF === undefined || linkF === undefined || unlinkF === undefined || openDir === undefined || readlink === undefined) throw denied("fs-error", "the file system cannot replace files");
+  const rename = renameF.bind(fs);
+  const link = linkF.bind(fs);
+  const unlink = unlinkF.bind(fs);
   cancelled(o.signal);
   const target = await resolveTargetAnchored(deps, worktreeId, path, "upsert");
   if (target.protected?.gitDir === true) throw denied("protected-path", "the path is inside a Git directory");
   o.guard?.(target);
-  // The REQUESTED names, the final one not followed: a link at the name is refused, never written through.
-  const w = await walkAnchored(fs, anchor, target.root, target.segments, false);
+  // The whole call is ONE pending lookup with the owner: it cannot close the handles under the write, so a cleanup always
+  // runs. Each step still asks live() first, so an owner that started closing stops the write before the rename.
+  if (!anchor.live()) throw anchorClosed();
+  const hold = anchor.enter();
   try {
-    if (!oneName(w.name)) throw invalid("invalid-path", "the name is not one directory entry");
-    if (w.before?.kind === "symlink") throw denied("symlink-escape", "the name is a symlink");
-    if (w.before !== undefined && w.before.kind !== "file") throw denied("not-regular", "the name is not a regular file");
-    if ((base === ABSENT) !== (w.before === undefined)) throw stale();
-    const at = (n: string): string => `${w.parentBase}/${n}`;
-    const tmp = await createTemp(deps, at);
-    let open = true;
-    // "before": nothing placed, the temporary file must go (a failed removal is temp-left). "placing": the rename or link
-    // was attempted, so the name's content is unknown whatever the cleanup does: possibly-written, never temp-left.
-    let phase: "before" | "placing" | "placed" = "before";
+    // The REQUESTED names, the final one not followed: a link at the name is refused, never written through.
+    const w = await walkAnchored(fs, anchor, target.root, target.segments, false);
+    let rootDir: BrokerDir | undefined;
     try {
-      await tmp.file.write(data);
-      if (w.before?.mode !== undefined) {
-        if (tmp.file.chmod === undefined) throw denied("fs-error", "the file system cannot set a mode");
-        await tmp.file.chmod(w.before.mode); // created 0600; the replacement keeps the replaced file's permissions
-      }
-      await syncFile(tmp.file);
-      open = false;
-      await tmp.file.close();
-      cancelled(o.signal);
-      // The base, through the parent handle, after the temporary file is durable and before the rename. The root must
-      // still be at its registered path, as for any anchored open.
-      if ((await checkAnchor(fs, anchor)) !== target.root) throw swapped();
-      if (base === ABSENT) {
-        if ((await viaAnchor(anchor, () => fs.lstat(at(w.name))).catch((e: unknown) => (code(e) === "ENOENT" ? undefined : map(e)))) !== undefined) throw stale();
-        phase = "placing";
-        await viaAnchor(anchor, () => link(at(tmp.name), at(w.name))).catch((e: unknown) => {
-          if (code(e) !== "EEXIST") throw possiblyWritten();
-          phase = "before"; // the link was refused: nothing was placed
-          throw stale();
-        });
-        // The temporary name goes BEFORE the directory sync, so a crash cannot bring back a second link to the new file.
-        await viaAnchor(anchor, () => unlink(at(tmp.name))).catch(() => {
-          throw possiblyWritten();
-        });
-      } else {
-        const now = await checkBase(deps, at(w.name), w.before as FileStat, base, max);
-        if (now.mode !== w.before?.mode) throw stale(); // the mode given to the temporary file is still the file's
-        phase = "placing";
-        await viaAnchor(anchor, () => rename(at(tmp.name), at(w.name))).catch(() => {
-          throw possiblyWritten();
-        });
-      }
-      phase = "placed";
-      await syncParent(deps, w.parent, at);
-      return { bytes: data.length, rel: target.rel, digest: contentDigest(data), lostChange: false };
-    } catch (e) {
-      if (open) await tmp.file.close().catch(() => undefined);
-      if (phase === "before") {
-        // Before the rename the temporary file is never left behind; a failed removal is said, not swallowed.
-        await viaAnchor(anchor, () => unlink(at(tmp.name))).catch((u: unknown) => {
-          if (code(u) !== "ENOENT") throw tempLeft();
-        });
-      } else if (phase === "placing") {
-        await viaAnchor(anchor, () => unlink(at(tmp.name))).catch(() => undefined); // best effort; the answer stays possibly-written
-        throw possiblyWritten();
-      }
-      throw toBrokerError(e);
+      if (!oneName(w.name)) throw invalid("invalid-path", "the name is not one directory entry");
+      if (w.before?.kind === "symlink") throw denied("symlink-escape", "the name is a symlink");
+      if (w.before !== undefined && w.before.kind !== "file") throw denied("not-regular", "the name is not a regular file");
+      if ((base === ABSENT) !== (w.before === undefined)) throw stale();
+      const at = (n: string): string => `${w.parentBase}/${n}`;
+      // The directory the rename lands in, synced after it: its handle, or the root opened through the anchor. Whether it
+      // CAN be synced is known before anything is created: a file system that cannot refuses with nothing changed.
+      const dir = w.parent ?? (rootDir = await viaAnchor(anchor, () => openDir(at("."))));
+      if (dir.sync === undefined) throw denied("fs-error", "the file system cannot sync a directory");
+      const parentPath = posix.join(target.root, ...target.segments.slice(0, -1));
+      return await place(deps, { at, base: w.parentBase, name: w.name, before: w.before, dir, parentPath, root: target.root }, { rename, link, unlink, readlink }, data, base, max, o, target.rel);
+    } finally {
+      await rootDir?.close().catch(() => undefined);
+      await w.parent?.close().catch(() => undefined);
     }
   } finally {
-    await w.parent?.close().catch(() => undefined);
+    hold();
   }
+}
 
-  function map(e: unknown): never {
-    if (e instanceof BrokerError) throw e;
-    throw swapped();
+interface Spot {
+  readonly at: (n: string) => string;
+  /** `/proc/self/fd/<parent>`: the handle whose own path must still be `parentPath`. */
+  readonly base: string;
+  readonly name: string;
+  readonly before: FileStat | undefined;
+  readonly dir: BrokerDir;
+  /** Where the parent must still be, under the registered root, right before the rename. */
+  readonly parentPath: string;
+  readonly root: string;
+}
+interface Ops {
+  rename(a: string, b: string): Promise<void>;
+  link(a: string, b: string): Promise<void>;
+  unlink(p: string): Promise<void>;
+  readlink(p: string): Promise<string>;
+}
+
+async function place(deps: ContainDeps, s: Spot, ops: Ops, data: Uint8Array, base: string, max: number, o: AnchoredReplaceOptions, rel: string): Promise<SwapResult> {
+  const anchor = deps.anchor as NonNullable<ContainDeps["anchor"]>;
+  const { at } = s;
+  const tmp = await createTemp(deps, at);
+  let open = true;
+  // The replaced file, kept open until after the rename: a change made to it in the residual window is seen (lostChange).
+  let cur: { readonly file: BrokerFile; readonly stat: FileStat } | undefined;
+  // "before": nothing placed, the temporary file must go (a failed removal is temp-left). "placing": the rename or link
+  // was attempted, so the name's content is unknown whatever the cleanup does: possibly-written, never temp-left.
+  let phase: "before" | "placing" | "placed" = "before";
+  const notClosing = (): void => {
+    if (!anchor.live()) throw anchorClosed(); // the owner started closing: the rename never starts
+  };
+  try {
+    await tmp.file.write(data);
+    if (s.before?.mode !== undefined) {
+      if (tmp.file.chmod === undefined) throw denied("fs-error", "the file system cannot set a mode");
+      await tmp.file.chmod(s.before.mode & 0o777); // created 0600; the permission bits of the replaced file, never setuid/setgid
+    }
+    await syncFile(tmp.file);
+    open = false;
+    await tmp.file.close();
+    cancelled(o.signal);
+    // After the temporary file is durable and before the rename: the root at its registered path, the parent still at its
+    // place under it (a parent moved out of the root refuses), and the base, all through the handles.
+    if ((await checkAnchor(deps.fs, anchor)) !== s.root) throw swapped();
+    if ((await ops.readlink(s.base).catch(() => "")) !== s.parentPath) throw swapped();
+    if (base === ABSENT) {
+      if ((await viaAnchor(anchor, () => deps.fs.lstat(at(s.name))).catch((e: unknown) => (code(e) === "ENOENT" ? undefined : mapSwap(e)))) !== undefined) throw stale();
+      notClosing();
+      phase = "placing";
+      await ops.link(at(tmp.name), at(s.name)).catch((e: unknown) => {
+        if (code(e) !== "EEXIST") throw possiblyWritten();
+        phase = "before"; // the link was refused: nothing was placed
+        throw stale();
+      });
+      // The temporary name goes BEFORE the directory sync, so a crash cannot bring back a second link to the new file.
+      await ops.unlink(at(tmp.name)).catch(() => {
+        throw possiblyWritten();
+      });
+    } else {
+      cur = await checkBase(deps, at(s.name), s.before as FileStat, base, max);
+      if (cur.stat.mode !== s.before?.mode) throw stale(); // the mode given to the temporary file is still the file's
+      notClosing();
+      phase = "placing";
+      await ops.rename(at(tmp.name), at(s.name)).catch(() => {
+        throw possiblyWritten();
+      });
+    }
+    phase = "placed";
+    await (s.dir.sync as () => Promise<void>)().catch(() => {
+      throw possiblyWritten();
+    });
+    // The residual window: the old file is still open, so a change made to it IN PLACE since the last check is seen.
+    let lostChange = false;
+    if (cur !== undefined) {
+      const was = cur.stat;
+      const last = await cur.file.stat().catch(() => undefined);
+      const bytes = await cur.file.read(max + 1).catch(() => undefined);
+      lostChange = last === undefined || last.size !== was.size || last.mtime !== was.mtime || bytes === undefined || bytes.length > max || contentDigest(bytes) !== base;
+    }
+    return { bytes: data.length, rel, digest: contentDigest(data), lostChange };
+  } catch (e) {
+    if (open) await tmp.file.close().catch(() => undefined);
+    if (phase === "before") {
+      // Before the rename the temporary file is never left behind; a failed removal is said, not swallowed. The call holds
+      // its pending lookup, so this runs even when the owner started closing.
+      const refused = toBrokerError(e);
+      await ops.unlink(at(tmp.name)).catch((u: unknown) => {
+        if (code(u) !== "ENOENT") throw tempLeft(refused.reason);
+      });
+      throw refused;
+    }
+    if (phase === "placing") {
+      await ops.unlink(at(tmp.name)).catch(() => undefined); // best effort; the answer stays possibly-written
+      throw possiblyWritten();
+    }
+    throw toBrokerError(e);
+  } finally {
+    await cur?.file.close().catch(() => undefined);
   }
+}
+
+function mapSwap(e: unknown): never {
+  if (e instanceof BrokerError) throw e;
+  throw swapped();
 }
 
 /** A fresh temporary name through the parent handle: CSPRNG names, `O_EXCL`, a bounded number of collisions. */
@@ -149,11 +214,17 @@ async function createTemp(deps: ContainDeps, at: (n: string) => string): Promise
 }
 
 /** The replaced file, through the parent handle: the same file as at the walk, one link, the base's content, unchanged twice. */
-async function checkBase(deps: ContainDeps, name: string, before: FileStat, base: string, max: number): Promise<FileStat> {
+async function checkBase(deps: ContainDeps, name: string, before: FileStat, base: string, max: number): Promise<{ readonly file: BrokerFile; readonly stat: FileStat }> {
   const anchor = deps.anchor as NonNullable<ContainDeps["anchor"]>;
-  const cur = await viaAnchor(anchor, () => deps.fs.open(name, "read")).catch(() => {
+  // An owner that started closing is anchor-closed, never stale: only the file itself decides staleness.
+  const keepAnchor = (e: unknown): void => {
+    if (e instanceof BrokerError && e.reason.startsWith("anchor-")) throw e;
+  };
+  const cur = await viaAnchor(anchor, () => deps.fs.open(name, "read")).catch((e: unknown) => {
+    keepAnchor(e);
     throw stale();
   });
+  let kept = false;
   try {
     const st = await cur.stat();
     if (st.id !== before.id || st.kind !== "file") throw stale();
@@ -166,29 +237,11 @@ async function checkBase(deps: ContainDeps, name: string, before: FileStat, base
     const again = await cur.stat();
     if (again.id !== st.id || again.size !== st.size || again.mtime !== st.mtime || again.ctime !== st.ctime || again.nlink > 1) throw stale();
     if ((await digest()) !== base) throw stale();
+    const named = await viaAnchor(anchor, () => deps.fs.lstat(name)).catch((e: unknown) => (keepAnchor(e), undefined));
+    if (named === undefined || named.kind !== "file" || named.id !== before.id) throw stale();
+    kept = true;
+    return { file: cur, stat: { ...again, ...(named.mode === undefined ? {} : { mode: named.mode }) } };
   } finally {
-    await cur.close().catch(() => undefined);
-  }
-  const named = await viaAnchor(anchor, () => deps.fs.lstat(name)).catch(() => undefined);
-  if (named === undefined || named.kind !== "file" || named.id !== before.id) throw stale();
-  return named;
-}
-
-/** Step 5 through the parent handle (the root itself, opened through the anchor, when the leaf is at the root). */
-async function syncParent(deps: ContainDeps, parent: Awaited<ReturnType<typeof walkAnchored>>["parent"], at: (n: string) => string): Promise<void> {
-  const anchor = deps.anchor as NonNullable<ContainDeps["anchor"]>;
-  try {
-    if (parent !== undefined) {
-      await viaAnchor(anchor, () => syncHandle(parent));
-      return;
-    }
-    const root = await viaAnchor(anchor, () => (deps.fs.openDir as NonNullable<typeof deps.fs.openDir>)(at(".")));
-    try {
-      await viaAnchor(anchor, () => syncHandle(root));
-    } finally {
-      await root.close().catch(() => undefined);
-    }
-  } catch {
-    throw possiblyWritten();
+    if (!kept) await cur.close().catch(() => undefined);
   }
 }

@@ -427,7 +427,14 @@ export class ToolBroker {
       },
       swapFile: async (path, data, o) => {
         alive();
-        const r = await swapContained(contain, worktreeId, path, data, { base: o.base, maxBytes: o.maxBytes, guard: guardFor("write"), signal });
+        const r = await swapContained(contain, worktreeId, path, data, { base: o.base, maxBytes: o.maxBytes, guard: guardFor("write"), signal }).catch((e: unknown) => {
+          // A write that may have replaced the file is audited as an effect whose outcome is unknown, never as none.
+          if (e instanceof BrokerError && e.reason === "possibly-written") {
+            stats.effects++;
+            stats.endedBy = "possibly-written";
+          }
+          throw e;
+        });
         stats.effects++;
         stats.bytesWritten += r.bytes;
         return r;

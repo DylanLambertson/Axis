@@ -2,102 +2,13 @@
 // DC-4a (docs/design/discard-hunks.md section 0, files-contract.md section 3.2): the anchored durable replace. Every path is
 // one name through a handle; the temporary file is never left behind before the rename and a failed removal is said; at
 // or after the rename the write is possibly-written. Linux only.
-import { test, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
-import { ABSENT, BrokerError, contentDigest, nodeBrokerFs, replaceAnchored, TEMP_NAME_TRIES, type BrokerFile, type BrokerFs, type RootAnchor } from "../src/index.js";
-import { makeWorld } from "./helpers.js";
-import { cleanupWorlds, worlds } from "./rig.js";
 
-const skip = process.platform === "linux" ? false : "the anchored replace needs /proc/self/fd (Linux)";
-const fds: number[] = [];
-after(() => {
-  for (const fd of fds) closeSync(fd);
-  cleanupWorlds();
-});
-type Anchor = RootAnchor & { closed: boolean; pending: number };
-function anchorOf(dir: string): Anchor {
-  const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  fds.push(fd);
-  const st = fstatSync(fd, { bigint: true });
-  const a: Anchor = {
-    fd, id: `${st.dev}:${st.ino}`, closed: false, pending: 0, live: () => !a.closed,
-    enter: () => {
-      a.pending++;
-      let done = false;
-      return () => void (done || ((done = true), a.pending--));
-    },
-  };
-  return a;
-}
-function arena() {
-  const w = makeWorld();
-  worlds.push(w);
-  const anchor = anchorOf(w.wt);
-  const deps = (fs: BrokerFs = nodeBrokerFs) => ({ registry: { get: w.registry.get, repositoryRoots: () => [] }, fs, anchor });
-  return { ...w, anchor, deps };
-}
-const dg = (t: string): string => contentDigest(Buffer.from(t));
-const reason = async (p: Promise<unknown>): Promise<string> => {
-  try {
-    await p;
-    return "resolved";
-  } catch (e) {
-    assert.ok(e instanceof BrokerError, String(e));
-    return e.reason;
-  }
-};
-const temps = (dir: string): string[] => readdirSync(dir).filter((n) => n.startsWith(".axis-swap-"));
-const err = (c: string): Error => Object.assign(new Error(c), { code: c });
-
-/** Records every path the writer hands the file system, and can fail or hook one step of the temporary file. */
-function traced(o: { failTemp?: "write" | "sync"; noSync?: boolean; fail?: "rename" | "link" | "unlink" | "syncDir" | Array<"rename" | "link" | "unlink">; collide?: number; onWrite?: () => void; onSync?: () => void; anchor?: Anchor } = {}) {
-  const paths: string[] = [];
-  const unpending: string[] = [];
-  let collisions = o.collide ?? 0;
-  const fails = (s: string): boolean => (Array.isArray(o.fail) ? (o.fail as string[]).includes(s) : o.fail === s);
-  const rec = (p: string): string => {
-    paths.push(p);
-    // Every lookup through a descriptor is made while it is registered as pending with the owner.
-    if (o.anchor !== undefined && p.startsWith("/proc/self/fd/") && o.anchor.pending === 0) unpending.push(p);
-    return p;
-  };
-  const fs: BrokerFs = {
-    ...nodeBrokerFs,
-    realpath: (p) => nodeBrokerFs.realpath(rec(p)),
-    lstat: (p) => nodeBrokerFs.lstat(rec(p)),
-    readlink: (p) => (nodeBrokerFs.readlink as NonNullable<BrokerFs["readlink"]>)(rec(p)),
-    async openDir(p) {
-      const d = await (nodeBrokerFs.openDir as NonNullable<BrokerFs["openDir"]>)(rec(p));
-      return o.fail === "syncDir" ? { ...d, stat: () => d.stat(), fdPath: () => d.fdPath(), names: () => d.names(), childBase: () => d.childBase(), lstatChild: (r) => d.lstatChild(r), close: () => d.close(), sync: () => Promise.reject(err("EIO")) } : d;
-    },
-    async open(p, mode) {
-      rec(p);
-      if (mode === "create" && collisions > 0) {
-        collisions--;
-        throw err("EEXIST");
-      }
-      const f = await nodeBrokerFs.open(p, mode);
-      if (mode !== "create") return f;
-      const t: BrokerFile = {
-        stat: () => f.stat(), read: (n) => f.read(n), truncate: (n) => f.truncate(n), fdPath: () => f.fdPath(), close: () => f.close(),
-        chmod: (m) => (f.chmod as NonNullable<BrokerFile["chmod"]>)(m),
-        write: async (d) => {
-          o.onWrite?.();
-          if (o.failTemp === "write") throw err("EIO");
-          return f.write(d);
-        },
-        ...(o.noSync === true ? {} : { sync: () => (o.onSync?.(), o.failTemp === "sync" ? Promise.reject(err("EIO")) : (f.sync as NonNullable<BrokerFile["sync"]>)()) }),
-      };
-      return t;
-    },
-    rename: (a, b) => (fails("rename") ? Promise.reject(err("EIO")) : (nodeBrokerFs.rename as NonNullable<BrokerFs["rename"]>)(rec(a), rec(b))),
-    link: (a, b) => (fails("link") ? Promise.reject(err("EIO")) : (nodeBrokerFs.link as NonNullable<BrokerFs["link"]>)(rec(a), rec(b))),
-    unlink: (p) => (rec(p), fails("unlink") ? Promise.reject(err("EACCES")) : (nodeBrokerFs.unlink as NonNullable<BrokerFs["unlink"]>)(p)),
-  };
-  return { fs, paths, unpending };
-}
+import { ABSENT, BrokerError, nodeBrokerFs, replaceAnchored, TEMP_NAME_TRIES } from "../src/index.js";
+import { arena, dg, reason, skip, temps, traced } from "./anchored-rig.js";
 
 test("a replace and a create through the anchor: content, the replaced file's mode kept, a new file private, no temporary left", { skip }, async () => {
   const w = arena();
@@ -174,7 +85,7 @@ test("temporary names collide at most a bounded number of times", { skip }, asyn
   assert.equal(await reason(replaceAnchored(w.deps(traced({ collide: 4 }).fs), "wt1", "b.txt", Buffer.from("x"), { base: ABSENT, maxBytes: 1024 })), "exists");
 });
 
-test("a link at the name is refused, never written through; a parent swapped during the write gets the bytes in the walked directory", { skip }, async () => {
+test("a link at the name is refused, never written through; a parent swapped during the write refuses with nothing written", { skip }, async () => {
   const w = arena();
   writeFileSync(join(w.wt, "real.txt"), "old");
   symlinkSync("real.txt", join(w.wt, "ln"));
@@ -183,9 +94,10 @@ test("a link at the name is refused, never written through; a parent swapped dur
   mkdirSync(join(w.wt, "d"));
   writeFileSync(join(w.wt, "d/a.txt"), "old");
   const t = traced({ onWrite: () => (renameSync(join(w.wt, "d"), join(w.wt, "d.aside")), mkdirSync(join(w.wt, "d")), writeFileSync(join(w.wt, "d/a.txt"), "decoy")) });
-  await replaceAnchored(w.deps(t.fs), "wt1", "d/a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 });
-  assert.equal(readFileSync(join(w.wt, "d.aside/a.txt"), "utf8"), "new", "capability traversal: the walked directory, wherever it is now");
-  assert.equal(readFileSync(join(w.wt, "d/a.txt"), "utf8"), "decoy", "the directory now at the path is never written");
+  assert.equal(await reason(replaceAnchored(w.deps(t.fs), "wt1", "d/a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 })), "swapped", "the parent is no longer at its place under the root");
+  assert.equal(readFileSync(join(w.wt, "d.aside/a.txt"), "utf8"), "old", "nothing written in the moved directory");
+  assert.equal(readFileSync(join(w.wt, "d/a.txt"), "utf8"), "decoy", "nor in the directory now at the path");
+  assert.deepEqual([temps(join(w.wt, "d.aside")), temps(join(w.wt, "d"))], [[], []]);
 });
 
 test("no anchor, another platform, a closed owner and a Git directory are refused", { skip }, async () => {
@@ -212,7 +124,9 @@ test("nothing but the broker itself imports the anchored replace (it is DC-4's c
     }
   };
   walk(join(root, "packages"));
-  assert.deepEqual(hits.sort(), ["packages/broker/src/contain-anchored-write.ts", "packages/broker/src/index.ts", "packages/broker/test/anchored-write.test.ts"]);
+  const outside = hits.filter((h) => !h.startsWith("packages/broker/test/") && h !== "packages/broker/src/contain-anchored-write.ts" && h !== "packages/broker/src/index.ts");
+  assert.deepEqual(outside, [], "no package source but the broker's own names it");
+  assert.ok(hits.includes("packages/broker/src/index.ts"));
 });
 
 test("the base is checked after the temporary file is synced, every handle path is used while registered as pending, no descriptor leaks", { skip }, async () => {

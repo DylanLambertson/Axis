@@ -446,7 +446,9 @@ export function createAgentBinding(deps: AgentBindingDeps): AgentBinding {
           const reason = messagingReason(e) ?? pagesReason(e) ?? tasksReason(e) ?? reasonOf(e);
           if (reason === "swapped") return { ok: false, reason, content: SWAPPED_RESULT };
           if (reason === "possibly_written") return { ok: false, reason, content: POSSIBLY_WRITTEN_RESULT };
-          const hint = reason === "stale" ? " The file changed since you last read it: read it again before writing." : "";
+          // A temporary file left behind after a stale refusal keeps the read-again advice the refusal itself carried.
+          const afterStale = reason === "stale" || (reason === "temp_left" && e instanceof BrokerError && e.details["refusal"] === "stale");
+          const hint = afterStale ? " The file changed since you last read it: read it again before writing." : "";
           return { ok: false, reason, content: `The call was refused (${reason}).${hint}` };
         } finally {
           if (call !== undefined) inflight.delete(call);

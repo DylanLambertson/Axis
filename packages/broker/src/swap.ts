@@ -154,7 +154,7 @@ export async function swapContained(deps: ContainDeps, worktreeId: string, path:
       if (stat.mode !== undefined) {
         // The replacement keeps the replaced file's permissions; a file system that cannot set them refuses.
         if (tmp.chmod === undefined) throw denied("fs-error", "the file system cannot set a mode");
-        await tmp.chmod(stat.mode);
+        await tmp.chmod(stat.mode & 0o777); // the permission bits only: never setuid or setgid
       }
       await syncFile(tmp);
       await closeTmp();
@@ -184,7 +184,7 @@ export async function swapContained(deps: ContainDeps, worktreeId: string, path:
     // except after a link or rename was attempted, where the answer is already possibly-written.
     if (!renamed && !tmpGone) {
       const removed = await fs.unlink(tmpPath).then(() => true, (u: unknown) => (u as { code?: unknown } | null)?.code === "ENOENT");
-      if (!removed && failure?.reason !== "possibly-written") throw tempLeft();
+      if (!removed && failure?.reason !== "possibly-written") throw tempLeft(failure?.reason);
     }
   }
 }
