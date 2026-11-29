@@ -9,7 +9,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HEADERS_HOSTS, buildNative, checkListing, hardening, makeExec, makeFetch, sameImage } from "../scripts/build-native.mjs";
+import { HEADERS_HOSTS, NODE_RELEASE_LINKS, buildNative, checkListing, hardening, makeExec, makeFetch, sameImage } from "../scripts/build-native.mjs";
 import { NativeInputError, readManifest, sha256, treeHash } from "../scripts/native-stage.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -74,9 +74,12 @@ function rig(over = {}) {
     if (argv.includes("-c")) {
       if (over.buildFails === true) return { code: 2, stdout: "", stderr: "gyp ERR! build error\n" };
       const out = argv.find((a) => a.endsWith(",dst=/out")).match(/src=([^,]+),dst=\/out/)[1];
-      const release = join(out, "node-pty", "build", "Release");
-      mkdirSync(release, { recursive: true });
-      (over.output ?? ((p) => writeFileSync(join(p, "pty.node"), "built")))(release);
+      if (over.layout !== undefined) over.layout(out);
+      else {
+        const release = join(out, "node-pty", "build", "Release");
+        mkdirSync(release, { recursive: true });
+        (over.output ?? ((p) => writeFileSync(join(p, "pty.node"), "built")))(release);
+      }
       return { code: 0, stdout: "gyp info ok\n" };
     }
     return { code: 99, stdout: "" };
@@ -89,7 +92,7 @@ function rig(over = {}) {
   };
   return { calls, exec, fetchOf, fetches };
 }
-const go = (f, r, over = {}) => buildNative({ manifest: f.manifest, repoRoot: REPO, workDir: f.workDir, exec: r.exec, fetch: over.fetch ?? r.fetchOf(f), uid: 1001, gid: 1001 });
+const go = (f, r, over = {}) => buildNative({ manifest: f.manifest, repoRoot: over.repoRoot ?? REPO, workDir: f.workDir, exec: r.exec, fetch: over.fetch ?? r.fetchOf(f), uid: 1001, gid: 1001 });
 
 test("the build: every command WHOLE, in order, with its time bound and an empty DOCKER_CONFIG for docker", async (t) => {
   const f = fixture(t);
@@ -114,7 +117,10 @@ test("the build: every command WHOLE, in order, with its time bound and an empty
   ], "exactly these commands, in this order: nothing of the image runs before its digest is checked; exactly two mounts");
   assert.deepEqual(r.calls.map((c) => c.options.timeoutMs), [600_000, 120_000, 120_000, 120_000, 300_000, 120_000, 120_000, 1_800_000], "every step is time-bounded");
   for (const c of r.calls) assert.deepEqual(c.options.env, c.argv[0] === "docker" ? { DOCKER_CONFIG: `${w}/docker-config` } : {}, "an empty client config for docker, nothing for tar");
-  assert.deepEqual(r.fetches.map((x) => [x.url, x.opts.allowedHosts]), [[NODE_URL, ["nodejs.org"]], [HEADERS_URL, HEADERS_HOSTS]]);
+  assert.deepEqual(r.fetches.map((x) => [x.url, x.opts]), [
+    [NODE_URL, { allowedHosts: ["nodejs.org"], maxBytes: 64 * 1024 * 1024, timeoutMs: 300_000 }],
+    [HEADERS_URL, { allowedHosts: HEADERS_HOSTS, maxBytes: 4 * 1024 * 1024, timeoutMs: 120_000 }],
+  ], "each download's hosts, size cap and time bound");
   assert.equal(statSync(w).mode & 0o777, 0o700, "the work directory is private");
   assert.equal(out.sha256, sha256(Buffer.from("built")));
   assert.equal(out.output, `${w}/artifact/pty.node`, "a copy of the verified bytes is what is kept");
@@ -166,17 +172,21 @@ test("the toolchain is the verified release: a changed node-gyp, a swapped node 
 test("an unsafe archive is refused from its listing; the headers must be one top-level directory", async (t) => {
   const f = fixture(t, { headers: (src) => symlinkSync("/etc/passwd", join(src, "node_headers", "include", "evil")) });
   const r = rig();
-  await assert.rejects(go(f, r), refused(/links are refused/));
+  await assert.rejects(go(f, r), refused(/not an allowed link/), "the headers may hold no link at all");
   assert.ok(!r.calls.some((c) => c.argv[1] === "-xzf"), "never extracted");
   const g = fixture(t, { headers: (src) => mkdirSync(join(src, "other")) });
   await assert.rejects(go(g, rig()), refused(/headers: the archive must hold exactly one top-level directory/));
   const L = (type, path) => `${type}rw-r--r-- 0/0 1 2026-01-01 00:00 ${path}`;
-  for (const [line, links] of [[L("-", "/etc/passwd"), false], [L("-", "a/../../x"), false], [L("h", "a link to b"), false], [L("-", "a -> b"), false], [L("l", "a/b -> ../../etc"), true], [L("l", "a -> /etc/passwd"), true], [L("c", "dev"), true], ["a bsdtar line: a/b", false]]) {
+  const N = NODE_RELEASE_LINKS;
+  for (const [line, links] of [[L("-", "/etc/passwd"), {}], [L("-", "a/../../x"), {}], [L("h", "a link to b"), N], [L("-", "a -> b"), {}],
+    [L("l", "top/x -> .."), N], [L("l", "top/x/y -> .."), N], [L("l", "top/bin/npm -> ../../../etc/passwd"), N], [L("l", "top/bin/npm2 -> ../lib/node_modules/npm/bin/npm-cli.js"), N],
+    [L("l", "top/bin/npm -> ../lib/node_modules/npm/bin/npm-cli.js"), {}], [L("c", "dev"), N], ["a bsdtar line: a/b", {}]]) {
     assert.throws(() => checkListing(line, { links }), NativeInputError, line);
   }
   assert.throws(() => checkListing(""), refused(/empty/));
   checkListing(`${L("d", "node_headers/")}\n${L("-", "node_headers/include/node/node.h")}`);
-  checkListing(L("l", "node-v24/bin/npm -> ../lib/node_modules/npm/bin/npm-cli.js"), { links: true });
+  // Exactly the three known links of the release, each with its exact target; a chain through an earlier link is refused above.
+  checkListing(Object.entries(N).map(([p, t]) => L("l", `node-v24.22.1-linux-x64/${p} -> ${t}`)).join("\n"), { links: N });
 });
 
 test("the output is read without following a link the container planted, bounded, as a regular file", async (t) => {
@@ -239,4 +249,46 @@ test("the real exec passes only PATH, HOME and the call's own additions; the rea
   await assert.rejects(makeFetch(async () => res(200, { body: "x".repeat(2000), length: "10" }))("https://electronjs.org/h", opts), refused(/larger than its cap/), "a body over the cap");
   await assert.rejects(makeFetch(async () => res(200, { length: "99999" }))("https://electronjs.org/h", opts), refused(/larger than its cap/), "a declared size over the cap");
   await assert.rejects(makeFetch(async () => res(404))("https://electronjs.org/h", opts), refused(/HTTP 404/));
+});
+
+test("the release's listing is checked: an extra link in the release refuses before extraction", async (t) => {
+  const f = fixture(t, { node: (tree) => symlinkSync("../lib", join(tree, "bin", "evil")) });
+  const r = rig();
+  await assert.rejects(go(f, r), refused(/not an allowed link/));
+  assert.ok(!r.calls.some((c) => c.argv[1] === "-xJf"), "the release is never extracted");
+});
+
+test("bytecode in the copied sources refuses; a symlink on a MIDDLE part of the output path refuses; the output is capped", async (t) => {
+  // A throwaway copy of the repository's install, with a .pyc planted in node-pty.
+  const f = fixture(t);
+  const repo = join(f.root, "repo");
+  mkdirSync(join(repo, "node_modules"), { recursive: true });
+  cpSync(join(REPO, "package-lock.json"), join(repo, "package-lock.json"));
+  for (const p of ["node-pty", "node-addon-api"]) cpSync(join(REPO, "node_modules", p), join(repo, "node_modules", p), { recursive: true, verbatimSymlinks: true });
+  writeFileSync(join(repo, "node_modules", "node-pty", "scripts", "x.pyc"), "x");
+  const r = rig();
+  await assert.rejects(go(f, r, { repoRoot: repo }), refused(/bytecode/));
+  assert.ok(!r.calls.some((c) => c.argv.includes("-c")), "no build");
+  for (const [what, layout, re] of [
+    ["build/ a symlink", (out) => { mkdirSync(join(out, "node-pty", "elsewhere", "Release"), { recursive: true }); writeFileSync(join(out, "node-pty", "elsewhere", "Release", "pty.node"), "built"); symlinkSync("elsewhere", join(out, "node-pty", "build")); }, /symlink on its path/],
+    ["Release/ a symlink", (out) => { mkdirSync(join(out, "node-pty", "build", "real"), { recursive: true }); writeFileSync(join(out, "node-pty", "build", "real", "pty.node"), "built"); symlinkSync("real", join(out, "node-pty", "build", "Release")); }, /symlink on its path/],
+    ["a file over 16 MiB", (out) => { mkdirSync(join(out, "node-pty", "build", "Release"), { recursive: true }); writeFileSync(join(out, "node-pty", "build", "Release", "pty.node"), Buffer.alloc(16 * 1024 * 1024 + 1)); }, /regular file of bounded size/],
+  ]) {
+    const g = fixture(t);
+    await assert.rejects(go(g, rig({ layout })), refused(re), what);
+    assert.equal(existsSync(join(g.workDir, "artifact", "pty.node")), false, `${what}: nothing kept`);
+  }
+});
+
+test("names from the manifest that enter a path or the container's script must match their exact pattern", async (t) => {
+  for (const [what, edit, re] of [
+    ["a headers file name with a path", (m) => (m.headers.file = "../../x-headers.tar.gz"), /headers file name/],
+    ["another node-gyp path", (m) => (m.builder.path = "lib/node_modules/npm/node_modules/node-gyp; rm -rf /"), /node-gyp path/],
+  ]) {
+    const f = fixture(t);
+    edit(f.manifest);
+    const r = rig();
+    await assert.rejects(go(f, r), refused(re), what);
+    assert.equal(r.calls.length, 0, `${what}: refused before anything runs`);
+  }
 });
