@@ -85,7 +85,7 @@ export class AxisDaemonCallError extends Error {
 }
 
 /** The contracts the shell reads. */
-export type AxisReadContract = 'axis.projects' | 'axis.worktrees' | 'axis.cli-runs' | 'axis.approvals' | 'axis.agents' | 'axis.runs' | 'axis.attention';
+export type AxisReadContract = 'axis.projects' | 'axis.worktrees' | 'axis.cli-runs' | 'axis.approvals' | 'axis.agents' | 'axis.runs' | 'axis.attention' | 'axis.files';
 
 /**
  * The server-pushed side of the connection (`axis.events/1`, docs/design/axis-shell-a3.md). Everything crossing it is raw:
