@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { toDisplayPath } from "@axis/protocol";
+import { INVISIBLE_RANGES, rangesToClass, toDisplayPath } from "@axis/protocol";
 import type { InboundMessage, OutboundMessage } from "../control/messages.js";
 import type { ChoiceRequest, NativeRefusal } from "./native-queue.js";
 
@@ -65,8 +65,6 @@ export interface OwnProjectActionsOptions {
   readonly realpath: (path: string) => Promise<string>;
   /** Draw one choice dialog modal on the window; the index pressed (Cancel is 0). */
   readonly show: (codeWindowId: number, dialog: ProjectDialog, signal: AbortSignal) => Promise<number>;
-  /** Main's sanitiser for every daemon-supplied string. */
-  readonly clean: (text: unknown) => string;
   readonly now: () => number;
   /** Closed events only: `window_rebound` with the running count, never an id or a path. */
   readonly onEvent?: (event: "window_rebound", count: number) => void;
@@ -86,32 +84,46 @@ export interface OwnProjectActions {
   dispose(): void;
 }
 
-/** Another process's words, sanitised and with no double quote left to close the quote main puts around them. */
-const quoted = (t: unknown, clean: (t: unknown) => string): string => `"${clean(t).replace(/"/g, "'")}"`;
+const INVISIBLE = new RegExp(`[${rangesToClass(INVISIBLE_RANGES)}]`, "u");
+/** The space separators other than U+0020, and NEL (explicit, like the display tables: never an engine's property class). */
+const OTHER_SPACE = new RegExp(`[${rangesToClass([0x85, 0xa0, 0x1680, [0x2000, 0x200a], 0x202f, 0x205f, 0x3000])}]`, "u");
+
 /**
- * A path as shown: shortened FIRST, keeping its tail (so two long paths that differ only at the end never look alike) and with
- * every unsafe character escaped, then sanitised (which no longer cuts it: 180 is under the sanitiser's 192).
+ * Another process's words (a path, a name, a remote) as a dialog shows them: two different strings never look alike. Shortened
+ * first, keeping the tail, with controls, format characters (zero-width, bidi) and separators escaped (`toDisplayPath`); then
+ * escaped VISIBLY as `\u{..}`, never removed or collapsed: the invisible fillers, every space that is not U+0020, a space after a
+ * space or at either end, and the double quote (so it cannot close the quote main puts around it). No sanitiser runs after it.
  */
-const shownPath = (p: unknown, clean: (t: unknown) => string): string => clean(toDisplayPath(typeof p === "string" ? p : "", 180));
-const remoteLine = (i: Inspected, clean: (t: unknown) => string): string => {
+export function visibleText(t: unknown, max: number): string {
+  const s = toDisplayPath(typeof t === "string" ? t : "", max);
+  const chars = Array.from(s);
+  return chars
+    .map((ch, k) => {
+      const space = ch === " " && (k === 0 || k === chars.length - 1 || chars[k - 1] === " ");
+      return ch === '"' || space || INVISIBLE.test(ch) || OTHER_SPACE.test(ch) ? `\\u{${(ch.codePointAt(0) as number).toString(16)}}` : ch;
+    })
+    .join("");
+}
+const quoted = (t: unknown): string => `"${visibleText(t, 160)}"`;
+const remoteLine = (i: Inspected): string => {
   if (!i.remoteKnown) return "Remote: unknown";
   if (i.remote === null) return "Remote: none";
-  const more = i.remotes > 1 ? ` and ${i.remotes - 1} more` : "";
-  return `Remote (as configured in the repository, not verified): ${quoted(i.remote.name, clean)} ${quoted(i.remote.url, clean)}${more}`;
+  const more = i.remotes > 1 ? ` (and ${i.remotes - 1} more)` : "";
+  return `Remote (as configured in the repository, not verified): name ${quoted(i.remote.name)}, URL ${quoted(i.remote.url)}${more}`;
 };
 /** What trust grants, by tier: tier-2 work runs without asking again; a tier-4 action still asks for its own confirmation. */
 const SENTENCE = "Trusting lets runs, commits and worktree changes happen in its workspaces without asking again. Pushes and task starts still ask you to confirm each one. Only trust code you know.";
 
 /** §4 step 4. Buttons: Cancel (0) · Add read-only (1) · Add and trust to run (2). */
-export function ownAddDialog(folder: string, i: Inspected, clean: (t: unknown) => string): ProjectDialog {
-  return { message: "Add this repository to Axis?", detail: [`Folder: ${shownPath(folder, clean)}`, remoteLine(i, clean), SENTENCE].join("\n"), buttons: ["Cancel", "Add read-only", "Add and trust to run"] };
+export function ownAddDialog(folder: string, i: Inspected): ProjectDialog {
+  return { message: "Add this repository to Axis?", detail: [`Folder: ${visibleText(folder, 180)}`, remoteLine(i), SENTENCE].join("\n"), buttons: ["Cancel", "Add read-only", "Add and trust to run"] };
 }
 
 /** §4 trust step 3: the daemon's name and path (labelled), the remote, main's sentence. Cancel (0) · Trust to run (1). */
-export function ownTrustDialog(d: Described, i: Inspected, clean: (t: unknown) => string): ProjectDialog {
+export function ownTrustDialog(d: Described, i: Inspected): ProjectDialog {
   return {
     message: "Trust this repository to run?",
-    detail: [`Project (as Axis recorded it): ${quoted(d.name, clean)}`, `Folder: ${shownPath(d.path, clean)}`, remoteLine(i, clean), SENTENCE].join("\n"),
+    detail: [`Project (as Axis recorded it): ${quoted(d.name)}`, `Folder: ${visibleText(d.path, 180)}`, remoteLine(i), SENTENCE].join("\n"),
     buttons: ["Cancel", "Trust to run"],
   };
 }
@@ -208,9 +220,17 @@ export function createOwnProjectActions(o: OwnProjectActionsOptions): OwnProject
     if (!o.focused(id) || cooling(id, "add")) return "busy";
     const at = lifeOf(id);
     let picked: string | undefined;
-    const r = await choose(id, async (w) => ((picked = await o.pick(w)), picked === undefined ? 0 : 1), true);
+    let unfocused = false;
+    // Focus again when the picker is about to be drawn: it may have waited in the queue behind an approval.
+    const show = async (w: number): Promise<number> => {
+      if (!o.focused(w)) return (unfocused = true), 0;
+      picked = await o.pick(w);
+      return picked === undefined ? 0 : 1;
+    };
+    const r = await choose(id, show, true);
     if (lifeOf(id) !== at) return "cancelled"; // returned after a lifetime end or a rebind: dropped
     if ("refused" in r) return failed(r);
+    if (unfocused) return "busy"; // nothing was drawn: no cooldown
     if (r.index !== 1 || picked === undefined) {
       coolDown(id, "add");
       return "cancelled";
@@ -228,7 +248,7 @@ export function createOwnProjectActions(o: OwnProjectActionsOptions): OwnProject
       bind(id, i.registered.projectId);
       return "opened";
     }
-    const c = await choose(id, (w, signal) => o.show(w, ownAddDialog(folder, i, o.clean), signal));
+    const c = await choose(id, (w, signal) => o.show(w, ownAddDialog(folder, i), signal));
     if (lifeOf(id) !== at) return "cancelled";
     if ("refused" in c) {
       if (c.refused === "expired") coolDown(id, "add");
@@ -267,7 +287,7 @@ export function createOwnProjectActions(o: OwnProjectActionsOptions): OwnProject
     const i = await inspect(d.path);
     if (typeof i === "string") return i === "unavailable" ? i : "refused";
     if (i.registered?.projectId !== bound || lifeOf(id) !== at) return lifeOf(id) !== at ? "cancelled" : "refused";
-    const c = await choose(id, (w, signal) => o.show(w, ownTrustDialog(d, i, o.clean), signal));
+    const c = await choose(id, (w, signal) => o.show(w, ownTrustDialog(d, i), signal));
     if (lifeOf(id) !== at) return "cancelled";
     if ("refused" in c) {
       if (c.refused === "expired") coolDown(id, "trust");

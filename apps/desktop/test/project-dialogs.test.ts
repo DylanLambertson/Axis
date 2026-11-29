@@ -32,7 +32,10 @@ test("the picker returns one folder only for a real choice; the box answers 0 fo
   assert.equal(await p.pick(1), undefined, "D2: two folders");
   pick = { canceled: false, filePaths: [] };
   assert.equal(await p.pick(1), undefined);
+  pick = { canceled: false, filePaths: ["/r/shop"] }; // a valid pick, so only the window guard can refuse
+  drawn.length = 0;
   assert.equal(await p.pick(9), undefined, "a gone window opens nothing");
+  assert.deepEqual(drawn, [], "no picker drawn for a gone window");
   assert.equal(p.focused(1), true);
   assert.equal(p.focused(2), false, "D4");
   assert.equal(p.focused(9), false, "D4");

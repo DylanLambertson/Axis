@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { realpath } from "node:fs/promises";
 import { ConnectBroker, axisDataRoots, createOwnProjectActions, createWindowGoneSender, type NativeDialogPort, type OwnProjectActions } from "@axis/daemon-host/main";
-import { APP_PARTITION, APP_URL, WindowRegistry, sanitizeDialogText, type DesktopPlatform } from "@axis/desktop-main";
+import { APP_PARTITION, APP_URL, WindowRegistry, type DesktopPlatform } from "@axis/desktop-main";
 import { createMainExternalOpener, hardenAppSession, installAppHardening, openAppWindow, prepareBeforeReady, registerOpenExternal, type AppSessionLike, type HardeningEvent } from "./hardening.js";
 import { mainWindowOptions } from "./window.js";
 import { SEAM_SHUTDOWN_BOUND_MS, startMainSeam, type MainSeam, type SeamWindows } from "./seam.js";
@@ -178,7 +178,6 @@ async function ready(): Promise<void> {
     focused: (id) => drawn.focused(id),
     realpath: (path) => realpath(path),
     show: (id, d, signal) => drawn.show(id, d, signal),
-    clean: sanitizeDialogText,
     now: () => performance.now(),
     onEvent: (event, count) => seamEvent({ kind: "projects", event, count }),
   });
