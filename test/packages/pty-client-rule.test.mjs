@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { violation } from "./imports.test.mjs";
+import { violation } from "./imports-rules.mjs";
 
 const dir = join(fileURLToPath(new URL("../../packages/", import.meta.url)), "daemon-host");
 const at = (rel) => join(dir, ...rel.split("/"));
