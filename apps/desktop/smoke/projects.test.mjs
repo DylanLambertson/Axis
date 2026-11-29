@@ -6,7 +6,8 @@
 // - a trusted project's tasks.start reaches main's native dialog;
 // - (a) a tier-4 call the ending document posts as it unloads draws no dialog;
 // - (c) a push whose native confirmation was spent is refused when the window's lifetime ends at main's trust.check: the bare
-//   remote receives nothing.
+//   remote receives nothing. (The remote check alone is not the proof: the gate's own trust.check, asked after the spend and
+//   answered false, is.)
 // Needs an unlocked secret service (AXIS_SMOKE_KEYRING=unlocked: the keyring job), a display (xvfb-run) and git; not `npm test`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -85,9 +86,12 @@ test("the project actions' tier-4 cases: untrusted no dialog, trusted reaches it
     assert.equal(p.c.asked, "E_APPROVAL_REQUIRED", log);
     assert.equal(p.c.shown, true, log);
     assert.equal(p.c.resolved, true, log);
-    assert.equal(p.c.flipped, 1, `(c) main's trust.check was asked after the confirmation, and ended the lifetime${log}`);
+    assert.equal(p.c.flipped, 1, `(c) main's trust.check was asked after the confirmation was spent (the call reached the gate)${log}`);
+    assert.equal(p.c.flipAnswer, false, `(c) and answered false once the lifetime ended: T3 flipped between the spend and the gate${log}`);
     assert.notEqual(p.c.retried.ok, true, `(c) the push was not served${log}`);
     assert.equal(git(bare, "for-each-ref").trim(), "", `(c) the bare remote received nothing${log}`);
+    // Observed, never asserted: whether Electron settles a real folder picker when its window is destroyed (RR-114).
+    console.log(`picker on a destroyed window: ${JSON.stringify(p.pickerOnClose)}`);
     assert.equal(r.status, 0, `main quit cleanly\n${out}`);
   } finally {
     rmSync(root, { recursive: true, force: true });

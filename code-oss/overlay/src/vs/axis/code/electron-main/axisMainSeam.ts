@@ -79,7 +79,7 @@ export function startAxisMainSeam(lifecycle: ILifecycle, log: ILog, instantiatio
 		anchors: createAnchorStore(safeStorageCipher(platform), createAnchorFile(anchorFilePath(config.dataDir))),
 		dialog: nativeDialog(services),
 		windows: broker,
-		trust: trustSource(services),
+		trust: trustSource(services, platform),
 		settings: settingsSource(services),
 		platform,
 		now: () => performance.now(),

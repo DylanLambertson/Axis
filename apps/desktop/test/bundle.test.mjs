@@ -86,7 +86,6 @@ const MAIN_DAEMON_HOST_INPUTS = [
   "src/main/pty-launch.js",
   "src/main/pty-supervisor.js",
   "src/main/settings-scope.js",
-  "src/main/trust-model.js",
   "src/main/window-lifecycle.js",
   "src/supervisor-env.js",
   "src/supervisor-types.js",
@@ -108,6 +107,8 @@ test("main reaches exactly the daemon host's main-side modules, and stays within
   const out = Object.values(meta.main.outputs)[0];
   const code = Object.values(out.inputs).reduce((sum, i) => sum + i.bytesInOutput, 0);
   assert.ok(code <= MAIN_BUNDLE_BUDGET, `main's code is ${code} bytes, over its budget of ${MAIN_BUNDLE_BUDGET}`);
+  // OS-3b §5: the own shell never reads the Workspace Trust model; the Code OSS overlay builds that check itself.
+  assert.ok(!inputs.includes("src/main/trust-model.js") && !inputs.includes("src/main/project-actions.js"), "main reaches neither the Workspace Trust model nor the overlay's project actions");
 });
 
 test("@axis/daemon-host exports exactly its root, ./main, ./entry and ./signal-guard", () => {

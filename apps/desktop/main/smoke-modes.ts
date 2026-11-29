@@ -81,8 +81,15 @@ export async function windowModes(d: WindowModeDeps): Promise<void> {
       newKey: () => randomUUID(),
       wait,
     });
-    process.stdout.write(`${PROJECTS_MARKER} ${JSON.stringify(result)}
-`);
+    // An observation, not a case: a REAL folder picker on a throwaway window that is then destroyed: does Electron settle it?
+    // (Main cannot close a picker; the queue's 10-minute cap bounds a picker that never returns, RR-114.)
+    const { dialog } = await import("electron");
+    const probeWin = await d.unregistered();
+    const picked = dialog.showOpenDialog(probeWin, { properties: ["openDirectory"] }).then((r) => ({ settled: true, canceled: r.canceled }), () => ({ settled: true, failed: true }));
+    await wait(1000);
+    probeWin.destroy();
+    const pickerOnClose = await Promise.race([picked, wait(5000).then(() => ({ settled: false }))]);
+    process.stdout.write(`${PROJECTS_MARKER} ${JSON.stringify({ ...result, pickerOnClose })}\n`);
     app.quit();
     return;
   }

@@ -1,10 +1,14 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 import assert from "node:assert/strict";
+import { isPathTrusted, trustedFolders } from "../src/main/trust-model.js";
 import { test } from "node:test";
 import type { OutboundMessage } from "../src/control/messages.js";
 import type { AnchorHead, AnchorRead, AnchorStore } from "../src/main/anchor-store.js";
 import { createMainAnswers, type MainAnswerEvent, type MainAnswersOptions } from "../src/main/answers.js";
 import type { SettingInspect } from "../src/main/settings-scope.js";
+
+/** The Code OSS shell's Workspace Trust source, as the overlay builds it (trustSource in axisMainPorts.ts). */
+const wt = (model: () => string | undefined, platform: "linux" | "win32" | "darwin" = "linux") => ({ pathTrusted: (path: string) => isPathTrusted(path, trustedFolders(model(), platform), platform) });
 
 const H = (c: string): string => c.repeat(64);
 const flush = async (): Promise<void> => {
@@ -43,7 +47,7 @@ function rig(store: Store, over: Partial<MainAnswersOptions> = {}) {
     anchors: store,
     dialog: { confirm: (r) => new Promise<boolean>((resolve, reject) => void shown.push({ ...r, answer: resolve, fail: () => reject(new Error("x")) })) },
     windows: { codeWindowOf: (w) => (w === "w1" ? 1 : w === "w2" ? 2 : undefined) },
-    trust: { trustModel: () => JSON.stringify({ uriTrustInfo: [{ uri: { scheme: "file", authority: "", path: "/home/u/src" }, trusted: true }] }) },
+    trust: wt(() => JSON.stringify({ uriTrustInfo: [{ uri: { scheme: "file", authority: "", path: "/home/u/src" }, trusted: true }] })),
     settings: { inspect: (k) => settings[k] ?? {} },
     platform: "linux",
     now: () => now,
@@ -301,7 +305,7 @@ test("trust.check: true only for a live window and a project path (sent by the h
   r.ask(check({ projectPath: "/home/u/elsewhere/repo" }));
   assert.deepEqual(r.replies.map((x) => x["trusted"]), [true, false, false]);
   assert.deepEqual(r.replies[0], { type: "trust.result", requestId: "t1", trusted: true });
-  const model = (m: string | undefined) => rig(new Store({ kind: "absent" }), { trust: { trustModel: () => m } });
+  const model = (m: string | undefined) => rig(new Store({ kind: "absent" }), { trust: wt(() => m) });
   for (const [m, want] of [
     [undefined, false],
     ["not json", false],
@@ -318,23 +322,23 @@ test("trust.check: true only for a live window and a project path (sent by the h
     x.ask(check());
     assert.equal(x.replies[0]!["trusted"], want, String(m));
   }
-  const thrower = rig(new Store({ kind: "absent" }), { trust: { trustModel: () => { throw new Error("x"); } } });
+  const thrower = rig(new Store({ kind: "absent" }), { trust: wt(() => { throw new Error("x"); }) });
   thrower.ask(check());
   assert.equal(thrower.replies[0]!["trusted"], false);
-  const dotted = rig(new Store({ kind: "absent" }), { trust: { trustModel: () => JSON.stringify({ uriTrustInfo: [{ uri: "file:///home/u/src", trusted: true }] }) } });
+  const dotted = rig(new Store({ kind: "absent" }), { trust: wt(() => JSON.stringify({ uriTrustInfo: [{ uri: "file:///home/u/src", trusted: true }] })) });
   dotted.ask(check({ projectPath: "/home/u/src/../../etc" }));
   assert.equal(dotted.replies[0]!["trusted"], false, "a path with .. segments is never trusted");
 });
 
 test("trust.check: Windows and macOS compare without case, Linux with", async () => {
   const model = JSON.stringify({ uriTrustInfo: [{ uri: { scheme: "file", authority: "", path: "/c:/Users/U/Src" }, trusted: true }] });
-  const win = rig(new Store({ kind: "absent" }), { platform: "win32", trust: { trustModel: () => model } });
+  const win = rig(new Store({ kind: "absent" }), { platform: "win32", trust: wt(() => model, "win32") });
   win.ask(check({ projectPath: "C:\\users\\u\\src\\Repo" }));
   assert.equal(win.replies[0]!["trusted"], true);
-  const mac = rig(new Store({ kind: "absent" }), { platform: "darwin", trust: { trustModel: () => JSON.stringify({ uriTrustInfo: [{ uri: "file:///users/u/src", trusted: true }] }) } });
+  const mac = rig(new Store({ kind: "absent" }), { platform: "darwin", trust: wt(() => JSON.stringify({ uriTrustInfo: [{ uri: "file:///users/u/src", trusted: true }] }), "darwin") });
   mac.ask(check({ projectPath: "/Users/U/Src/repo" }));
   assert.equal(mac.replies[0]!["trusted"], true);
-  const linux = rig(new Store({ kind: "absent" }), { trust: { trustModel: () => JSON.stringify({ uriTrustInfo: [{ uri: "file:///users/u/src", trusted: true }] }) } });
+  const linux = rig(new Store({ kind: "absent" }), { trust: wt(() => JSON.stringify({ uriTrustInfo: [{ uri: "file:///users/u/src", trusted: true }] })) });
   linux.ask(check({ projectPath: "/Users/U/Src/repo" }));
   assert.equal(linux.replies[0]!["trusted"], false);
 });

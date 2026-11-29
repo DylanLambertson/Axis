@@ -30,6 +30,8 @@ export function createScriptedDialogs() {
   let holding = false;
   let armed = false;
   let flipped = 0;
+  /** What main's trust.check answered right after the lifetime ended (false proves the gate saw T3 flip). */
+  let flipAnswer: boolean | undefined;
   return {
     pick: (path: string) => void picks.push(path),
     press: (index: number) => void presses.push(index),
@@ -38,7 +40,7 @@ export function createScriptedDialogs() {
     release: (response: number) => (hold?.(response), (hold = undefined)),
     /** The next trust.check ends the window's lifetime before it is answered. */
     armTrustFlip: () => void (armed = true),
-    stats: () => ({ native, flipped, drawn: [...drawn] }),
+    stats: () => ({ native, flipped, flipAnswer, drawn: [...drawn] }),
     showOpenDialog: async (): Promise<{ canceled: boolean; filePaths: string[] }> => {
       drawn.push("picker");
       const p = picks.shift();
@@ -59,12 +61,12 @@ export function createScriptedDialogs() {
     trustCheck:
       (live: (windowId: string, epoch: number | undefined) => boolean, end: (windowId: string) => void) =>
       (windowId: string, epoch: number | undefined): boolean => {
-        if (armed) {
-          armed = false;
-          flipped++;
-          end(windowId);
-        }
-        return live(windowId, epoch);
+        if (!armed) return live(windowId, epoch);
+        armed = false;
+        flipped++;
+        end(windowId);
+        flipAnswer = live(windowId, epoch);
+        return flipAnswer;
       },
   };
 }
@@ -200,7 +202,7 @@ export async function runProjectsProbe(d: ProjectsProbeDeps): Promise<Record<str
   await wait(1000);
   s.armTrustFlip();
   const retried = await js(pageCall("push-2", "axis.git", "push", { ...request, approval: { challengeId: challenge?.challengeId } }, key, 10_000));
-  r.c = { ws: ws["ok"], plan: plan["ok"], asked: asked["code"], shown, resolved: resolved["ok"], retried, flipped: s.stats().flipped };
+  r.c = { ws: ws["ok"], plan: plan["ok"], asked: asked["code"], shown, resolved: resolved["ok"], retried, flipped: s.stats().flipped, flipAnswer: s.stats().flipAnswer };
   r.drawn = s.stats().drawn;
   r.events = d.events().filter((e) => e["kind"] === "native" || e["kind"] === "window_gone" || e["kind"] === "projects");
   return r;

@@ -279,7 +279,7 @@ export function startMainSeam<P>(deps: SeamDeps<P>): MainSeam | undefined {
     windows: { codeWindowOf: (w, epoch) => deps.windows?.codeWindowOf(w, epoch) },
     // No Workspace Trust in the own shell: main's half of T3 is "the identity's window is live" (OS-3.2); the daemon's own record
     // (T1, the binding, T4) still decides.
-    trust: deps.windows === undefined ? { trustModel: () => undefined } : { windowLive: (w, epoch) => deps.windows?.live(w, epoch) === true },
+    trust: deps.windows === undefined ? { pathTrusted: () => false } : { windowLive: (w, epoch) => deps.windows?.live(w, epoch) === true },
     // No settings store yet (OS-4): every setting is unset, so main answers `settings.result` with `null` and the daemon applies its own
     // defaults (`axis.git.runHooks` off; no `axis.cliAgents` entry, so a CLI run is refused).
     settings: { inspect: () => ({}) },
