@@ -124,8 +124,10 @@ test("nothing but the broker itself imports the anchored replace (it is DC-4's c
     }
   };
   walk(join(root, "packages"));
-  const outside = hits.filter((h) => !h.startsWith("packages/broker/test/") && h !== "packages/broker/src/contain-anchored-write.ts" && h !== "packages/broker/src/index.ts");
-  assert.deepEqual(outside, [], "no package source but the broker's own names it");
+  // DC-4's core is its one user outside the broker: the discard backup store, and nothing else.
+  const users = new Set(["packages/broker/src/contain-anchored-write.ts", "packages/broker/src/index.ts", "packages/daemon-host/src/bindings/backup-store.ts"]);
+  const outside = hits.filter((h) => !h.startsWith("packages/broker/test/") && !users.has(h));
+  assert.deepEqual(outside, [], "no package source but the broker's own and the backup store names it");
   assert.ok(hits.includes("packages/broker/src/index.ts"));
 });
 
