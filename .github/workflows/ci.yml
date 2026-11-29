@@ -419,55 +419,6 @@ jobs:
       - name: The native backend's Linux build commands (OS-3p)
         run: node scripts/mutation/os-3p-build.mjs "$PWD"
 
-  native-build:
-    # OS-3p P2 (docs/design/own-shell-terminal-backend.md §5): ADVISORY (not a required check; it fails visibly). node-pty's Linux module, built in the pinned image
-    # (pulled by digest only, through the runner's docker, never by tag) with no network inside the container; the only network
-    # is that pull and the one headers fetch, both before the offline build. The workflow's default read-only permissions; no
-    # secrets; nothing cached between runs. It prints the output's sha256 and the build log's sha256 and keeps both files as an
-    # artifact for the promotion (P3); until a reviewed commit promotes that hash, staging refuses linux-x64.
-    name: Native build (node-pty, linux-x64, advisory)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Read the pinned Node version from the manifest
-        id: manifest
-        run: |
-          set -euo pipefail
-          node_version="$(jq -er '.node' code-oss/upstream.json)"
-          [[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-            echo "::error file=code-oss/upstream.json::node is not MAJOR.MINOR.PATCH: $node_version"
-            exit 1
-          }
-          echo "node=$node_version" >>"$GITHUB_OUTPUT"
-
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ steps.manifest.outputs.node }}
-          package-manager-cache: false
-
-      - name: Install dependencies (lockfile only, no install scripts)
-        run: npm ci --ignore-scripts
-
-      - name: Build node-pty in the pinned image, offline
-        timeout-minutes: 40
-        run: node apps/desktop/scripts/build-native.mjs --out "$RUNNER_TEMP/native-build"
-
-      - name: Keep the build log (always) and the output for the promotion
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: native-build-linux-x64
-          path: |
-            ${{ runner.temp }}/native-build/build.log
-            ${{ runner.temp }}/native-build/out/node-pty/build/Release/pty.node
-          if-no-files-found: warn
-
   workflow-lint:
     name: Workflow lint
     runs-on: ubuntu-24.04
