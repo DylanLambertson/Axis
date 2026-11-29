@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // DC-1a (docs/design/files-contract.md sections 3.2 and 3.3): open the directory a listing enumerates, and prove which one it is.
 import { posix, win32 } from "node:path";
-import { anchoredPath, throughAnchor, viaAnchor } from "./anchor.js";
+import { openDirAnchored } from "./contain-anchored.js";
 import { BrokerError, denied, toBrokerError } from "./errors.js";
 import type { BrokerDir, FileStat } from "./fs.js";
 import { isUnder, type ContainDeps, type ResolvedTarget } from "./contain.js";
@@ -24,23 +24,21 @@ export interface OpenDir {
  * closed and the call refused (`swapped`). Elsewhere (macOS, Windows) the identity and parent checks are the whole proof.
  */
 export async function openContainedDir(deps: ContainDeps, target: ResolvedTarget): Promise<OpenDir> {
+  if (deps.anchor !== undefined) {
+    const { dir, id } = await openDirAnchored(deps, target);
+    return { dir, stat: { ...(await dir.stat()), id }, target };
+  }
   const platform = platformOf(deps);
   const lib = libOf(platform);
   const fs = deps.fs;
   if (fs.openDir === undefined) throw denied("fs-error", "this file system cannot list a directory");
   const isRoot = target.name === "";
   const full = isRoot ? target.root : lib.join(target.parent, target.name);
-  const a = deps.anchor;
-  const at = (abs: string): string => (a === undefined ? abs : viaAnchor(a, target.root, abs));
-  const run = <T>(fn: () => Promise<T>): Promise<T> => (a === undefined ? fn() : throughAnchor(a, fn));
-  // The identity the handle must have: the checked directory's, or for the root the anchor's (or the root's own lstat).
-  const expected = isRoot ? (a?.id ?? (await run(() => fs.lstat(full))).id) : target.before?.id;
+  const expected = isRoot ? (await fs.lstat(full)).id : target.before?.id;
   if (expected === undefined || (!isRoot && target.before?.kind !== "dir")) throw denied("not-found", "the directory does not exist");
   let dir: BrokerDir;
   try {
-    // The anchored root itself is `/proc/self/fd/<fd>/.`: the magic link alone would be refused by O_NOFOLLOW.
-    const path = isRoot && a !== undefined ? `${anchoredPath(a, [])}/.` : at(full);
-    dir = await run(() => (fs.openDir as NonNullable<typeof fs.openDir>)(path));
+    dir = await fs.openDir(full);
   } catch (e) {
     if (e instanceof BrokerError) throw e;
     const code = (e as { code?: unknown } | null)?.code;
@@ -52,7 +50,7 @@ export async function openContainedDir(deps: ContainDeps, target: ResolvedTarget
     const st = await dir.stat();
     if (st.kind !== "dir" || st.id !== expected) throw denied("swapped", "the directory changed while it was being opened");
     if (!isRoot) {
-      const parentNow = await run(() => fs.realpath(at(target.parent))).catch(() => {
+      const parentNow = await fs.realpath(target.parent).catch(() => {
         throw denied("swapped", "the parent changed while the directory was being opened");
       });
       if (!same(parentNow, target.parent, platform) || !isUnder(parentNow, target.root, platform)) throw denied("swapped", "the parent changed while the directory was being opened");

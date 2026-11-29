@@ -11,7 +11,7 @@ export type Reason =
   | "approval-timeout" | "approval-error" | "bad-approver" | "audit-failed" | "decision-hook"
   | "invalid-command" | "invalid-env" | "unresolved-command" | "too-many-processes"
   | "undeclared-path" | "undeclared-command" | "undeclared-git" | "program-changed" | "path-changed" | "approval-limit" | "git-command" | "git-flag" | "git-rev" | "git-path" | "git-drift" | "git-unavailable" | "aborted" | "body-not-reviewable" | "content-not-reviewable"
-  | "anchor-unsupported" | "anchor-closed";
+  | "anchor-unsupported" | "anchor-closed" | "anchor-unavailable";
 
 type Scalar = string | number | boolean;
 

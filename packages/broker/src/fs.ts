@@ -42,6 +42,8 @@ export interface BrokerDir {
   fdPath(): Promise<string | undefined>;
   /** The names, in the kernel's order, through the descriptor on Linux. The caller bounds how many it takes. */
   names(): AsyncIterable<DirEntryName>;
+  /** `/proc/self/fd/<fd>` of this handle on Linux: the base of a one-name, kernel-resolved lookup in this directory. */
+  childBase(): string | undefined;
   /** `lstat` of a child, never following it: through the descriptor on Linux, by path elsewhere. */
   lstatChild(raw: Buffer): Promise<FileStat>;
   /** The real path of a child (to judge a symlink), through the descriptor on Linux. */
@@ -59,6 +61,8 @@ export interface BrokerFs {
   /** A new name for an existing file; fails `EEXIST` when `to` exists (the atomic no-clobber create). */
   link?(existing: string, to: string): Promise<void>;
   unlink?(path: string): Promise<void>;
+  /** The text of a symlink, never followed (DC-1a's walk reads a link one name at a time). */
+  readlink?(path: string): Promise<string>;
   /** Opens a directory `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` (DC-1a). A file system without it cannot list (`fs-error`). */
   openDir?(path: string): Promise<BrokerDir>;
 }
@@ -95,6 +99,7 @@ export const nodeBrokerFs: BrokerFs = {
   rename: (from, to) => renameP(from, to),
   link: (existing, to) => linkP(existing, to),
   unlink: (p) => unlinkP(p),
+  readlink: (p) => readlink(p),
   async openDir(p) {
     const fh = await openP(p, constants.O_RDONLY | DIRECTORY | NOFOLLOW);
     const linux = process.platform === "linux";
@@ -104,6 +109,7 @@ export const nodeBrokerFs: BrokerFs = {
       async stat() {
         return toStat((await fh.stat({ bigint: true })) as unknown as Stats);
       },
+      childBase: () => (linux ? `/proc/self/fd/${fh.fd}` : undefined),
       async fdPath() {
         if (!linux) return undefined;
         try {
