@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // The own shell's renderer boundary (OS-20 part 1, ADR 0011 Decision 5), checked on the TypeScript syntax tree of every
 // renderer-side file. test/packages/renderer-boundary.test.mjs runs the rules on the real tree; renderer-boundary-evasions
-// runs every evasion the rules know (review 1's fixtures included) and the negatives; scripts/mutation/renderer-rules.mjs
+// runs every evasion the rules know and the negatives; scripts/mutation/renderer-rules.mjs
 // mutates the rules themselves. Every scan first requires the file to parse without errors.
 //
 //   R1 preload and ports (this file): only PORT_MODULES (empty until the connect path, OS-3.2b) may reach the preload's

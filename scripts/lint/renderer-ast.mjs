@@ -11,7 +11,7 @@ export const literal = (n) => (n !== undefined && (ts.isStringLiteral(n) || ts.i
 
 /**
  * The source file, parsed as .tsx or .ts by extension, and its parse errors as violations. A file the parser cannot read
- * fails the pin rather than being skipped: error recovery could hide a node the bundler sees (review 1 S2).
+ * fails the pin rather than being skipped: error recovery could hide a node the bundler sees.
  */
 export function parse(file, text) {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
