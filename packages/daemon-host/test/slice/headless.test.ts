@@ -80,7 +80,7 @@ describe("headless slice", { skip, timeout: SUITE_TIMEOUT_MS }, () => {
     sup = started.sup;
     const ready = await started.ready;
     assert.equal(ready["degraded"], undefined);
-    assert.deepEqual([...(ready["contracts"] as string[])].sort(), ["axis.agent-groups", "axis.agents", "axis.approvals", "axis.attention", "axis.audit", "axis.cli-runs", "axis.events", "axis.forge", "axis.git", "axis.integrations", "axis.messages", "axis.pages", "axis.plugins", "axis.projects", "axis.providers", "axis.review", "axis.runs", "axis.tasks", "axis.usage", "axis.worktrees"]);
+    assert.deepEqual([...(ready["contracts"] as string[])].sort(), ["axis.agent-groups", "axis.agents", "axis.approvals", "axis.attention", "axis.audit", "axis.cli-runs", "axis.events", ...(process.platform === "linux" ? ["axis.files"] : []), "axis.forge", "axis.git", "axis.integrations", "axis.messages", "axis.pages", "axis.plugins", "axis.projects", "axis.providers", "axis.review", "axis.runs", "axis.tasks", "axis.usage", "axis.worktrees"]);
     trustWindow(sup);
     projectId = await registerProject(sup, fx.repo);
     user = await TestClient.open(sup);
@@ -95,6 +95,19 @@ describe("headless slice", { skip, timeout: SUITE_TIMEOUT_MS }, () => {
     assert.equal(settings.cliEndpoint, false, "the production host's CLI endpoint switch is off until the user turns it on");
     const nobody = await user.call("axis.messages", "send", { recipients: [{ agent: "a1" }], body: { format: "text", text: "hi" } }, true);
     assert.deepEqual([nobody.error?.code, nobody.error?.details], ["E_CONFLICT", { reason: "recipient_refused" }]);
+    // DC-1a PR 5b: on Linux the composed host serves axis.files/1 to the user over the registered checkout.
+    if (process.platform === "linux") {
+      const listed = await user.ok<{ entries: Array<{ name: string | null }> }>("axis.files", "list", { target: { projectId }, path: "" });
+      assert.ok(listed.entries.length > 0 && listed.entries.every((e) => e.name !== ".git"), "the checkout is listed, its .git left out");
+      // The composed reveal: one files.reveal row through the host's own audit writer (checked in test 8), then the file goes.
+      writeFileSync(join(fx.repo, ".env"), "SLICE=1");
+      try {
+        const shown = await user.ok<{ text: string }>("axis.files", "read", { target: { projectId }, path: ".env", reveal: true });
+        assert.equal(shown.text, "SLICE=1");
+      } finally {
+        rmSync(join(fx.repo, ".env"));
+      }
+    }
     // PV-D2 slice 2: the composed host serves axis.forge/1 to the user; this fixture's origin is a local path, not GitHub.
     const forge = await user.ok<{ state: string }>("axis.forge", "pullRequests", { projectId, trigger: "view" });
     assert.equal(forge.state, "remote_invalid");
@@ -290,6 +303,11 @@ describe("headless slice", { skip, timeout: SUITE_TIMEOUT_MS }, () => {
     assert.notEqual(sup.anchor, null);
     assert.deepEqual(new AuditLog(stopped).verify({ expectedHead: sup.anchor as { seq: number; hash: string } }).ok, true);
     assert.equal(sup.anchor?.seq, rows[rows.length - 1]?.seq, "the final anchor covers the last event");
+    if (process.platform === "linux") {
+      const reveals = rows.filter((r) => r.action === "files.reveal");
+      assert.equal(reveals.length, 1, "the composed host wrote exactly one reveal row");
+      assert.deepEqual(Object.keys(JSON.parse(reveals[0]?.payload ?? "{}") as object).sort(), ["connectionId", "rule"]);
+    }
     // (b) the decision and the execution of every call, in order, with the attested actor; the challenge's whole life; the run's transitions.
     const find = (from: number, pred: (r: AuditRow) => boolean): number => {
       const at = rows.findIndex((r, i) => i > from && pred(r));

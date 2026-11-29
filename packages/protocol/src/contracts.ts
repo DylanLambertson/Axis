@@ -65,6 +65,8 @@ export const contracts: Table = Object.freeze({
   [`${INTEGRATIONS_CONTRACT}/${INTEGRATIONS_VERSION}`]: frozen(servedIntegrations),
   // DC-3c: served with the trust-registry routing; a host serves it only when its pty port and routing allow (terminals-contract.md 8).
   [`${TERMINALS_CONTRACT}/${TERMINALS_VERSION}`]: frozen(terminalsMethods),
+  // DC-1a PR 5b: user-only reads of a worktree; a host serves it only on Linux, where the root is anchored (files-contract.md 2).
+  [`${FILES_CONTRACT}/${FILES_VERSION}`]: frozen(filesMethods),
 });
 
 /**
@@ -74,12 +76,11 @@ export const contracts: Table = Object.freeze({
  * (`axis.messages/1` moved with ticket PV-M3, `axis.forge/1` with PV-D2 slice 2, `axis.agents/1` and `axis.agent-groups/1`
  * with PV-G3, `axis.pages/1` with PV-Q1 slice 2, `axis.tasks/1` with PV-T1 slice 2a). A contract may also be split by method:
  * `axis.integrations/1` serves list, status, read (PV-N1f) and disconnect (PV-N2-disc) and keeps connect and write here;
- * `axis.net/1` (PV-N1a, ADR 0009) is wholly planned. `axis.terminals/1` moved to `contracts` with DC-3c. A method is never in both tables.
+ * `axis.net/1` (PV-N1a, ADR 0009) is wholly planned. `axis.terminals/1` moved to `contracts` with DC-3c, `axis.files/1` with DC-1a PR 5b. A method is never in both tables.
  */
 export const plannedContracts: Table = Object.freeze({
   [`${INTEGRATIONS_CONTRACT}/${INTEGRATIONS_VERSION}`]: frozen(plannedIntegrations),
   [`${NET_CONTRACT}/${NET_VERSION}`]: frozen(netMethods),
-  [`${FILES_CONTRACT}/${FILES_VERSION}`]: frozen(filesMethods),
 });
 
 const SIDE_EFFECTS: ReadonlySet<unknown> = new Set(["none", "read", "write", "network", "destructive", "credential"]);

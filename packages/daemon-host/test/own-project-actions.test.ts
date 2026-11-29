@@ -2,7 +2,7 @@
 // The own shell's project actions (OS-3b, own-shell-project-actions.md §2 to §4 and §8), against a scripted host. Mutants:
 //   A1 a register without the click; A2 the add dialog's button index off by one; A3 the picker opened for an unfocused window;
 //   A4 the clicked spelling sent instead of main's realpath; A5 a picker result applied after a lifetime end; A6 no add cooldown;
-//   B1 a bind from a payload id without describe; B2 an unknown id bound; B3 the binding kept after a lifetime end;
+//   O1 a bind from a payload id without describe; O2 an unknown id bound; O3 the binding kept after a lifetime end;
 //   T1 trust without describe, or inspecting anything but the daemon's path; T2 no bound-id check before the dialog;
 //   T3 the grant not echoing the inspected commonDir and gitDirId; T4 the dialog not showing the daemon's name and path;
 //   T5 a cooldown keyed by project id (cycling ids dodges it); T6 a trust result applied after a rebind;
@@ -65,13 +65,13 @@ function rig(o: Partial<OwnProjectActionsOptions> & { host?: (m: Msg) => Record<
 }
 const types = (sent: Msg[]): string[] => sent.map((m) => m.type);
 
-test("open binds only an id the daemon described; an unknown or malformed id binds nothing (B1, B2)", async () => {
+test("open binds only an id the daemon described; an unknown or malformed id binds nothing (O1, O2)", async () => {
   const r = rig();
   assert.deepEqual(await r.act(1, { action: "open", projectId: "p-a" }), { nonce: "n1", outcome: "opened" });
-  assert.deepEqual(types(r.sent), ["projects.describe"], "B1: describe before the bind");
+  assert.deepEqual(types(r.sent), ["projects.describe"], "O1: describe before the bind");
   assert.equal(r.actions.bindingOf(1), "p-a");
   assert.deepEqual(await r.act(2, { action: "open", projectId: "p-zzz" }), { nonce: "n1", outcome: "not_found" });
-  assert.equal(r.actions.bindingOf(2), undefined, "B2");
+  assert.equal(r.actions.bindingOf(2), undefined, "O2");
   assert.equal(await r.act(2, { action: "open", projectId: "../x" }), undefined, "a malformed id is never sent");
   assert.equal(await r.act(2, { action: "open", projectId: "p-a", path: "/etc" }), undefined, "no path ever crosses");
   assert.equal(await r.act(2, { action: "add", projectId: "p-a" }), undefined);
@@ -221,7 +221,7 @@ test("add: a picker that returns after the window's lifetime ended registers not
   assert.deepEqual(r.sent, [], "A5: nothing inspected or registered");
 });
 
-test("untrust has no dialog; status answers from describe; a lifetime end drops the binding (B3)", async () => {
+test("untrust has no dialog; status answers from describe; a lifetime end drops the binding (O3)", async () => {
   const r = rig();
   assert.equal((await r.act(1, { action: "status" }))?.outcome, "no_folder");
   await r.act(1, { action: "open", projectId: "p-a" });
@@ -233,7 +233,7 @@ test("untrust has no dialog; status answers from describe; a lifetime end drops 
   r.projects.delete("p-a");
   assert.equal((await r.act(1, { action: "status" }))?.outcome, "status_not_registered");
   r.actions.windowEnded(1);
-  assert.equal(r.actions.bindingOf(1), undefined, "B3");
+  assert.equal(r.actions.bindingOf(1), undefined, "O3");
   assert.equal((await r.act(1, { action: "status" }))?.outcome, "no_folder");
 });
 
@@ -254,12 +254,12 @@ test("the binding is never signed: the connect broker reads no project id, no wo
   for (const word of ["workspaceId", "projectId", "bindingOf", "own-project-actions", "OwnProjectActions"]) assert.ok(!src.includes(word), `connect-broker.ts names ${word}`);
 });
 
-test("the dialogs: look-alike paths and names never look alike, daemon words stay in their quotes, trust is worded by tier (B1)", async () => {
+test("the dialogs: look-alike paths and names never look alike, daemon words stay in their quotes, trust is worded by tier", async () => {
   const { ownAddDialog, ownTrustDialog, visibleText } = await import("../src/main/index.js");
   const i = (remote = { name: "origin", url: "https://h/x.git" }) => ({ type: "projects.inspected", requestId: "r", ok: true, commonDir: "/x/.git", gitDirId: GID, remoteKnown: true, remote, remotes: 1 }) as never;
   const d = (path: string, name = "shop") => ({ type: "projects.described", requestId: "r", ok: true, name, path, trusted: false }) as never;
   const folderLine = (path: string) => ownTrustDialog(d(path), i()).detail.split("\n")[1]!;
-  // The reviewer's three pairs: a long path differing only at its tail, a zero-width character, a double space.
+  // Pairs that must never look alike: a long path differing only at its tail, a zero-width character, a double space, and more.
   const pairs: Array<[string, string]> = [
     [`/r/${"d".repeat(220)}/good/app`, `/r/${"d".repeat(220)}/evil/app`],
     ["/r/my\u200bapp", "/r/myapp"],
@@ -288,11 +288,11 @@ test("the dialogs: look-alike paths and names never look alike, daemon words sta
   assert.doesNotMatch(t.detail, /pushes run/);
 });
 
-// Review 1. B2: the picker is the queue's UNBOUNDED choice and the dialogs are not; M2: focus again when the picker is drawn;
-// M3: the rates, the in-flight bound, the cooldown after an expiry and its length, the life checks, dispose.
+// The picker is the queue's UNBOUNDED choice and the dialogs are not; focus again when the picker is drawn; the rates, the
+// in-flight bound, the cooldown after an expiry and its length, the life checks, dispose.
 const tick = (): Promise<void> => new Promise((res) => setImmediate(res));
 
-test("B2: add's picker is pushed as the queue's unbounded choice; the add and trust dialogs are bounded", async () => {
+test("add's picker is pushed as the queue's unbounded choice; the add and trust dialogs are bounded", async () => {
   const pushed: Array<boolean | undefined> = [];
   const r = rig({ press: [1, 1], choose: (c) => (pushed.push(c.unbounded), void Promise.resolve(c.show(c.codeWindowId, new AbortController().signal)).then((index) => c.done({ index }))) });
   assert.equal((await r.act(1, { action: "add" }))?.outcome, "added_read_only");
@@ -301,7 +301,7 @@ test("B2: add's picker is pushed as the queue's unbounded choice; the add and tr
   assert.deepEqual(pushed, [true, undefined, undefined], "picker unbounded; the add and trust dialogs keep the 60 s bound");
 });
 
-test("B2, through the REAL queue: the add picker holds past 60 s against a real confirmation, which waits and is answered expired at its own 60 s", async () => {
+test("through the REAL queue: the add picker holds past 60 s against a real confirmation, which waits and is answered expired at its own 60 s", async () => {
   const { NativeQueue } = await import("../src/main/native-queue.js");
   let now = 0;
   const due: Array<{ fn: () => void; at: number; done: boolean }> = [];
@@ -333,7 +333,7 @@ test("B2, through the REAL queue: the add picker holds past 60 s against a real 
   assert.equal(r.sent.length, 0, "the late pick is dropped: nothing inspected or registered");
 });
 
-test("M2: focus is checked again when the picker is drawn: an unfocused window draws nothing and is not cooled", async () => {
+test("focus is checked again when the picker is drawn: an unfocused window draws nothing and is not cooled", async () => {
   const focus = [true, false, true, true]; // asked, drawn (lost meanwhile); then asked, drawn
   const r = rig({ focused: () => focus.shift() ?? true, press: [1] });
   assert.equal((await r.act(1, { action: "add" }))?.outcome, "busy");
@@ -342,7 +342,7 @@ test("M2: focus is checked again when the picker is drawn: an unfocused window d
   assert.deepEqual(r.picks, [1]);
 });
 
-test("M3: 6 actions and 20 statuses a minute per window, one status in flight", async () => {
+test("6 actions and 20 statuses a minute per window, one status in flight", async () => {
   const r = rig();
   for (let k = 0; k < 6; k++) assert.equal((await r.act(1, { action: "open", projectId: "p-a" }))?.outcome, "opened");
   assert.equal((await r.act(1, { action: "open", projectId: "p-a" }))?.outcome, "busy", "the seventh in a minute");
@@ -363,7 +363,7 @@ test("M3: 6 actions and 20 statuses a minute per window, one status in flight", 
   assert.equal((await first)?.outcome, "status_read_only");
 });
 
-test("M3: an EXPIRED add or trust dialog cools that action down for 60 s (still refused at 59 s)", async () => {
+test("an EXPIRED add or trust dialog cools that action down for 60 s (still refused at 59 s)", async () => {
   for (const action of ["add", "trust"] as const) {
     let calls = 0;
     const r = rig({
@@ -385,7 +385,7 @@ test("M3: an EXPIRED add or trust dialog cools that action down for 60 s (still 
   }
 });
 
-test("M3: every life check: a lifetime end while a step is pending drops the result", async () => {
+test("every life check: a lifetime end while a step is pending drops the result", async () => {
   // open: describe returns after the lifetime end: no binding.
   const o = rig({ hold: ["projects.describe"] });
   const opened = o.act(1, { action: "open", projectId: "p-a" });
@@ -428,7 +428,7 @@ test("M3: every life check: a lifetime end while a step is pending drops the res
   assert.ok(!t.sent.some((m) => m.type === "projects.trust"));
 });
 
-test("M3: dispose settles every pending request at once; a same-id open logs no rebind", async () => {
+test("dispose settles every pending request at once; a same-id open logs no rebind", async () => {
   const r = rig({ hold: ["projects.describe"] });
   const pending = r.act(1, { action: "open", projectId: "p-a" });
   await tick();
