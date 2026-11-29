@@ -1,6 +1,6 @@
 # Own shell: project actions and trust without Code OSS (OS-3b)
 
-- **Status:** accepted contract (docs only). Decided under the owner's delegation: the window binding stays in main and is never signed (§3). The code gets its own security review.
+- **Status:** accepted contract, implemented in three parts, each with its own security review: the host side (part A, #765: `gitDirId`, `projects.describe`, the trust pre-check), main (part B, #771: the picker, the binding, the dialogs, the cooldowns) and the tier-4 cases on the real app with the §8 pins (part C). Decided under the owner's delegation: the window binding stays in main and is never signed (§3).
 - **What it decides:** how the own shell adds, opens, trusts and stops trusting a project without Code OSS's workspace. Main draws its own folder picker, the renderer never sends a path, and the window's binding is main-local scoping that grants nothing.
 - **Builds on, and keeps:**
   - `docs/design/project-registration-and-trust.md`: the rule, the record, the dialogs' bounds, the control messages and the trust gate. Its §8 threat rows and §9 mutants are redone here (§6, §8);
