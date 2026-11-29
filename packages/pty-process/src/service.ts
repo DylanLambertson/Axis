@@ -372,10 +372,13 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
     }
   };
 
-  /** DC-3b: `drop-conn`. Retire first (a port still in flight is refused later), then clear its grants, then close its channel. */
+  /**
+   * DC-3b: `drop-conn`. Retire first: a port still in flight is refused, and a later grant naming it is ignored (it would otherwise
+   * take the terminal from its live viewer). Then close its served channel, which clears its grants. A grant left on a name that was
+   * never served needs no clearing: no port can ever claim it.
+   */
   const dropConn = (conn: string): void => {
     names.retire(conn);
-    for (const t of terminals.values()) if (t.granted === conn) t.granted = undefined;
     for (const [ch, name] of [...dataChannels]) {
       if (name !== conn) continue;
       closeChannel(ch, false); // the daemon asked: no conn-closed back

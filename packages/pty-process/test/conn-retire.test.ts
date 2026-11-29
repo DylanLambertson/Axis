@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // DC-3b (terminal-data-broker.md section 5): retirement is monotonic in the pty process. `drop-conn` retires a name whether or not
-// its port has arrived: a later `pty-data` under it is refused, every grant naming it is cleared, and its served channel is closed.
+// its port has arrived: a later `pty-data` under it is refused, a later grant naming it is ignored, and its served channel is closed.
 // The daemon's control channel and main's hand-over arrive on independent channels, so the drop can come first (review 1 B1). Every
 // hand-over is answered on the control channel (`conn-served` or `conn-refused`), a served channel that closes on its own is reported
 // (`conn-closed`), and a new control channel first hears the open channels' names (`conns`). The late hand-over tests use a real
 // Node MessagePort for the data channel and send the control `grant` directly, so no daemon-side check can mask the schedule.
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { adaptMessagePort, connReply, controlRequest, createPtyService, dataRequest } from "../src/index.js";
 import { channelPair, counterRandom, FakeChild, FakeProcs, settle } from "../testing/helpers.js";
 import { nodePair, nodeShaped } from "../testing/ports.js";
@@ -15,8 +15,9 @@ import { rig, SPEC } from "../testing/rig.js";
 const reports = (sent: unknown[]): unknown[] => sent.filter((m) => connReply.safeParse(m).success);
 
 /** A real Node port pair: `peer` is the renderer's end; the service is handed the other as a `pty-data` channel. */
-function realData() {
+function realData(t: TestContext) {
   const { a: peer, b: mine } = nodePair();
+  t.after(() => peer.close()); // a failing assertion must not leave a live port holding the file open
   const got: unknown[] = [];
   let closed = false;
   peer.on("message", (m) => void got.push(m));
@@ -24,8 +25,9 @@ function realData() {
   return { peer, channel: adaptMessagePort(nodeShaped(mine), { shape: "node" }), got, closed: () => closed };
 }
 
-async function lateHandover(order: "grant-drop" | "drop-grant") {
+async function lateHandover(t: TestContext, order: "grant-drop" | "drop-grant") {
   const r = rig();
+  t.after(() => (r.port.dispose(), r.service.dispose()));
   const h = await r.port.spawn(SPEC);
   const child = r.children[0] as FakeChild;
   const send = (m: unknown): void => void r.pair.a.send(m); // the daemon's control channel, raw
@@ -37,7 +39,7 @@ async function lateHandover(order: "grant-drop" | "drop-grant") {
     send({ t: "grant", term: h.terminalId, conn: "c_late" });
   }
   await settle();
-  const d = realData();
+  const d = realData(t);
   r.service.serveData(d.channel, "c_late"); // main's delayed pty-data, after the drop
   d.peer.postMessage({ t: "attach", term: h.terminalId });
   d.peer.postMessage({ t: "write", term: h.terminalId, data: "after the drop" });
@@ -62,21 +64,22 @@ test("the schemas: drop-conn on the control channel only; the four reports are s
   assert.equal(connReply.safeParse({ t: "conns", live: ["a", "b"], extra: 1 }).success, false);
 });
 
-test("review 1 B1: grant, then drop, then the delayed pty-data: the late port is refused, gets no attach, no output and no write", async () => {
-  await lateHandover("grant-drop");
+test("review 1 B1: grant, then drop, then the delayed pty-data: the late port is refused, gets no attach, no output and no write", async (t) => {
+  await lateHandover(t, "grant-drop");
 });
 
-test("review 1 B1: drop before the grant, then the delayed pty-data: refused the same way", async () => {
-  await lateHandover("drop-grant");
+test("review 1 B1: drop before the grant, then the delayed pty-data: refused the same way", async (t) => {
+  await lateHandover(t, "drop-grant");
 });
 
-test("success baseline: the same schedule without the drop attaches, writes and receives output", async () => {
+test("success baseline: the same schedule without the drop attaches, writes and receives output", async (t) => {
   const r = rig();
+  t.after(() => (r.port.dispose(), r.service.dispose()));
   const h = await r.port.spawn(SPEC);
   const child = r.children[0] as FakeChild;
   r.pair.a.send({ t: "grant", term: h.terminalId, conn: "c_ok" });
   await settle();
-  const d = realData();
+  const d = realData(t);
   r.service.serveData(d.channel, "c_ok");
   d.peer.postMessage({ t: "attach", term: h.terminalId });
   await settle(60);
@@ -91,11 +94,12 @@ test("success baseline: the same schedule without the drop attaches, writes and 
   r.service.dispose();
 });
 
-test("drop of a served, attached channel: it closes, its grant goes, no later write lands, and no conn-closed is sent back", async () => {
+test("drop of a served, attached channel: it closes, its grant goes, no later write lands, and no conn-closed is sent back", async (t) => {
   const r = rig();
+  t.after(() => (r.port.dispose(), r.service.dispose()));
   const h = await r.port.spawn(SPEC);
   const child = r.children[0] as FakeChild;
-  const d = realData();
+  const d = realData(t);
   r.service.serveData(d.channel, "c_v");
   r.port.grantTerminal(h.terminalId, "c_v");
   await settle();
@@ -110,13 +114,42 @@ test("drop of a served, attached channel: it closes, its grant goes, no later wr
   assert.deepEqual(child.written, []);
   assert.ok(!reports(r.pair.sent.b).some((m) => (m as { t: string }).t === "conn-closed"), "the daemon asked: nothing to report");
   r.port.grantTerminal(h.terminalId, "c_v"); // a stale grant after the drop
-  const again = realData();
+  const again = realData(t);
   r.service.serveData(again.channel, "c_v");
   await settle(60);
   assert.equal(again.closed(), true, "a retired name is never served again");
   again.peer.close();
   r.port.dispose();
   r.service.dispose();
+});
+
+test("a grant naming a retired name is ignored: the live viewer keeps the terminal (never served, and served then dropped)", async (t) => {
+  const r = rig();
+  t.after(() => (r.port.dispose(), r.service.dispose()));
+  const h = await r.port.spawn(SPEC);
+  const child = r.children[0] as FakeChild;
+  const gone = realData(t);
+  r.service.serveData(gone.channel, "c_gone");
+  await settle(60);
+  gone.peer.close(); // served, closed on its own, then dropped by the daemon
+  await settle(60);
+  r.port.dropConn("c_gone");
+  r.port.dropConn("c_never"); // never served
+  const live = realData(t);
+  r.service.serveData(live.channel, "c_live");
+  r.port.grantTerminal(h.terminalId, "c_live");
+  await settle();
+  live.peer.postMessage({ t: "attach", term: h.terminalId });
+  await settle(60);
+  assert.ok(live.got.some((m) => (m as { t?: string }).t === "attached"), "baseline: the live viewer attached");
+  r.port.grantTerminal(h.terminalId, "c_never");
+  r.port.grantTerminal(h.terminalId, "c_gone");
+  await settle();
+  live.peer.postMessage({ t: "write", term: h.terminalId, data: "still mine" });
+  child.emit("still yours");
+  await settle(60);
+  assert.deepEqual(child.written, ["still mine"], "the stale grants took nothing");
+  assert.ok(live.got.some((m) => (m as { t?: string }).t === "data"));
 });
 
 test("a repeated drop is harmless and never restores the name; a data channel sending drop-conn is refused unsupported and retires nothing", async () => {
