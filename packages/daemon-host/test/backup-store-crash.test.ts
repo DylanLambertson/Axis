@@ -47,9 +47,9 @@ test("a kill after each step of a write: no blob or the whole blob, and the next
 
 /** The bound for one attempt: relative to the same host's idle lag, with an absolute floor (a store on the event loop
  * blocks it for about a second here: 200 synchronous writes and syncs of the 16 MiB, run in one tick). */
-const lagBound = (idle: number): number => Math.max(8 * idle, 150);
+const lagBound = (idle: number): number => Math.min(Math.max(8 * idle, 150), 500); // the ceiling keeps the ~1 s mutant over it under any load
 
-test("a 16 MiB, 200-file backup keeps the event loop responsive: within max(8x idle, 150 ms) in at least 2 of up to 5 attempts", { skip }, async (t) => {
+test("a 16 MiB, 200-file backup keeps the event loop responsive: within min(max(8x idle, 150 ms), 500 ms) in at least 2 of up to 5 attempts", { skip }, async (t) => {
   const d = fresh();
   const s = await openBackupStore(d, { lock: lockFor(d), uid: process.getuid?.(), platform: "linux" });
   /** The longest gap past a 5 ms heartbeat while `work` runs. */
@@ -87,5 +87,5 @@ test("a 16 MiB, 200-file backup keeps the event loop responsive: within max(8x i
   }
   t.diagnostic(`host: Linux ${release()}, ${cpus().length} cores, load ${loadavg().map((x) => x.toFixed(1)).join("/")}; ${tries.join("; ")}`);
   await s.close();
-  assert.ok(passed >= 2, `fewer than 2 attempts within max(8x idle, 150 ms): ${tries.join("; ")}`);
+  assert.ok(passed >= 2, `fewer than 2 attempts within min(max(8x idle, 150 ms), 500 ms): ${tries.join("; ")}`);
 });
