@@ -67,8 +67,8 @@ suite('Axis own project actions (OS-9)', () => {
 	});
 
 	test('each action waits past main\'s own worst case; no answer then is no_answer (never "nothing changed"), and a late answer settles nothing', async () => {
-		assert.deepStrictEqual({ ...AXIS_OWN_PROJECT_TIMEOUT_MS }, { add: 720_000, trust: 150_000, untrust: 60_000, open: 60_000, status: 60_000 });
-		assert.ok(AXIS_OWN_PROJECT_TIMEOUT_MS.add > 10 * 60_000 + 90_000, 'past the picker cap and the add steps');
+		assert.deepStrictEqual({ ...AXIS_OWN_PROJECT_TIMEOUT_MS }, { add: 840_000, trust: 150_000, untrust: 60_000, open: 60_000, status: 60_000 });
+		assert.ok(AXIS_OWN_PROJECT_TIMEOUT_MS.add > 60_000 + 10 * 60_000 + 15_000 + 60_000 + 60_000 + 15_000, 'past the queue wait, the picker cap and the add steps');
 		assert.ok(AXIS_OWN_PROJECT_TIMEOUT_MS.trust > 105_000, 'past describe, inspect, the dialog and the grant');
 		const timers = fakeTimers();
 		const { sent, answer, bridge } = handBridge();
@@ -105,6 +105,7 @@ suite('Axis own project actions (OS-9)', () => {
 			assert.deepStrictEqual(readOwnProjectAnswer({ nonce: NONCE, outcome })?.answer, { outcome });
 		}
 		assert.deepStrictEqual(readOwnProjectAnswer({ nonce: NONCE, outcome: 'status_trusted', projectId: 'proj-1' })?.answer, { outcome: 'status_trusted', projectId: 'proj-1' });
+		assert.deepStrictEqual(readOwnProjectAnswer({ nonce: NONCE, error: 'not_available' }), { nonce: NONCE, answer: { outcome: 'unavailable' } }, 'main\'s "never started" answer ends the wait at once');
 		let runs = 0;
 		const bad: unknown[] = [
 			null, 'x', [], { nonce: NONCE }, { nonce: NONCE, outcome: 'pwned' }, { nonce: NONCE, outcome: 'trusted', text: 'hello' },
@@ -114,6 +115,9 @@ suite('Axis own project actions (OS-9)', () => {
 			new Proxy({}, { ownKeys() { runs++; throw new Error('trap'); } }),
 			{ nonce: NONCE, outcome: 'trusted', [Symbol('s')]: 1 },
 			Object.assign(Object.create({ extra: 1 }), { nonce: NONCE, outcome: 'trusted' }),
+			{ nonce: NONCE, error: 'other' },
+			{ nonce: NONCE, error: 'not_available', outcome: 'trusted' },
+			{ nonce: 'bad', error: 'not_available' },
 		];
 		for (const [i, b] of bad.entries()) {
 			assert.strictEqual(readOwnProjectAnswer(b), undefined, `bad answer ${i}`);

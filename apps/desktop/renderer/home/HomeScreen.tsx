@@ -52,10 +52,15 @@ function Workspace({ workspace }: { readonly workspace: IAxisHomeWorkspace }) {
  * The row's trust action: a normal button with its own words (never the default, never focused for the user), asking main;
  * what the row shows afterwards comes from the next snapshot only. Off while another action runs or the rows are not current.
  */
-function TrustAction({ project, actions, stale, describedBy }: { readonly project: IAxisHomeProject; readonly actions: IProjectActions; readonly stale: boolean; readonly describedBy: string }) {
+export function TrustAction({ project, actions, stale, describedBy, focusAway }: { readonly project: IAxisHomeProject; readonly actions: IProjectActions; readonly stale: boolean; readonly describedBy: string; readonly focusAway: () => void }) {
   const ask = project.trusted ? "untrust" : "trust";
+  // Focus leaves the button at once: after Trust to run it reads Stop trusting, and a repeated Enter must not press it.
+  const onClick = () => {
+    focusAway();
+    actions.run(ask, project.id);
+  };
   return (
-    <button type="button" className="axis-btn axis-home__trust" disabled={actions.busy || stale} aria-describedby={describedBy} onClick={() => actions.run(ask, project.id)}>
+    <button type="button" className="axis-btn axis-home__trust" disabled={actions.busy || stale} aria-describedby={describedBy} onClick={onClick}>
       {project.trusted ? "Stop trusting" : "Trust to run…"}
     </button>
   );
@@ -67,11 +72,11 @@ function Project({ project, unavailableText, actions, stale }: { readonly projec
   return (
     <section className="axis-home__project" aria-labelledby={headingId}>
       <div className="axis-home__project-head">
-        <h2 id={headingId} className="axis-home__project-name">
+        <h2 id={headingId} className="axis-home__project-name" tabIndex={-1}>
           {project.name}
         </h2>
         <span className={project.trusted ? "axis-tag" : "axis-tag axis-tag--warn"}>{project.trustText}</span>
-        {actions !== undefined && <TrustAction project={project} actions={actions} stale={stale} describedBy={headingId} />}
+        {actions !== undefined && <TrustAction project={project} actions={actions} stale={stale} describedBy={headingId} focusAway={() => document.getElementById(headingId)?.focus()} />}
       </div>
       {sectionOf(project.attention, unavailableText.attention, (items) =>
         items.length === 0 ? null : (

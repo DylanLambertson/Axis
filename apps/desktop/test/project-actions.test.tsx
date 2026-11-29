@@ -4,13 +4,15 @@
 // snapshot; the buttons follow the daemon's flag and are off while an action runs or the rows are stale.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AxisDaemonApi, AxisOwnProjectClient, AxisSnapshotLoader, homeViewOf, ownProjectSentence, screenStateOf, type IAxisSnapshot } from "@axis/shell-core";
 import { AxisFakeDaemonClient, AxisFakeProjectBridge, DEMO_SCENARIO } from "@axis/shell-core/testing";
 import { PROJECT_RESULT_CHANNEL, preloadProjectBridge } from "../renderer/data/bridge.js";
 import { RouteScreen } from "../renderer/frame/Screens.js";
-import { HomeScreen } from "../renderer/home/HomeScreen.js";
-import { ProjectActions, knownProjects, runProjectAction, type IProjectActions } from "../renderer/projects/useProjectActions.js";
+import { HomeScreen, TrustAction } from "../renderer/home/HomeScreen.js";
+import { ProjectActions, announcementOf, knownProjects, runProjectAction, type IProjectActions } from "../renderer/projects/useProjectActions.js";
 
 const bytes = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 
@@ -182,4 +184,43 @@ test("Add project is off while an action runs", async () => {
   const empty = screenStateOf({ status: { kind: "ready" }, snapshot: { ...snapshot, projects: [], entries: [], notRegistered: true }, secureStorage: "unknown" });
   const busy: IProjectActions = { busy: true, message: undefined, run: () => {} };
   assert.match(renderToStaticMarkup(<RouteScreen route="home" screen={empty} actions={busy} />), /disabled=""[^>]*>Add project<\/button>[\s\S]*Another project action is in progress\./);
+});
+
+test("each row button sends its own action and moves focus off itself first; the announcement and route change rules", async () => {
+  const snapshot = await demoSnapshot();
+  const view = homeViewOf(snapshot);
+  const trusted = view.projects.find((p) => p.trusted)!;
+  const untrusted = view.projects.find((p) => !p.trusted)!;
+  const order: string[] = [];
+  const rec: IProjectActions = { busy: false, message: undefined, run: (ask, id) => void order.push(`${ask}:${id}`) };
+  for (const project of [trusted, untrusted]) {
+    const el = TrustAction({ project, actions: rec, stale: false, describedBy: "h", focusAway: () => void order.push("focus") }) as { props: { onClick: () => void } };
+    el.props.onClick();
+  }
+  assert.deepEqual(order, ["focus", `untrust:${trusted.id}`, "focus", `trust:${untrusted.id}`]);
+  assert.equal(announcementOf("Project home", undefined), "Project home");
+  assert.equal(announcementOf("Project home", { busy: true, message: undefined, run: () => {} }), "", "an action's start does not speak the title again");
+  assert.equal(announcementOf("Project home", { busy: false, message: "Added.", run: () => {} }), "Added.");
+  const source = readFileSync(fileURLToPath(new URL("../../../renderer/App.tsx", import.meta.url)), "utf8");
+  assert.match(source, /announcement=\{announcementOf\(title, actions\)\}/, "the live region is fed by announcementOf");
+  assert.match(source, /actions\?\.forRoute\(route\);/, "the route is told to the actions on every render");
+});
+
+test("the message: cleared at each start (a second action), and forgotten on a route change", async () => {
+  const snapshot = await demoSnapshot();
+  const bridge = new AxisFakeProjectBridge({}, 20);
+  const client = new AxisOwnProjectClient(bridge, bytes);
+  const actions = new ProjectActions(client, () => snapshot, () => {}, () => {});
+  await actions.ask("add");
+  assert.ok(actions.message !== undefined);
+  const second = actions.ask("add");
+  assert.equal(actions.message, undefined, "the first outcome is gone as soon as the second starts");
+  await second;
+  actions.forRoute("home");
+  assert.ok(actions.message !== undefined, "the first route seen keeps it");
+  actions.forRoute("home");
+  assert.ok(actions.message !== undefined, "the same route keeps it");
+  actions.forRoute("workspaces");
+  assert.equal(actions.message, undefined, "a new route forgets it");
+  client.dispose();
 });

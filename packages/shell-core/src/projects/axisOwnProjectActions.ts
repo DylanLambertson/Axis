@@ -21,13 +21,16 @@ export type AxisOwnProjectOutcome = (typeof AXIS_OWN_PROJECT_OUTCOMES)[number];
 const WITH_PROJECT: readonly AxisOwnProjectOutcome[] = ['status_trusted', 'status_read_only'];
 
 /**
- * How long the renderer waits for main's answer, per action, above main's own worst case (own-shell-project-actions.md §4):
- * `add` holds the folder picker up to 10 minutes, then inspects (15 s), asks (60 s) and registers (15 s); `trust` describes,
- * inspects, asks and grants (15 + 15 + 60 + 15 s); the others make one host request (15 s). Past it the renderer says it has
- * no answer yet (`no_answer`), never that nothing changed, and the caller reads the projects again.
+ * How long the renderer waits for main's answer, per action, set above main's worst case as the design and native queue
+ * state it (own-shell-project-actions.md §4, daemon-host/src/main/native-queue.ts): `add` can wait up to 60 s for the
+ * native queue, holds the folder picker up to 10 minutes, then inspects (15 s), waits for and shows its dialog (60 s each)
+ * and registers (15 s), about 750 s in all, so 14 minutes; `trust` describes, inspects, asks and grants (15 + 15 + 60 + 15 s
+ * plus a queue wait), so 150 s is above it only without a queue wait and the honest answer past it is `no_answer`; the
+ * others make one host request (15 s). Past a bound the renderer says it has no answer yet (`no_answer`), never that nothing
+ * changed, and the caller reads the projects again.
  */
 export const AXIS_OWN_PROJECT_TIMEOUT_MS: Readonly<Record<AxisOwnProjectAction, number>> = Object.freeze({
-	add: 12 * 60_000,
+	add: 14 * 60_000,
 	trust: 150_000,
 	untrust: 60_000,
 	open: 60_000,
@@ -80,8 +83,9 @@ function own(value: object, key: string): unknown {
 
 /**
  * Main's answer read strictly: a plain object with exactly `nonce` and `outcome` (and `projectId` on the two status outcomes
- * that carry it), own data properties, a closed outcome. Anything else is undefined: it settles nothing. A thrown trap is
- * caught and never read.
+ * that carry it), own data properties, a closed outcome; or exactly `{ nonce, error: "not_available" }`, main's answer when
+ * its project actions never started, read as `unavailable` at once. Anything else is undefined: it settles nothing. A thrown
+ * trap is caught and never read.
  */
 export function readOwnProjectAnswer(value: unknown): { readonly nonce: string; readonly answer: IAxisOwnProjectAnswer } | undefined {
 	try {
@@ -93,6 +97,10 @@ export function readOwnProjectAnswer(value: unknown): { readonly nonce: string; 
 			return undefined;
 		}
 		const keys = Reflect.ownKeys(value);
+		if (keys.length === 2 && keys.includes('nonce') && keys.includes('error')) {
+			const nonce = own(value, 'nonce');
+			return typeof nonce === 'string' && AXIS_OWN_PROJECT_NONCE.test(nonce) && own(value, 'error') === 'not_available' ? Object.freeze({ nonce, answer: Object.freeze({ outcome: 'unavailable' as const }) }) : undefined;
+		}
 		if (keys.length > 3 || keys.some(k => typeof k !== 'string' || !['nonce', 'outcome', 'projectId'].includes(k))) {
 			return undefined;
 		}
@@ -124,7 +132,7 @@ export function ownProjectSentence(outcome: AxisOwnProjectResult): string {
 		case 'trusted': return localize('axis.ownProject.trusted', "The repository is trusted to run.");
 		case 'untrusted': return localize('axis.ownProject.untrusted', "The repository is read only now. Its runs were stopped.");
 		case 'cancelled': return localize('axis.ownProject.cancelled', "Cancelled. Nothing changed.");
-		case 'expired': return localize('axis.ownProject.expired', "The confirmation timed out. Nothing changed.");
+		case 'expired': return localize('axis.ownProject.expired', "The dialog timed out. Nothing changed.");
 		case 'no_folder': return localize('axis.ownProject.noFolder', "No project is open in this window. Nothing changed.");
 		case 'not_a_repository': return localize('axis.ownProject.notRepo', "That folder is not the top folder of a git repository. Choose the repository's top folder.");
 		case 'refused': return localize('axis.ownProject.refused', "That cannot be done for this project now. Nothing changed.");

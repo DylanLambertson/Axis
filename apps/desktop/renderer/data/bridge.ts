@@ -7,6 +7,12 @@
 // add a second one.
 // Only the renderer entry (main.tsx) imports this file (pinned in test/packages/renderer-boundary.test.mjs): any other
 // importer could send main a bare request.
+//
+// What this is NOT: a security boundary. The preload exposes its four functions to every script in the page and checks
+// nothing itself (main checks the sender, the payload, one action per window and the bound id, and draws every dialog), so
+// a script running in this window could call `projectAction` or post a forged answer. This file and R1 are a source
+// discipline that keeps the shell's own code to one reviewed path; they hold only because no untrusted script runs in the
+// page, which the CSP (script-src 'self', no inline, no eval) and Trusted Types back at run time.
 import { AxisOwnProjectClient, type AxisOwnProjectRequest, type IAxisProjectBridge } from "@axis/shell-core";
 
 /** The channel the preload re-posts main's project answers on (apps/desktop/preload/preload.ts). */

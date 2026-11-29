@@ -89,6 +89,7 @@ app.whenReady().then(async () => {
     // The project actions against the development bundle's fake main (OS-9): the screens ask and show the closed outcome.
     result.trustClick = await clickFlow(win, "demo", "Trust to run…", "The repository is trusted to run.");
     result.addClick = await clickFlow(win, "empty", "Add project", "Added the repository read only.");
+    result.untrustClick = await clickFlow(win, "demo", "Stop trusting", "The repository is read only now. Its runs were stopped.");
     result.clickReports = reports.splice(0);
   } catch (e) {
     result.error = String(e && e.stack ? e.stack : e);

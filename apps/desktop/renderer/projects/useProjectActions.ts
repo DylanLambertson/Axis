@@ -34,7 +34,8 @@ export interface IProjectActions {
 /**
  * The actions' state, outside React so it is tested as is: one action at a time (a second click while one runs does
  * nothing), the message cleared at the start of each (so the same outcome twice is announced twice), the closed sentence
- * when it ends, then a reload of the snapshot. A failure anywhere ends as `unavailable`, never a stuck busy state.
+ * when it ends, then a reload of the snapshot. A failure anywhere ends as `unavailable`, never a stuck busy state; a client
+ * that waited past its bound answers `no_answer`.
  */
 export class ProjectActions implements IProjectActions {
   private running = false;
@@ -83,6 +84,20 @@ export class ProjectActions implements IProjectActions {
     this.text = undefined;
     this.changed();
   }
+
+  private route: string | undefined;
+
+  /** Told the current route on every render: a new route forgets the last message, so the new page's title is spoken. */
+  forRoute(route: string): void {
+    if (this.route !== undefined && this.route !== route) this.text = undefined;
+    this.route = route;
+  }
+}
+
+/** What the live region says: nothing while an action runs, then its outcome, else the page's title. */
+export function announcementOf(title: string, actions: IProjectActions | undefined): string {
+  if (actions?.busy === true) return "";
+  return actions?.message ?? title;
 }
 
 /** The actions for the screens, or undefined when there is no bridge (the production page before main serves it, a test). */

@@ -99,5 +99,8 @@ test("the project actions: a click asks the (fake) main, shows and announces the
   assert.match(r.trustClick.text, /docs-site[\s\S]*Untrusted: read only/, "the row still says what the daemon said (no optimistic state)");
   assert.equal(r.addClick.clicked, true, "Add project was live on the empty home");
   assert.equal(r.addClick.shown, true);
+  assert.equal(r.untrustClick.clicked, true, "Stop trusting was there and live");
+  assert.equal(r.untrustClick.shown, true);
+  assert.match(r.untrustClick.text, /billing-service[\s\S]*Trusted to run/, "the row still says what the daemon said");
   assert.deepEqual(r.clickReports, [], "CSP and Trusted Types stay quiet");
 });

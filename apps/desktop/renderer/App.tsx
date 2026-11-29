@@ -12,7 +12,7 @@ import { Frame } from "./frame/Frame.js";
 import { Gallery } from "./frame/Gallery.js";
 import { RouteScreen } from "./frame/Screens.js";
 import { useDaemon } from "./data/useDaemon.js";
-import { useProjectActions } from "./projects/useProjectActions.js";
+import { announcementOf, useProjectActions } from "./projects/useProjectActions.js";
 import { NAV_ROUTES, hashOf, routeOf, routeTitle, type RouteId } from "./frame/routes.js";
 
 export interface AppProps {
@@ -62,7 +62,7 @@ export function App(props: AppProps) {
 
   const actions = useProjectActions(props.projects, snapshot, daemon.reload);
   // A new page announces its own title: the last outcome's sentence is forgotten when the route changes.
-  useEffect(() => actions?.clear(), [route, actions]);
+  actions?.forRoute(route);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -133,7 +133,7 @@ export function App(props: AppProps) {
         activity={ACTIVITY[screen.kind]!}
         readOnly={screen.readOnly}
         notices={[...(props.banner === undefined ? [] : [props.banner]), ...(route === "states" ? [] : screen.notices)]}
-        announcement={actions?.message ?? title}
+        announcement={announcementOf(title, actions)}
         onNavigate={navigate}
         palette={{ keys: chordKeys(PALETTE_CHORD, platform), aria: chordAria(PALETTE_CHORD, platform), onOpen: openPalette }}
         inert={paletteOpen}
