@@ -272,3 +272,35 @@ test("the root renamed away during the write refuses before the rename, as any a
     renameSync(`${w.wt}.moved`, w.wt);
   }
 });
+
+test("at the root too, no descriptor leaks, including the root directory opened for the sync", { skip }, async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "r.txt"), "old");
+  const fdCount = (): number => readdirSync("/proc/self/fd").length;
+  const before = fdCount();
+  await replaceAnchored(w.deps(), "wt1", "r.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 });
+  await replaceAnchored(w.deps(), "wt1", "r2.txt", Buffer.from("n"), { base: ABSENT, maxBytes: 1024 });
+  await replaceAnchored(w.deps(traced({ fail: "syncDir" }).fs), "wt1", "r.txt", Buffer.from("x"), { base: dg("new"), maxBytes: 1024 }).catch(() => undefined);
+  assert.equal(fdCount(), before);
+});
+
+test("the caller's guard refuses before any temporary file exists", { skip }, async () => {
+  const w = arena();
+  let seen = "";
+  const guard = (t: { rel: string }): void => {
+    seen = t.rel;
+    throw new BrokerError("E_POLICY_DENIED", "protected-path", "the caller protects this path");
+  };
+  assert.equal(await reason(replaceAnchored(w.deps(), "wt1", "ci.yml", Buffer.from("x"), { base: ABSENT, maxBytes: 1024, guard })), "protected-path");
+  assert.equal(seen, "ci.yml");
+  assert.deepEqual(temps(w.wt), []);
+});
+
+test("after one failed rename or link the temporary file is still removed: possibly-written, nothing left over", { skip }, async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.txt"), "old");
+  assert.equal(await reason(replaceAnchored(w.deps(traced({ fail: "rename" }).fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 })), "possibly-written");
+  assert.deepEqual(temps(w.wt), []);
+  assert.equal(await reason(replaceAnchored(w.deps(traced({ fail: "link" }).fs), "wt1", "n.txt", Buffer.from("new"), { base: ABSENT, maxBytes: 1024 })), "possibly-written");
+  assert.deepEqual(temps(w.wt), []);
+});
