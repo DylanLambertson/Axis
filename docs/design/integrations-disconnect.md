@@ -1,6 +1,6 @@
 # Disconnecting an integration (ticket PV-N2-disc)
 
-- **Status:** proposed, revision 2. The contract the `axis.integrations/1.disconnect` handler is built and reviewed against.
+- **Status:** proposed, revision 3. The contract the `axis.integrations/1.disconnect` handler is built and reviewed against.
   This revision also changes one planned contract fact: `disconnect` requires an idempotency key (§2.1).
 - **Builder:** PV-N2-disc. Slice 1 is this note and the planned-spec change; slice 2 is the handler, the moved rows and the
   tests (§9).
@@ -47,6 +47,19 @@ A and its answer is lost; another window connects again and stores B; the retry,
 - **Replay returns the original result**, `{ integration, changed }` as it was answered, not the current status. After a replay,
   a retry or any ambiguous failure, the UI asks `status` before it shows the current connection state.
 - **A new intent uses a new key** and behaves as §2 says (`changed: false` if nothing is stored).
+- **Scope and retention: a key is not a permanent tombstone.** Replay holds only for the identical actor, workspace, contract,
+  version, method and key with the same request hash (a reused key with another payload is `E_IDEMPOTENCY_CONFLICT`), and only
+  while the row is retained by the daemon's idempotency store (`docs/packages/daemon.md`): a completed row expires 24 h of
+  daemon uptime after it settled and may be evicted earlier under the per-actor quota (1,000 rows); an unknown row is kept 7 days
+  and never evicted. After expiry or eviction the key is forgotten and the same key runs the handler again, exactly like a fresh
+  key: it removes whatever is stored NOW, a credential connected in between included. The credential is Space-scoped, but the
+  key is workspace-scoped, so the same key from another workspace is a new call too.
+- **What the UI does about it:** it retries a lost disconnect only within its own bounded retry window (one retry, within the
+  same session and workspace, well inside the 24 h retention); it never silently resumes an older, forgotten or differently
+  scoped disconnect intent. Past that, it asks `status` first and shows the state; a disconnect after that is a new user action
+  with a new key. A status refresh AFTER a forgotten-key retry cannot undo it, so the refresh comes before any retry the UI
+  cannot prove is retained. No stronger guarantee (a persistent intent record or a precondition on the entry's identity) is
+  designed here; if one is wanted, PV-N2a or the integrations UI ticket names it.
 - **A failure after the removal may have happened keeps the key.** Today `execute.ts` marks a key "effect possible" only for an
   abort or a returned result; a handler that throws (`internal`, `audit_unavailable`) after the remove has the key abandoned, so a
   retry with the same key would run again. Slice 2 adds the mechanism: the handler's refusal carries "effect possible" once step 3
@@ -69,9 +82,19 @@ or flow that began before stays invalid.
 
 ### 3.2 The read's fences
 
-A read (`net-read-slice.md` §4) registers its abort controller (linked to the caller's signal) and takes `generation` when it
-starts. It is refused `not_connected` at each fence where `disconnecting` is set, its generation differs, or its signal is
-aborted:
+A read (`net-read-slice.md` §4) registers its own LIFECYCLE controller (not linked to the caller's signal) and takes
+`generation` when it starts. Two causes stay apart:
+
+- **Invalidation** (`disconnecting` set, the generation changed, or the lifecycle controller aborted by disconnect): the read is
+  refused `not_connected`.
+- **Caller cancellation** (the caller's signal aborted, nothing invalidated): exactly the established outcome of
+  `net-read-slice.md` §4.1, `cancelled` (`E_CANCELLED`), with its rows (no rows before step 6; after it, the request row
+  `cancelled` with `bytesOut` 0), and the epilogue's rule that keeps `cancelled` when the row cannot be written. The existing
+  cancellation tests stay as they are.
+- **Both** (the caller cancelled and a disconnect ran): `cancelled`, since the caller is gone; nothing is sent either way.
+
+The send gets one signal that aborts on either (`AbortSignal.any` of the caller's and the lifecycle's); after it fails, the cause
+is read from the two signals separately, never from the combined one. The fences:
 
 1. **At the start**, before step 4: a read that starts while a removal is pending is refused at once (no reveal, no row). This
    closes the schedule where a read that started after the raise would reveal the not-yet-removed entry and send after the
@@ -81,7 +104,8 @@ aborted:
 3. **Immediately before `sendAuthorized`**, synchronous through the call: the egress point. Steps 6 and 7 run without an `await`
    between them today, so this fence and fence 2 see the same state; it stays as the last check so a later `await` added
    between them cannot open a gap. A refusal here writes the request row `not_connected` with `bytesOut` 0.
-4. **During the send:** the abort reaches the client (`aborted`); the read is answered `not_connected`. A read already on the
+4. **During the send:** the abort reaches the client (`aborted`); the read is answered `not_connected` when the lifecycle
+   aborted it and `cancelled` when the caller did. A read already on the
    wire (the client has begun writing the request after the TLS handshake) is not recalled: its bytes may reach the service with
    the old credential. Reads are `GET` or `HEAD` only. **Residual RR-109** (§8).
 
@@ -108,7 +132,14 @@ waiting for the token endpoint, has submitted nothing. So PV-N2a must:
 - treat its own rules for invalidating reads on a successful rotation as additional to this check, not a replacement.
 
 Tests in PV-N2a: a deferred token and a deferred refresh that complete after a disconnect store nothing; a fresh connect after
-it stores; mutants removing the commit check, or checking before the last `await` only, must fail them.
+it stores; mutants removing the whole commit fence, or checking it before the last `await` only, must fail them.
+
+**The generation comparison in the commit fence, on its own,** is equivalent for these disconnect-only schedules too: disconnect
+aborts every registered flow, and the fence's cancellation check then refuses the stale commit with or without the comparison. It
+stays as defence in depth and is listed as a documented equivalent, not a kill. **PV-N2a must revisit this** when it fixes the
+rotation policy: if a successful rotation raises the generation WITHOUT aborting older reads or flows, that is a generation-only
+invalidation path, and PV-N2a adds its schedule (an older flow completing after a rotation) and the isolated comparison mutant,
+which must then fail it. No kill is manufactured by disabling the cancellation check in a fixture.
 
 ## 4. The tier: 1, user-only, no native confirmation
 
@@ -132,7 +163,18 @@ it stores; mutants removing the commit check, or checking before the last `await
    `success`, payload `{ integrationId, projectId, actorKind: "user", phase: "requested" }`. If it cannot be written: refused
    `audit_unavailable`, nothing changed (no generation raised, no controller aborted, nothing removed); the key is abandoned.
 3. Take the per-integration lifecycle lock; the synchronous step of §3.1. From here a refusal carries "effect possible" (§2.1).
-4. `vault.remove("integration:<id>")`, serialized per name in the vault.
+4. `vault.remove("integration:<id>")`, serialized per name in the vault, raced against the method's 10 s timeout:
+   - **In production it settles within the bound:** the broker backend's `remove` is a control request the daemon's client
+     rejects at 10 s (its `fast` timeout), and main answers it within its 5 s budget. So `disconnecting` clears within about 10 s.
+   - **If the timeout wins,** the handler answers `internal` with "effect possible" (the key is marked unknown, §2.1), and its
+     result row is written with reason `internal` and no `changed`. It does NOT clear `disconnecting` or release the lock: both
+     stay until the remove actually settles (fail closed: reads are refused `not_connected`, a connect commit waits). When the
+     late remove settles, `disconnecting` clears; nothing is answered or written again.
+   - **A requirement on every `SecretBackend`:** each operation settles within a bound. A backend that breaks it (none in
+     production) leaves that one integration refused until the daemon restarts, which resets the in-memory record; no other
+     integration is affected.
+   - **What the user sees:** the disconnect answers `internal` within 10 s; reads answer `not_connected`; `status` shows what the
+     backend reports, or `internal`. The UI refreshes `status` before it shows the state.
 5. **Reconcile:** if `remove` threw, the outcome is unknown. If it returned, the metadata is read (`vault.info`, no decrypt): an
    entry still present (the vault can return `false` while the entry remains), or a failed read, is `internal`, never an
    `available` answer.
@@ -178,7 +220,8 @@ it stores; mutants removing the commit check, or checking before the last `await
 ## 8. Residuals
 
 Ids checked against main and every open branch right before the push (main's highest is RR-101; open notes take RR-102 to
-RR-107). Register rows are added with this note, after RR-101 (RR-102 to RR-107 land with their own notes):
+RR-107; RR-107 is on main). Register rows are added with this note, after RR-107 (RR-102 to RR-106 land with their own
+notes):
 
 | ID | Residual | Risk | Owner | Ticket | Gate | Status |
 |---|---|---|---|---|---|---|
@@ -207,7 +250,13 @@ point, not by a delay.
   - S5: a failed remove, then a read: proceeds against the remaining entry (the stated policy).
 - **Idempotency:** a lost successful answer, a reconnect through the test seam, then the same-key retry: the replacement
   credential is kept and the original answer replayed; two parallel calls with one key run the handler once; a result-row
-  failure, then the same-key retry: refused as unknown, the handler not run again.
+  failure, then the same-key retry: refused as unknown, the handler not run again. Boundaries beside the retained-key positive
+  control: after the completed row's expiry (injected uptime) and after its eviction (a quota of 1), the same key runs again; the
+  same key from another workspace runs again.
+- **Caller cancellation stays distinct:** the existing cancellation tests unchanged, plus a caller cancel while the reveal is
+  deferred: `cancelled`, not `not_connected`; and a caller cancel after the credential row: the request row `cancelled`.
+- **A hung remove:** a remove that never settles: the disconnect answers `internal` at the timeout with the key unknown, reads
+  stay `not_connected` while it hangs, and once the test settles it, `disconnecting` clears and a read proceeds as §3.3 says.
 - **Pins:** §6, and §4's caller refusals.
 - **Slice canary:** connect through the fake backend, read, disconnect, then `status` is `available` and a read is
   `not_connected`; every sink free of the canary.
@@ -215,7 +264,9 @@ point, not by a delay.
   abort fan-out removed (S4); the wrong integration's controllers aborted (the second-integration check); controller cleanup
   omitted; the request row moved after the remove; the result row's failure ignored; `changed` hardcoded or taken from another
   call; `changed` written for `internal`; another entry removed; idempotency back to `none`; the key abandoned after an effect;
-  the rule's tier lowered to 0 or the user rule widened; the method served without its policy row.
+  the rule's tier lowered to 0 or the user rule widened; the method served without its policy row; `disconnecting` cleared at
+  the timeout instead of at settlement (the hung-remove test); the lifecycle controller linked to the caller's signal, or the
+  cause read from the combined signal (the caller-cancel tests).
 - **The generation check of the read fences, on its own,** is equivalent under the disconnect-only invariant: every raise is
   accompanied by the abort fan-out, and fence 1 covers reads that start later, so removing only the generation comparison
   changes no outcome of S1 to S5. It is listed as a documented equivalent, not a kill. The combined mutant (generation check
