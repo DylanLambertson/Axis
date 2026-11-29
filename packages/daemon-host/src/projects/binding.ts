@@ -94,15 +94,19 @@ export async function readRepositoryBinding(path: string, o: BindingOptions): Pr
   const bound = new Promise<BindingResult>((resolve) => {
     timer = setTimeout(() => resolve({ ok: false, reason: "unavailable" }), o.timeoutMs ?? BINDING_TIMEOUT_MS);
   });
+  // The listener is removed when the read settles: a long-lived signal passed to many reads does not collect listeners.
+  let onAbort: (() => void) | undefined;
   const aborted = new Promise<BindingResult>((resolve) => {
     if (o.signal?.aborted) resolve({ ok: false, reason: "unavailable" });
-    o.signal?.addEventListener("abort", () => resolve({ ok: false, reason: "unavailable" }), { once: true });
+    onAbort = () => resolve({ ok: false, reason: "unavailable" });
+    o.signal?.addEventListener("abort", onAbort, { once: true });
   });
   try {
     const work = check(path, o, o.fs ?? nodeBindingFs, uid).catch((e: unknown): BindingResult => ({ ok: false, reason: missing(e) ? "not_a_repository" : "unavailable" }));
     return await Promise.race([work, bound, aborted]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
+    if (onAbort !== undefined) o.signal?.removeEventListener("abort", onAbort);
   }
 }
 

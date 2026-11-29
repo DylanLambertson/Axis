@@ -189,3 +189,13 @@ test("with no descriptor held, a second settle still waits for the pending looku
   await Promise.all([a, b]);
   assert.equal(limit.active, 0);
 });
+
+test("a call charged to another project is refused: the per-project limit cannot be bypassed by mis-wiring", { skip }, async () => {
+  const w = world();
+  const limit = new FilesCallLimit();
+  const adm = new Admission(limit, "someone-else");
+  assert.equal(await refusal(admitCheckout(w.deps, "p", adm)), "E_UNAVAILABLE:unavailable");
+  assert.equal(adm.open, 0, "nothing was opened");
+  await adm.settle();
+  assert.equal(limit.active, 0);
+});
