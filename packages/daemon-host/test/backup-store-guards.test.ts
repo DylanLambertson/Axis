@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { lockFor, releaseLocks } from "./backup-store-lock.js";
 import { MAX_BLOB_BYTES, MAX_IN_FLIGHT_BYTES, openBackupStore, semaphore, STORE_DIR, StoreRefusal, type BackupStore } from "../src/bindings/backup-store.js";
 import { nodeBrokerFs, type BrokerFs } from "../src/bindings/files-fs.js";
 
@@ -14,6 +15,7 @@ const skip = process.platform === "linux" ? false : "the backup store needs /pro
 const roots: string[] = [];
 const stores: BackupStore[] = [];
 after(async () => {
+  releaseLocks();
   for (const s of stores) await s.close();
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
@@ -27,7 +29,7 @@ const dataDir = (): string => {
   return d;
 };
 const storeAt = async (d: string, fs?: BrokerFs): Promise<BackupStore> => {
-  const s = await openBackupStore(d, { uid, platform: "linux", ...(fs === undefined ? {} : { fs }) });
+  const s = await openBackupStore(d, { lock: lockFor(d), uid, platform: "linux", ...(fs === undefined ? {} : { fs }) });
   stores.push(s);
   return s;
 };

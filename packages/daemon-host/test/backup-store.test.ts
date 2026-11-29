@@ -7,6 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { lockFor, releaseLocks } from "./backup-store-lock.js";
 import { MAX_BLOB_BYTES, openBackupStore, STORE_CONCURRENCY, STORE_DIR, StoreRefusal, type BackupStore } from "../src/bindings/backup-store.js";
 import { nodeBrokerFs, type BrokerFile, type BrokerFs } from "../src/bindings/files-fs.js";
 
@@ -14,6 +15,7 @@ const skip = process.platform === "linux" ? false : "the backup store needs /pro
 const roots: string[] = [];
 const stores: BackupStore[] = [];
 after(async () => {
+  releaseLocks();
   for (const s of stores) await s.close();
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
@@ -28,7 +30,7 @@ function dataDir(): string {
   return d;
 }
 async function storeAt(dir: string, fs?: BrokerFs): Promise<BackupStore> {
-  const s = await openBackupStore(dir, { uid, platform: "linux", ...(fs === undefined ? {} : { fs }) });
+  const s = await openBackupStore(dir, { lock: lockFor(dir), uid, platform: "linux", ...(fs === undefined ? {} : { fs }) });
   stores.push(s);
   return s;
 }
@@ -61,15 +63,15 @@ test("a link, a looser mode, another platform or no uid refuses the store", { sk
   const a = dataDir();
   mkdirSync(join(a, "elsewhere"), { mode: 0o700 });
   symlinkSync(join(a, "elsewhere"), join(a, STORE_DIR));
-  assert.equal(await reason(openBackupStore(a, { uid, platform: "linux" })), "unavailable");
+  assert.equal(await reason(openBackupStore(a, { lock: lockFor(a), uid, platform: "linux" })), "unavailable");
   const b = dataDir();
   mkdirSync(join(b, STORE_DIR));
   chmodSync(join(b, STORE_DIR), 0o755);
-  assert.equal(await reason(openBackupStore(b, { uid, platform: "linux" })), "unavailable");
+  assert.equal(await reason(openBackupStore(b, { lock: lockFor(b), uid, platform: "linux" })), "unavailable");
   const c = dataDir();
-  assert.equal(await reason(openBackupStore(c, { uid, platform: "darwin" })), "unavailable");
-  assert.equal(await reason(openBackupStore(c, { uid: undefined, platform: "linux" })), "unavailable");
-  assert.equal(await reason(openBackupStore(c, { uid: (uid ?? 0) + 1, platform: "linux" })), "unavailable", "another owner");
+  assert.equal(await reason(openBackupStore(c, { lock: lockFor(c), uid, platform: "darwin" })), "unavailable");
+  assert.equal(await reason(openBackupStore(c, { lock: lockFor(c), uid: undefined, platform: "linux" })), "unavailable");
+  assert.equal(await reason(openBackupStore(c, { lock: lockFor(c), uid: (uid ?? 0) + 1, platform: "linux" })), "unavailable", "another owner");
 });
 
 test("ids are checked against their exact pattern before any file system call", { skip }, async () => {

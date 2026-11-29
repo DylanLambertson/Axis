@@ -8,7 +8,8 @@
 // journal side, counted from usage(); this store bounds only one blob (1 MiB) and the bytes in flight (32 MiB).
 import { constants } from "node:fs";
 import { lstat, mkdir, open, opendir, realpath, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { InstanceLock } from "@axis/audit";
 import { ABSENT, BrokerError, contentDigest, nodeBrokerFs, openContained, readContained, replaceAnchored, resolveTarget, type BrokerFs, type ContainDeps, type RootAnchor } from "@axis/broker";
 
 /** A journal-minted id (16 random bytes, base64url): checked against this exact pattern before any name is formed. */
@@ -55,12 +56,24 @@ export interface BackupStore {
    * but whose journal row is not yet committed can be taken for an orphan.
    */
   sweep(isLive: (operationId: string) => boolean, signal?: AbortSignal): Promise<{ readonly removed: number }>;
+  /** A snapshot of the startup sweep's state. DC-4f's serving predicate requires `done`; a cancelled or failed sweep may run again. */
+  sweepState(): SweepState;
   /** The logical bytes (file sizes) of every blob, by operation (orphans included until they are swept). */
   usage(signal?: AbortSignal): Promise<ReadonlyMap<string, number>>;
   close(): Promise<void>;
 }
 
+export type SweepState = "not_run" | "running" | "cancelled" | "failed" | "done";
+
+/** The real store directories open in this process: a second store on one directory is refused until the first closes. */
+const openDirs = new Set<string>();
+
 export interface BackupStoreOptions {
+  /**
+   * The daemon's instance lock (`acquireInstanceLock`), held, on this data directory: one daemon process per data dir.
+   * Checked at the open and again at every call, so a released lock stops the store.
+   */
+  readonly lock: InstanceLock;
   readonly uid: number | undefined;
   readonly platform: NodeJS.Platform;
   /** Tests: an injected file system (counted, failing). Production: the broker's own. */
@@ -102,11 +115,28 @@ function copyOf(bytes: unknown, max: number): Uint8Array | "too_large" | undefin
 /** Creates (0700) and verifies the store's directory, then holds it open as the anchor of every later lookup. */
 export async function openBackupStore(dataDir: string, o: BackupStoreOptions): Promise<BackupStore> {
   if (o.platform !== "linux" || process.platform !== "linux" || o.uid === undefined) return refuse("unavailable");
+  const lock = o.lock;
+  if (!InstanceLock.is(lock) || !lock.held) return refuse("unavailable");
+  const real = await realpath(dataDir).catch(() => refuse("unavailable"));
+  if ((await realpath(dirname(lock.path)).catch(() => "")) !== real) return refuse("unavailable");
+  // Claimed synchronously, keyed by the real path (an alias of one directory is that directory), released on a failed open.
+  const key = join(real, STORE_DIR);
+  if (openDirs.has(key)) return refuse("unavailable");
+  openDirs.add(key);
+  try {
+    return await openVerified(dataDir, o, o.uid, lock, () => openDirs.delete(key));
+  } catch (e) {
+    openDirs.delete(key);
+    throw e;
+  }
+}
+
+async function openVerified(dataDir: string, o: BackupStoreOptions, uid: number, lock: InstanceLock, unclaim: () => void): Promise<BackupStore> {
   const dir = join(dataDir, STORE_DIR);
   await mkdir(dir, { mode: 0o700 }).catch((e: unknown) => (code(e) === "EEXIST" ? undefined : refuse("unavailable")));
   const st = await lstat(dir, { bigint: true }).catch(() => refuse("unavailable"));
   // A link, another owner, a looser mode, or a directory that is not its own real path refuses the store.
-  if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== BigInt(o.uid) || (st.mode & 0o777n) !== 0o700n) return refuse("unavailable");
+  if (!st.isDirectory() || st.isSymbolicLink() || st.uid !== BigInt(uid) || (st.mode & 0o777n) !== 0o700n) return refuse("unavailable");
   if ((await realpath(dir).catch(() => "")) !== dir) return refuse("unavailable");
   const handle: FileHandle = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch(() => refuse("unavailable"));
   const held = await handle.stat({ bigint: true });
@@ -122,6 +152,7 @@ export async function openBackupStore(dataDir: string, o: BackupStoreOptions): P
   let sweeping = false;
   let started = false;
   let swept = false;
+  let sweepState: SweepState = "not_run";
   let idle: Array<() => void> = [];
   const anchor: RootAnchor = {
     fd: handle.fd,
@@ -155,7 +186,7 @@ export async function openBackupStore(dataDir: string, o: BackupStoreOptions): P
   };
   /** One store operation: refused once closing, counted as pending, through the semaphore, every error a closed reason. */
   const run = <T>(fn: () => Promise<T>, exclusive = false): Promise<T> => {
-    if (closing !== undefined) return Promise.reject(new StoreRefusal("unavailable"));
+    if (closing !== undefined || !lock.held) return Promise.reject(new StoreRefusal("unavailable"));
     if (sweeping || (exclusive && (started || swept))) return Promise.reject(new StoreRefusal("busy"));
     if (exclusive) sweeping = true;
     else started = true;
@@ -209,11 +240,22 @@ export async function openBackupStore(dataDir: string, o: BackupStoreOptions): P
     },
     sweep(isLive, signal) {
       if (typeof isLive !== "function") return Promise.reject(new StoreRefusal("unavailable"));
+      // The state changes only inside the admitted sweep: a sweep refused `busy` leaves it as it was.
       return run(async () => {
-        const r = await sweepOnce(isLive, signal);
-        swept = true;
-        return r;
+        sweepState = "running";
+        try {
+          const r = await sweepOnce(isLive, signal);
+          swept = true;
+          sweepState = "done";
+          return r;
+        } catch (e) {
+          sweepState = e instanceof StoreRefusal && e.reason === "cancelled" ? "cancelled" : "failed";
+          throw e;
+        }
       }, true);
+    },
+    sweepState() {
+      return sweepState;
     },
     usage(signal) {
       return run(() => usageOnce(signal));
@@ -223,6 +265,7 @@ export async function openBackupStore(dataDir: string, o: BackupStoreOptions): P
         if (pending > 0) await new Promise<void>((r) => idle.push(r));
         closed = true;
         await handle.close().catch(() => undefined);
+        unclaim();
       })();
       return closing;
     },

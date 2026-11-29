@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // A child for test/backup-store-crash.test.ts: opens the store in <dataDir> and puts one blob, exiting abruptly (no
 // cleanup, no finally) right after the named step, as a killed daemon would.
+import { acquireInstanceLock } from "@axis/audit";
 import { openBackupStore } from "../src/bindings/backup-store.js";
 import { nodeBrokerFs, type BrokerFile, type BrokerFs } from "../src/bindings/files-fs.js";
 
@@ -29,6 +30,6 @@ const fs: BrokerFs = {
     return { ...d, sync: async () => (await (d.sync as () => Promise<void>)(), die("dir-synced")) };
   },
 };
-const store = await openBackupStore(dataDir, { uid: process.getuid?.(), platform: "linux", fs });
+const store = await openBackupStore(dataDir, { lock: acquireInstanceLock(dataDir), uid: process.getuid?.(), platform: "linux", fs });
 await store.put("AAAAAAAAAAAAAAAAAAAAAA", "ffffffffffffffffffffff", Buffer.alloc(200_000, 0x61));
 process.kill(process.pid, "SIGKILL");
