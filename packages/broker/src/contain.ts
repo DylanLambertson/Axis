@@ -34,7 +34,8 @@ function pathIo(deps: ContainDeps, root: string): PathIo {
 }
 
 /** How the final component must relate to the file system. */
-export type ResolveMode = "read" | "overwrite" | "create" | "upsert" | "dir";
+/** `inspect` (DC-1a): any kind at the final name, metadata only; nothing is opened (stat of a special file). */
+export type ResolveMode = "read" | "overwrite" | "create" | "upsert" | "dir" | "inspect";
 
 export interface ResolvedRoot {
   readonly worktree: RegisteredWorktree;
@@ -174,6 +175,8 @@ export async function resolveTarget(deps: ContainDeps, worktreeId: unknown, inpu
   }
   if (mode === "dir") {
     if (before === undefined || before.kind !== "dir") throw denied("not-found", "the directory does not exist");
+  } else if (mode === "inspect") {
+    if (before === undefined) throw denied("not-found", "the path does not exist");
   } else if (mode === "read" || mode === "overwrite") {
     if (before === undefined) throw denied("not-found", "the file does not exist");
     if (before.kind !== "file") throw denied("not-regular", "the path is not a regular file");
