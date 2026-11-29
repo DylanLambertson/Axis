@@ -39,5 +39,7 @@ const M = [
   ["s", "a duplicate native entry accepted", "if (!unique(files)) refuse(`manifest: native ${key} duplicate`);", ""],
   ["s", "the staged root left to the umask", "chmodSync(work, 0o700); // exact", "void 0; // exact"],
   ["s", "the staged directories left to the umask", "          mkdirSync(d);\n          chmodSync(d, 0o700);", "          mkdirSync(d);"],
+  ["s", "the node-gyp tree not checked", 'if (manifest.builder.treeSha256 !== undefined && treeHash(join(nodeRoot, manifest.builder.path)) !== manifest.builder.treeSha256) refuse("builder: tree hash");', ""],
+  ["s", "the node binary not checked", 'if (manifest.builder.nodeBinarySha256 !== undefined && sha256(readFileSync(join(nodeRoot, "bin", "node"))) !== manifest.builder.nodeBinarySha256) refuse("builder: bin/node hash");', ""],
 ];
 runMutants({ root, files: F, tests: T, mutants: M });

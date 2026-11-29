@@ -107,7 +107,7 @@ test("the builder is the pinned toolchain's own node-gyp 12.4.0, byte for byte",
   const pj = JSON.parse(readFileSync(join(fake, "pj.json"), "utf8"));
   for (const [what, body, re] of [
     ["another version", { ...pj, version: "12.3.0" }, /version/],
-    ["a changed package.json", { ...pj, description: `${pj.description} ` }, /hash/],
+    ["a changed package.json", { ...pj, description: `${pj.description} ` }, /package.json hash/],
   ]) {
     rmSync(dir, { recursive: true, force: true });
     cpSync(join(nodeRoot, m.builder.path), dir, { recursive: true });
@@ -115,6 +115,17 @@ test("the builder is the pinned toolchain's own node-gyp 12.4.0, byte for byte",
     assert.throws(() => verifyBuilder({ manifest: m, nodeRoot: fake }), refused(re), what);
   }
   assert.throws(() => verifyBuilder({ manifest: m, nodeRoot: join(fake, "nowhere") }), refused(/missing/));
+  // The whole node-gyp tree and the node binary are pinned too (the CI toolchain is setup-node's, not the gate's).
+  const tree = join(tmp(t), "node");
+  cpSync(nodeRoot, tree, { recursive: true, verbatimSymlinks: true });
+  verifyBuilder({ manifest: m, nodeRoot: tree });
+  const lib = join(tree, m.builder.path, "lib", "node-gyp.js");
+  writeFileSync(lib, `${readFileSync(lib, "utf8")}\n// changed`);
+  assert.throws(() => verifyBuilder({ manifest: m, nodeRoot: tree }), refused(/tree hash/), "one changed node-gyp file");
+  const bin = join(tmp(t), "node2");
+  cpSync(nodeRoot, bin, { recursive: true, verbatimSymlinks: true });
+  writeFileSync(join(bin, "bin", "node"), "#!/bin/sh\n");
+  assert.throws(() => verifyBuilder({ manifest: m, nodeRoot: bin }), refused(/bin\/node hash/), "a swapped node binary");
 });
 
 test("a headers tarball is accepted only against the committed literal", () => {
