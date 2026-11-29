@@ -5,12 +5,13 @@
 // key handler reads, opens the palette, and puts focus back afterwards: where it was, or the main region, never the body.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { screenStateOf, type AxisDaemonStatus, type AxisSecureStorage, type IAxisSnapshot } from "@axis/shell-core";
+import { screenStateOf, type AxisDaemonStatus, type AxisSecureStorage, type IAxisDaemonClient, type IAxisNotice, type IAxisSnapshot } from "@axis/shell-core";
 import { CommandRegistry, chordAria, chordKeys, parseChord, type Platform } from "@axis/ui";
 import { CommandPalette } from "./components/CommandPalette.js";
 import { Frame } from "./frame/Frame.js";
 import { Gallery } from "./frame/Gallery.js";
 import { RouteScreen } from "./frame/Screens.js";
+import { useDaemon } from "./data/useDaemon.js";
 import { NAV_ROUTES, hashOf, routeOf, routeTitle, type RouteId } from "./frame/routes.js";
 
 export interface AppProps {
@@ -21,6 +22,13 @@ export interface AppProps {
   readonly secureStorage?: AxisSecureStorage;
   /** The registry the window's key handler reads (main.tsx); a private one when absent. */
   readonly commands?: CommandRegistry;
+  /**
+   * A daemon client: its status and snapshot replace `status` and `snapshot`. The production entry has none until the
+   * connect path (OS-3.2b); the development entry (dev-main.tsx) passes the fake daemon.
+   */
+  readonly client?: IAxisDaemonClient;
+  /** A notice shown above every screen, such as the development entry's "sample data" line. */
+  readonly banner?: IAxisNotice;
 }
 
 export const PALETTE_COMMAND = "axis.palette.open";
@@ -41,9 +49,12 @@ const ACTIVITY: Readonly<Record<string, string>> = {
 
 export function App(props: AppProps) {
   const [route, setRoute] = useState<RouteId>(routeOf(props.initialHash));
+  const daemon = useDaemon(props.client);
+  const status = props.client === undefined ? props.status : daemon.status;
+  const snapshot = props.client === undefined ? props.snapshot : daemon.snapshot;
   const screen = useMemo(
-    () => screenStateOf({ status: props.status ?? { kind: "down" }, snapshot: props.snapshot, secureStorage: props.secureStorage ?? "unknown" }),
-    [props.status, props.snapshot, props.secureStorage],
+    () => screenStateOf({ status: status ?? { kind: "down" }, snapshot, secureStorage: props.secureStorage ?? "unknown" }),
+    [status, snapshot, props.secureStorage],
   );
 
   useEffect(() => {
@@ -114,13 +125,13 @@ export function App(props: AppProps) {
         title={title}
         activity={ACTIVITY[screen.kind]!}
         readOnly={screen.readOnly}
-        notices={route === "states" ? [] : screen.notices}
+        notices={[...(props.banner === undefined ? [] : [props.banner]), ...(route === "states" ? [] : screen.notices)]}
         announcement={title}
         onNavigate={navigate}
         palette={{ keys: chordKeys(PALETTE_CHORD, platform), aria: chordAria(PALETTE_CHORD, platform), onOpen: openPalette }}
         inert={paletteOpen}
       >
-        {route === "states" ? <Gallery isMac={props.isMac} /> : <RouteScreen route={route} screen={screen} />}
+        {route === "states" ? <Gallery isMac={props.isMac} /> : <RouteScreen route={route} screen={screen} snapshot={snapshot} />}
       </Frame>
       {paletteOpen && <CommandPalette commands={commands} platform={platform} onClose={closePalette} onRun={(id) => (chosen.current = id)} />}
     </>

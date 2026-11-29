@@ -64,9 +64,9 @@ const FRAMES = new Set(["iframe", "frame", "frameset", "webview", "object", "emb
 const PROTECTED = new Set(["axis", "eval", "Function", "open", "location", "navigator", "document", "addEventListener", "removeEventListener", ...PORT_KEYS, ...NETWORK, ...PORT_CONSTRUCTORS, "window", "globalThis", "self", "top", "parent", "frames", "sendBeacon"]);
 /** The page objects whose destructured members reach the network or navigation. */
 const PAGE_OBJECTS = new Set(["navigator", "location", "document"]);
-/** Where the global object may be passed as a value: the renderer's entry hands `window` to the keyboard driver only, whose
- * parameter `win` the rules always treat as the global. */
-export const WINDOW_HOLDERS = Object.freeze({ "apps/desktop/renderer/main.tsx": Object.freeze(["installKeyboard"]) });
+/** Where the global object may be passed as a value: the renderer's entries (the production one and the development one,
+ * OS-8) hand `window` to the keyboard driver only, whose parameter `win` the rules always treat as the global. */
+export const WINDOW_HOLDERS = Object.freeze({ "apps/desktop/renderer/main.tsx": Object.freeze(["installKeyboard"]), "apps/desktop/renderer/dev-main.tsx": Object.freeze(["installKeyboard"]) });
 const mayHoldWindow = (file, call) => ts.isIdentifier(call.expression) && (WINDOW_HOLDERS[file] ?? []).includes(call.expression.text);
 const BIND = new Set(["call", "apply", "bind"]);
 

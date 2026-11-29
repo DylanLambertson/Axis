@@ -102,5 +102,39 @@ export const EMPTY_SCENARIO: AxisFakeScenario = Object.freeze({
 	'axis.agents/1 list': { agents: [] },
 });
 
+/** The demo with every attention count past the cap: the home shows "999+". */
+export const CAPPED_SCENARIO: AxisFakeScenario = Object.freeze({
+	...DEMO_SCENARIO,
+	'axis.attention/1 summary': (params: Readonly<Record<string, unknown>>) => ({
+		projectId: params.projectId === DOCS ? DOCS : BILLING,
+		approvalsWaiting: { total: { n: 999, capped: true }, byAgent: [], more: false },
+		failedRuns: { n: 999, capped: true },
+		quietCliRuns: { n: 999, capped: true },
+		driftFlags: { n: 999, capped: true },
+		unreadMessages: { n: 999, capped: true },
+	}),
+});
+
+/**
+ * A misbehaving daemon: names with markup, a data URL holding a script, bidi controls and a very long word, some of which the protocol
+ * itself refuses (so this scenario is outside the schema check; test/testing/axisFakeDaemon.test.ts says which). The
+ * shell's readers must still clean them, and the home must show them as plain text and wrap the long one.
+ */
+export const HOSTILE_TEXT_SCENARIO: AxisFakeScenario = Object.freeze({
+	...DEMO_SCENARIO,
+	'axis.projects/1 list': {
+		projects: [
+			{ id: BILLING, name: 'billing\u202Eecivres <img src=x onerror=alert(1)>', trusted: true },
+			{ id: DOCS, name: 'data:text/html,<script>alert(1)</script>' + 'd'.repeat(40), trusted: false },
+		],
+	},
+	'axis.agents/1 list': (params: Readonly<Record<string, unknown>>) => ({
+		agents: params.projectId !== BILLING ? [] : [{
+			id: 'agent-fixer', projectId: BILLING, name: '<b onclick="x()">Fixer</b>\u2066' + 'w'.repeat(36), launch: { kind: 'cli', entryId: 'cli-claude-code' },
+			homeWorkspaceId: 'ws-proration', groupId: null, archived: false, createdAt: T0, updatedAt: T0,
+		}],
+	}),
+});
+
 /** The scenarios by name, for a development build to pick one. */
-export const AXIS_FAKE_SCENARIOS: Readonly<Record<string, AxisFakeScenario>> = Object.freeze({ demo: DEMO_SCENARIO, empty: EMPTY_SCENARIO });
+export const AXIS_FAKE_SCENARIOS: Readonly<Record<string, AxisFakeScenario>> = Object.freeze({ demo: DEMO_SCENARIO, empty: EMPTY_SCENARIO, capped: CAPPED_SCENARIO, hostile: HOSTILE_TEXT_SCENARIO });

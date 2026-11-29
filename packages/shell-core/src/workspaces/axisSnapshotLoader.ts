@@ -171,7 +171,13 @@ export class AxisSnapshotLoader {
 			}));
 		}
 		const runs = projects.length ? await this.api.listCliRuns() : [];
-		const approvals = await this.api.pendingApprovals().catch(() => undefined);
+		// Approvals unread are unknown (undefined); a cancelled read still ends the load, as in `section`.
+		const approvals = await this.api.pendingApprovals().catch((error: unknown) => {
+			if (error instanceof AxisDaemonCallError && error.code === 'E_CANCELLED') {
+				throw error;
+			}
+			return undefined;
+		});
 		const workers: IAxisProjectSection<readonly IAxisWorkerInfo[]>[] = [];
 		const attention: IAxisProjectSection<IAxisAttentionInfo>[] = [];
 		for (const project of projects) {
