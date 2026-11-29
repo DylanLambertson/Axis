@@ -119,8 +119,8 @@ export function windowTrusted(services: AxisMainServices, codeWindowId: number, 
  * The Workspace Trust half of `trust.check` (project-registration-and-trust.md §5.4): main answers for the project path the daemon sends
  * from its journal, and the daemon ANDs it with its own main-confirmed record, so this renderer-writable model alone never grants.
  */
-export function trustSource(services: AxisMainServices): TrustSource {
-	return { trustModel: () => trustModel(services) };
+export function trustSource(services: AxisMainServices, platform: Platform): TrustSource {
+	return { pathTrusted: workspaceTrusted(services, platform) };
 }
 
 /** Main's configuration service holds the default profile's user settings, the policy and the defaults; the scope choice is CFG-1's. */

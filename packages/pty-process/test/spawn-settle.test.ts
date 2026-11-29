@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createPtyProcessPort, createPtyService, PtySpawnError } from "../src/index.js";
-import { channelPair, FakeChild, FakeProcs, ManualClock, settle } from "../testing/helpers.js";
+import { channelPair, CONNS_GREETING, FakeChild, FakeProcs, ManualClock, settle } from "../testing/helpers.js";
 import { rig, SPEC } from "../testing/rig.js";
 
 const code = (c: string) => (e: unknown): boolean => e instanceof PtySpawnError && e.code === c;
@@ -97,7 +97,7 @@ test("a malformed spawn request still gets an answer, so the daemon does not wai
   svc.serveControl(pair.b);
   pair.a.send({ t: "spawn", req: "bad1", runId: "x", argv: [], cwd: "/", env: {}, cols: 80, rows: 24 });
   await settle();
-  assert.deepEqual(pair.sent.b, [{ t: "spawn-failed", req: "bad1", code: "spawn_failed" }]);
+  assert.deepEqual(pair.sent.b, [CONNS_GREETING, { t: "spawn-failed", req: "bad1", code: "spawn_failed" }]);
 });
 
 test("the terminal cap refuses a spawn with `capacity`; a finished and gone terminal frees its slot", async () => {

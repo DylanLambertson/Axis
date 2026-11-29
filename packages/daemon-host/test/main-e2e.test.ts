@@ -48,7 +48,7 @@ function mainProcess(root: string, cipher: AnchorCipher) {
     anchors: createAnchorStore(cipher, createAnchorFile(anchorFilePath(dataDir))),
     dialog: { confirm: () => Promise.resolve(false) },
     windows: broker,
-    trust: { trustModel: () => undefined },
+    trust: { pathTrusted: () => false },
     settings: { inspect: () => ({}) },
     platform,
     now: () => performance.now(),

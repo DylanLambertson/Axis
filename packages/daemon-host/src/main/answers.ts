@@ -3,7 +3,6 @@ import { settingsResultSchema, type OutboundMessage } from "../control/messages.
 import type { AnchorHead, AnchorRead, AnchorStore, AnchorUnavailable } from "./anchor-store.js";
 import { NativeQueue, type ChoiceRequest, type NativeDialogPort, type NativeRefusal, type NativeTimers } from "./native-queue.js";
 import { userScopeValue, type SettingInspect } from "./settings-scope.js";
-import { isPathTrusted, trustedFolders } from "./trust-model.js";
 
 /**
  * Main's answers to the daemon's requests (ticket X1c, `docs/design/main-answers.md` section 3): `anchor.get` and `anchor.put`,
@@ -16,8 +15,11 @@ import { isPathTrusted, trustedFolders } from "./trust-model.js";
 
 export type TrustSource =
   | {
-      /** The raw Workspace Trust model (`content.trust.model.key`), `undefined` when absent. Renderer-writable: see main-answers.md 3.3. */
-      trustModel(): string | undefined;
+      /**
+       * The Code OSS shell: the project path is inside a folder the Workspace Trust model trusts now (renderer-writable: see
+       * main-answers.md 3.3). The overlay computes it (`trust-model.ts`), so the own shell's main bundle never reaches that model.
+       */
+      pathTrusted(path: string): boolean;
     }
   | {
       /**
@@ -177,7 +179,7 @@ export function createMainAnswers(options: MainAnswersOptions): MainAnswers {
       if (options.windows.codeWindowOf(windowId) === undefined) return false;
       const source = options.trust;
       if ("windowLive" in source) return source.windowLive(windowId, windowEpoch) === true;
-      return isPathTrusted(path, trustedFolders(source.trustModel(), options.platform), options.platform);
+      return source.pathTrusted(path) === true;
     } catch {
       return false;
     }

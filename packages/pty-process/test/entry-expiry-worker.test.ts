@@ -23,6 +23,7 @@ test("a transferred control port survives main closing its reference, and closes
     const { port1, port2 } = new MessageChannel();
     let closed = false;
     port1.on("close", () => void (closed = true));
+    port1.on("message", () => undefined); // read like the daemon: an unread `conns` greeting would withhold the close event
     worker.postMessage({ data: { type: "pty-control", generation: 1 }, port: port2 }, [port2]);
     await until(() => notes.length > 0);
     assert.deepEqual(notes, [{ type: "pty-control-adopted", generation: 1 }], "adopted and acknowledged in the worker");

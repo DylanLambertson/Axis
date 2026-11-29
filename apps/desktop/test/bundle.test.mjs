@@ -111,7 +111,6 @@ const MAIN_DAEMON_HOST_INPUTS = [
   "src/main/secret-store-types.js",
   "src/main/secret-store.js",
   "src/main/settings-scope.js",
-  "src/main/trust-model.js",
   "src/main/window-lifecycle.js",
   "src/supervisor-env.js",
   "src/supervisor-types.js",
@@ -130,6 +129,8 @@ test("main reaches exactly the daemon host's main-side modules, and stays within
   const out = Object.values(meta.main.outputs)[0];
   const code = Object.values(out.inputs).reduce((sum, i) => sum + i.bytesInOutput, 0);
   assert.ok(code <= MAIN_BUNDLE_BUDGET, `main's code is ${code} bytes, over its budget of ${MAIN_BUNDLE_BUDGET}`);
+  // OS-3b §5: the own shell never reads the Workspace Trust model; the Code OSS overlay builds that check itself.
+  assert.ok(!inputs.includes("src/main/trust-model.js") && !inputs.includes("src/main/project-actions.js"), "main reaches neither the Workspace Trust model nor the overlay's project actions");
 });
 
 test("@axis/daemon-host exports exactly its root, ./main, ./entry, ./signal-guard and the test-only conformance list", () => {
@@ -171,15 +172,18 @@ test("the bundle is the same whatever directory it is built from (absWorkingDir)
 
 // OS-3.2b review: a release build has no behaviour an environment variable can select. The production main holds none of the
 // smoke modes or probes; the smoke bundle does (a positive control, so a renamed marker cannot make this pass vacuously).
-const PROBE_MARKERS = ["AXIS_DESKTOP_SMOKE", "AXIS_DESKTOP_CONNECT", "AXIS_DESKTOP_TIER4", "AXIS_DESKTOP_BOUNDARY", "AXIS_DESKTOP_ANCHOR", "runConnectProbe", "runTier4Probe", "runBoundaryProbe", "windowModes", "anchorMode"];
+const PROBE_MARKERS = ["AXIS_DESKTOP_SMOKE", "AXIS_DESKTOP_CONNECT", "AXIS_DESKTOP_TIER4", "AXIS_DESKTOP_BOUNDARY", "AXIS_DESKTOP_ANCHOR", "runConnectProbe", "runTier4Probe", "runBoundaryProbe", "windowModes", "anchorMode", "AXIS_DESKTOP_PROJECTS", "runProjectsProbe", "createScriptedDialogs", "showNativeBox", "armTrustFlip"];
 test("the production main bundle holds no smoke mode or probe; the smoke bundle does", async () => {
   const prod = readFileSync(join(out, "main.cjs"), "utf8");
   for (const m of PROBE_MARKERS) assert.equal(prod.includes(m), false, `production main.cjs contains ${m}`);
+  // OS-3b: no use of the scripted dialog port survives in production (every use is guarded by the smoke-build define).
+  assert.equal(prod.includes("scripted."), false, "production main.cjs uses the scripted dialog port");
   const smokeOut = mkdtempSync(join(tmpdir(), "axis-desktop-smoke-bundle-"));
   try {
     await bundle(smokeOut, { smoke: true });
     const smoke = readFileSync(join(smokeOut, "main.cjs"), "utf8");
-    for (const m of ["AXIS_DESKTOP_SMOKE", "AXIS_DESKTOP_CONNECT", "AXIS_DESKTOP_TIER4", "windowModes"]) assert.ok(smoke.includes(m), `the smoke bundle holds ${m}`);
+    // Every marker, so a renamed probe symbol cannot make the production check above pass vacuously.
+    for (const m of PROBE_MARKERS) assert.ok(smoke.includes(m), `the smoke bundle holds ${m}`);
   } finally {
     rmSync(smokeOut, { recursive: true, force: true });
   }
