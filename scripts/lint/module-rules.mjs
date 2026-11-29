@@ -60,7 +60,16 @@ export function scanModuleImports(file, text, pkgRoot) {
   const inSrc = file.startsWith(`${pkgRoot}/src/`);
   // A JSX pragma makes the bundler import a runtime no specifier shows; a triple-slash reference pulls in other types.
   if (/@jsx(ImportSource|Runtime|Frag)?\b/.test(text)) out.push(`${file}: a JSX pragma (the build's own JSX settings only)`);
-  if (/^\s*\/\/\/\s*<reference\b/m.test(text)) out.push(`${file}: a triple-slash reference`);
+  if (/^\s*\/\/\/\s*<(reference|amd-module|amd-dependency)\b/m.test(text)) out.push(`${file}: a triple-slash directive`);
+  // Loaders and reflection a module never needs: any use of these names (an alias, `module.require`, `require.resolve`,
+  // `Reflect.apply(Reflect.get(ctx, "daemon"), ...)`) could load code or reach the daemon past the specifier and pair rules.
+  const visit = (n) => {
+    const named = ts.isIdentifier(n) ? n.text : ts.isPropertyAccessExpression(n) ? n.name.text : undefined;
+    if (ts.isIdentifier(n) && ["require", "eval", "Function", "Reflect"].includes(n.text) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) flag(n, `${n.text} used in a module`);
+    else if (ts.isPropertyAccessExpression(n) && named === "require") flag(n, "a require member used in a module");
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
   for (const { n, spec, typeOnly } of specifiers(sf, flag)) {
     if (spec.startsWith("./") || spec.startsWith("../")) {
       const target = posix.normalize(posix.join(posix.dirname(file), spec));

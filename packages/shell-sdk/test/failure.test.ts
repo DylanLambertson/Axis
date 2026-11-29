@@ -67,7 +67,8 @@ test("an old generation's activate rejecting after off and on sets failed and re
   assert.equal(await host.use("axis.files"), "active");
   assert.equal(r.commands.size, 1);
   first.reject(new Error("old generation failed"));
-  assert.equal(await old, "activate_failed");
+  assert.equal(await old, "module_disabled", "the old use() was answered at the switch-off, not when the hung activate ended");
+  await flush();
   assert.equal(host.stateOf("axis.files"), "failed");
   assert.equal(r.commands.size, 0, "the current generation's context was retired too");
   assert.deepEqual(disposed, ["ctx1", "ctx2"], "each context retired once");
@@ -117,6 +118,7 @@ test("only this context's own dead refusal retires a late activate; every other 
   }
   assert.ok(othersRefusal instanceof ModuleError);
   let traps = 0;
+  // expected: how the late rejection is judged; "module_disabled" (retired, the module stays usable) or "activate_failed".
   const reasons: [string, () => unknown, "module_disabled" | "activate_failed"][] = [
     ["its own refusal", () => "own", "module_disabled"],
     ["another module's refusal", () => othersRefusal, "activate_failed"],
@@ -139,7 +141,8 @@ test("only this context's own dead refusal retires a late activate; every other 
     await flush();
     host.switchModule("axis.files", false);
     gate.resolve();
-    assert.equal(await started, expected, what);
+    assert.equal(await started, "module_disabled", `${what}: answered at the switch-off`);
+    await flush(); // the late rejection is judged after the answer
     host.switchModule("axis.files", true);
     assert.equal(host.stateOf("axis.files"), expected === "module_disabled" ? "idle" : "failed", `${what}: state after on`);
   }

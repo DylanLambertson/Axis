@@ -5,7 +5,7 @@
 // (`manifest_shape`). Nothing from
 // the input appears in a result other than the snapshot.
 
-import { CORE_ONLY_CONTRACTS, EVENT_TOPICS, MODULE_CONTRACTS, SERVICE_ONLY_METHODS } from "./contracts.js";
+import { CORE_ONLY_CONTRACTS, CORE_ONLY_TOPICS, EVENT_TOPICS, MODULE_CONTRACTS, SERVICE_ONLY_METHODS } from "./contracts.js";
 import { MODULE_ID, SUFFIX, type ModuleCode } from "./ids.js";
 import { INTENT_NAMES, LIMITS, NAV_ICONS, type ModuleManifest } from "./manifest.js";
 import { SAFE_TEXT, deepFreeze, nested, newWalk, readArray, readObject, readOnce, refuse, type Walk } from "./snapshot.js";
@@ -61,11 +61,18 @@ function readRequires(value: unknown, walk: Walk): ModuleManifest["requires"] {
   });
   const out: { contracts: Record<string, readonly string[]>; topics?: readonly string[]; services?: readonly "terminal-sessions"[] } = { contracts };
   if (Object.hasOwn(r, "topics")) {
-    const topics = list(r.topics, LIMITS.topics, walk, (t) => oneOf(t, EVENT_TOPICS));
+    const topics = list(r.topics, LIMITS.topics, walk, (t) => {
+      if (typeof t === "string" && CORE_ONLY_TOPICS.includes(t)) refuse("topic_not_allowed");
+      return oneOf(t, EVENT_TOPICS);
+    });
     if (new Set(topics).size !== topics.length) refuse("manifest_shape");
     out.topics = topics;
   }
-  if (Object.hasOwn(r, "services")) out.services = list(r.services, 1, walk, (s) => oneOf(s, ["terminal-sessions"] as const));
+  if (Object.hasOwn(r, "services")) {
+    const services = list(r.services, 1, walk, (s) => oneOf(s, ["terminal-sessions"] as const));
+    if (new Set(services).size !== services.length) refuse("manifest_shape");
+    out.services = services;
+  }
   return out;
 }
 

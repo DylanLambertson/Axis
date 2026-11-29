@@ -88,6 +88,13 @@ test("module imports: shell-sdk, ui, ui-editor, protocol types and its own files
     jsxPragma: '/** @jsxImportSource @axis/shell-core */\nexport const x = 1;',
     jsxRuntime: '/* @jsxRuntime classic */\nexport const x = 1;',
     reference: '/// <reference path="../../shell-core/src/index.ts" />\nexport const x = 1;',
+    amdModule: '/// <amd-module name="x" />\nexport const x = 1;',
+    moduleRequire: 'declare const module: any;\nexport const x = module.require("fs");',
+    requireAlias: 'declare const require: any;\nconst r = require;\nexport const x = r("fs");',
+    requireResolve: 'declare const require: any;\nexport const x = require.resolve("fs");',
+    evalCall: 'export const x = eval("1");',
+    newFunction: 'export const x = new Function("return 1");',
+    reflectDaemon: 'export const f = (ctx: any) => Reflect.apply(Reflect.get(Reflect.get(ctx, "daemon"), "request"), ctx.daemon, ["axis.git/1", "push", {}]);',
   };
   for (const [what, src] of Object.entries(bad)) assert.notDeepEqual(imports(src), [], what);
   assert.deepEqual(imports('import { x } from "../src/a.js";', `${PKG}/test/a.test.ts`), [], "a test imports the module's src");

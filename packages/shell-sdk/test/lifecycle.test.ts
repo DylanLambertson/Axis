@@ -65,6 +65,7 @@ for (const pause of ["import", "activate"] as const) {
       if (pause === "import") imp.resolve(ns(body));
       else act.resolve();
       assert.equal(await first, "module_disabled");
+      await flush(); // the switch-off answered at once; let the old import or activate settle before judging it
       assert.equal(activations, pause === "import" ? 0 : 1, "an old generation's import activates nothing");
       assert.equal(r.commands.size, 0, "the late activate registered nothing");
       if (old !== undefined) {

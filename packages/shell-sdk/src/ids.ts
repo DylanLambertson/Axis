@@ -23,7 +23,7 @@ export const MODULE_CODES = Object.freeze([
   "manifest_unreadable", "manifest_shape", "version_unsupported", "id_invalid", "id_reserved", "id_duplicate",
   "contract_unknown", "contract_not_allowed", "topic_not_allowed", "contribution_invalid", "contribution_collision",
   "bind_missing", "load_failed", "activate_failed", "dispose_failed", "module_disabled", "intent_unknown", "intent_invalid",
-  "no_handler",
+  "no_handler", "intent_timeout",
 ] as const);
 export type ModuleCode = (typeof MODULE_CODES)[number];
 
@@ -33,12 +33,20 @@ export interface ModuleDiagnostic {
   readonly index: number;
 }
 
-/** The core's closed daemon error codes (`E_TIMEOUT`, `E_NOT_FOUND`, ...): what a module sees of a failed call. */
-export const DAEMON_CODE = /^E_[A-Z][A-Z_]{0,39}$/;
+/**
+ * The core's closed call error codes (shell-core's `AXIS_ERROR_CODES`: the protocol's set and the client's own two), pinned
+ * equal by test/packages/shell-sdk-copies.test.mjs: what a module sees of a failed call. Anything else is `E_INTERNAL`.
+ */
+export const DAEMON_CODES = Object.freeze([
+  "E_INVALID_ARGUMENT", "E_UNAUTHENTICATED", "E_POLICY_DENIED", "E_APPROVAL_REQUIRED", "E_NOT_FOUND", "E_CONFLICT",
+  "E_IDEMPOTENCY_CONFLICT", "E_TIMEOUT", "E_CANCELLED", "E_BACKPRESSURE", "E_UNAVAILABLE", "E_METHOD_NOT_FOUND",
+  "E_VERSION_UNSUPPORTED", "E_INTERNAL", "unavailable", "invalid_reply",
+] as const);
+export type DaemonCode = (typeof DAEMON_CODES)[number];
 
 /** A daemon call that failed: the core's closed code only. */
 export class DaemonError extends Error {
-  constructor(readonly code: string) {
+  constructor(readonly code: DaemonCode) {
     super(code);
     this.name = "DaemonError";
   }

@@ -35,5 +35,8 @@ export const CORE_ONLY_CONTRACTS: readonly string[] = Object.freeze(["axis.appro
 /** Methods a module never names even of an allowed contract: the terminal bridge owns the attach (section 6.1). */
 export const SERVICE_ONLY_METHODS: Readonly<Record<string, readonly string[]>> = Object.freeze({ "axis.terminals/1": Object.freeze(["attach"]) });
 
+/** Topics no module may subscribe to: their contracts are the core's (the bodies carry no content, but the rule is the contract's). */
+export const CORE_ONLY_TOPICS: readonly string[] = Object.freeze(["approvals", "audit"]);
+
 /** The `axis.events/1` topics (the protocol's `EVENT_TOPICS`, pinned equal by test). */
 export const EVENT_TOPICS: readonly string[] = Object.freeze(["workspaces", "runs", "approvals", "anchor", "audit", "tasks"]);

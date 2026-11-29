@@ -102,6 +102,50 @@ export function readOnce<T>(read: () => T): { readonly ok: true; readonly value:
   }
 }
 
+/** Limits of plain data a module passes or receives (daemon params, replies, events): generous, never unbounded. */
+export const DATA_LIMITS = Object.freeze({ depth: 16, keys: 256, length: 10_000, string: 1_000_000 });
+
+/**
+ * Plain JSON-like data read once into a fresh, deeply frozen copy: objects with `Object.prototype` or a `null` prototype and
+ * string keys, arrays (length first), strings, finite numbers, booleans and `null`; own data properties only, no cycle or
+ * repeated object, within `DATA_LIMITS`. Anything else (a function, a symbol, a Proxy that throws, an accessor, a Date) is
+ * refused. `undefined` means refused; the thrown value is never read.
+ */
+export function readData(value: unknown): unknown {
+  const r = readOnce(() => {
+    const walk = newWalk(DATA_LIMITS.depth);
+    const read = (v: unknown): unknown => {
+      if (v === null || typeof v === "boolean") return v;
+      if (typeof v === "string") {
+        if (v.length > DATA_LIMITS.string) refuse("manifest_shape");
+        return v;
+      }
+      if (typeof v === "number") {
+        if (!Number.isFinite(v)) refuse("manifest_shape");
+        return v;
+      }
+      if (Array.isArray(v)) return nested(walk, () => readArray(v, DATA_LIMITS.length, walk).map(read));
+      if (typeof v !== "object") refuse("manifest_shape");
+      const keys = (() => {
+        const ks = Reflect.ownKeys(v as object);
+        if (ks.length > DATA_LIMITS.keys) refuse("manifest_shape");
+        return ks.filter((k): k is string => typeof k === "string");
+      })();
+      return nested(walk, () => {
+        const o = readObject(v, keys, [], walk);
+        const out: Record<string, unknown> = {};
+        for (const k of Object.keys(o)) {
+          if (k === "__proto__") refuse("manifest_shape");
+          out[k] = read(o[k]);
+        }
+        return out;
+      });
+    };
+    return deepFreeze(read(value));
+  });
+  return r.ok ? r.value : undefined;
+}
+
 /** Freezes a fresh value and everything in it (the snapshot shares nothing with the input, so this freezes only copies). */
 export function deepFreeze<T>(value: T): T {
   if (typeof value === "object" && value !== null && !Object.isFrozen(value)) {

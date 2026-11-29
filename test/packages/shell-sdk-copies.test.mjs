@@ -5,8 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EVENT_TOPICS as PROTOCOL_TOPICS, contracts, fileIdSchema, terminalIdSchema, workspaceIdSchema } from "@axis/protocol";
-import { AXIS_ID_PATTERN } from "@axis/shell-core";
-import { EVENT_TOPICS, FILE_ID, MODULE_CONTRACTS, TERMINAL_ID, WORKSPACE_ID } from "@axis/shell-sdk";
+import { AXIS_ERROR_CODES, AXIS_ID_PATTERN } from "@axis/shell-core";
+import { DAEMON_CODES, EVENT_TOPICS, FILE_ID, MODULE_CONTRACTS, TERMINAL_ID, WORKSPACE_ID } from "@axis/shell-sdk";
 
 test("the module contract table is the protocol's contracts with their methods", () => {
   const served = Object.fromEntries(Object.entries(contracts).map(([k, methods]) => [k, Object.keys(methods).sort()]));
@@ -27,4 +27,8 @@ test("the intent id patterns accept exactly what the protocol's schemas accept",
     assert.equal(TERMINAL_ID.test(s), terminalIdSchema.safeParse(s).success, `terminal ${s}`);
   }
   assert.equal(WORKSPACE_ID.source, AXIS_ID_PATTERN.source, "the shell's id pattern");
+});
+
+test("the daemon codes a module may see are exactly the core's call error codes", () => {
+  assert.deepEqual([...DAEMON_CODES], [...AXIS_ERROR_CODES]);
 });

@@ -36,8 +36,9 @@ test("nav items, tabs and enum values at their limits and one over", () => {
   assert.equal(edit(values(LIMITS.enumValues)), "ok");
   assert.equal(edit(values(LIMITS.enumValues + 1)), "manifest_shape");
   assert.equal(edit((m) => (m.contributes.intents = [{ intent: "openFile", priority: 1 }, { intent: "openDiff", priority: 1 }, { intent: "openTerminal", priority: 1 }])), "ok", "every intent once");
-  const topics = (n: number) => (m: any) => (m.requires.topics = ["workspaces", "runs", "approvals", "anchor", "audit", "tasks"].slice(0, n));
-  assert.equal(edit(topics(6)), "ok");
+  assert.equal(edit((m) => (m.requires.topics = ["workspaces", "runs", "anchor", "tasks"])), "ok", "every topic a module may name");
+  for (const t of ["approvals", "audit"]) assert.equal(edit((m) => (m.requires.topics = ["workspaces", t])), "topic_not_allowed", `${t} is the core's`);
+  assert.equal(edit((m) => (m.requires.services = ["terminal-sessions", "terminal-sessions"])), "manifest_shape", "a service twice");
   assert.equal(edit((m) => (m.requires.methods = 1)), "manifest_shape");
   const methods = (n: number) => (m: any) => (m.requires.contracts = { "axis.messages/1": ["disableCliEndpoint", "enableCliEndpoint", "markRead", "pause", "read", "resume", "send", "settings", "thread", "threads", "updateSettings"].slice(0, n) });
   assert.equal(edit(methods(11)), "ok", "every method of the largest contract (under the cap of 16)");
