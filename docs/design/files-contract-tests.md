@@ -41,6 +41,18 @@ Real files throughout, with the swap seams `@axis/broker` already has for interl
   - a workspace root reached through a symlinked parent at registration, then that root or parent replaced;
   - the composer's and the CLI's registries still refuse the checkout;
   - a bare repository gives `not_found`.
+- The anchored walk (3.9, Linux):
+  - an exchange race: a loop of `renameat2(RENAME_EXCHANGE)` between A and B, thousands of iterations, while calls resolve
+    and read through an anchor on A. ZERO results carry B's content, layout or metadata;
+  - a parent that is a link at resolve time, and a parent swapped for a link before the open, inside and outside the
+    root: refused, and nothing read or created through it;
+  - an internal absolute link re-walked from the anchor; a link climbing above the root refused; a link loop stops at 40
+    hops;
+  - forced reuse of the anchor's descriptor number (closed by an owner that did not flip `live()`) with B at the root
+    path: refused, never B;
+  - `/proc/self/fd` unavailable: refused `E_UNAVAILABLE`, never a path lookup;
+  - a pending lookup is released after a throw too;
+  - the write helpers refuse an anchor.
 - Listing (B1):
   - a deterministic swap-and-restore seam around the open: on Linux the names come from the opened directory or the call
     is refused, never from the other directory;

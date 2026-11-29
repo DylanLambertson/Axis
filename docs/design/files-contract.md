@@ -71,9 +71,9 @@ own registry for each call instead:
   the original put back before the last check. So on Linux the admitted root is pinned as an object:
   - admission opens the root directory once (`O_RDONLY | O_DIRECTORY | O_NOFOLLOW`), and the common directory for a
     workspace too, and runs the identity checks above THROUGH those descriptors (`/proc/self/fd/N/.git` and so on);
-  - every broker resolution, open and enumeration of the call then goes through the root descriptor (a new shared broker
-    option, `anchor`: paths are `/proc/self/fd/N/<segments>`, and the containment comparisons use the descriptor's current
-    real path). A directory placed at the root's path is never consulted;
+  - every broker resolution, open and enumeration of the call then walks from the root descriptor, one kernel-resolved
+    name at a time (a new shared broker option, `anchor`; the walk is section 3.9). A directory placed at the root's path
+    is never consulted;
   - the final check runs through the same descriptors.
 
   Containment stays in the broker; repository identity stays in host admission; the two meet only at the anchor.
@@ -113,7 +113,7 @@ any caller that needs them:
 |---|---|
 | `resolveTarget(..., "inspect")` (new mode) | Accepts any kind at the final name (file, dir, symlink, other) after the same parent and symlink rules. It opens nothing and returns `before` from `lstat`. Used only for `stat` of a special file: the answer is metadata, never bytes. |
 | `openContainedDir(deps, target)` | Opens the directory with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`. Then it requires the open handle to be a directory with the identity seen at resolve time (`fstat` `dev:ino`), the parent still at the same real place, and, on Linux, the descriptor's path (`/proc/self/fd/N`) equal to the authorised real path. It returns a handle that enumerates and inspects through that descriptor (section 3.3). |
-| `anchor` (new option of `resolveRoot`, `resolveTarget`, `openContained`, `openContainedDir`; Linux) | The root as an open directory descriptor instead of a path: every lookup is `/proc/self/fd/N/<segments>`, and "under the root" compares against the descriptor's current real path. So a directory put at the root's path after admission is never consulted (section 2). Without the option the functions behave as today, so the composer and the CLI are unchanged. |
+| `anchor` (new option of `resolveRoot`, `resolveTarget`, `openContained`, `openContainedDir`; Linux) | The root as an open directory descriptor instead of a path: every lookup is the anchored walk of section 3.9, one name at a time through an open handle, never a resolution by name. So a directory put at the root's path after admission is never consulted (section 2). Without the option the functions behave as today, so the composer and the CLI are unchanged. The write helpers (`swapContained`, the composer's broker) refuse an anchor. |
 
 `openContained(..., "read")` stays as it is for regular files.
 
@@ -285,7 +285,8 @@ descriptors have one owner, a fixed budget, and a settlement rule.
 - **No inheritance.** Node opens these descriptors close-on-exec. They are never passed as child stdio, and files runs no
   child process with them open. A test checks the flag in `/proc/self/fdinfo` and that an exec'd child does not inherit
   the anchor.
-- **A root renamed away.** The anchor follows A's inode, and containment uses the anchor's current real path. So reads
+- **A root renamed away.** The anchor follows A's inode, and containment uses the anchor's current real path, read by
+  `readlink` of the anchor's own handle (section 3.9). So reads
   stay inside A wherever it now is. The registered-path invariant is kept beside it: at admission and at the final check,
   `realpath(row path)` must be the registered path, and its `dev:ino` must equal the anchor's. So:
   - a persistent move or replacement refuses;
@@ -295,14 +296,44 @@ descriptors have one owner, a fixed budget, and a settlement rule.
   `realpath(path) === path` check would refuse every root). Its `BindingFs` seam is given descriptor-relative operations,
   and the result is compared with the canonical registered `path` and `commonDir`. `bindingMatches` and the realpath check
   are unchanged.
-- **Every lookup anchored.** Each later lookup is re-expressed through the anchor:
-  - the resolved target of an internal symlink;
-  - the parent and the name `openContained` opens;
+- **Every lookup anchored.** Each later lookup is a step of the walk of section 3.9:
+  - the components of the requested path;
+  - the target of an internal symlink, re-walked from the anchor;
+  - the open of the leaf;
   - the after-open checks.
 
-  Nothing resolves through the anchor and then opens the original absolute path. A `/proc/self/fd` failure refuses: there
-  is no unanchored fallback. A descriptor anchor is not containment by itself, so the broker's real-parent, final-target,
-  `dev:ino`, `.git` and fd-path checks all stay.
+  Nothing resolves by name through a descriptor path, and nothing opens the original absolute path. A `/proc/self/fd`
+  failure refuses (`E_UNAVAILABLE`): there is no unanchored fallback. The `.git`, `dev:ino` and fd-path checks all stay.
+
+### 3.9 The anchored walk (Linux)
+
+`realpath`, and any resolution by name, are never applied to a descriptor path. glibc's `realpath` reads
+`/proc/self/fd/N` as a STRING (the directory's current path) and resolves the rest by name, so a rename during the call
+could steer it to another directory's layout. Only kernel-resolved lookups of ONE name relative to an open handle are used:
+`open` or `lstat` of `/proc/self/fd/<dirfd>/<name>`. There the kernel follows the magic link to the descriptor itself, then
+looks up one name in that directory.
+
+- **Component by component.** A path is walked from the anchor. Each directory component is opened
+  `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` through the previous handle, and its identity taken from that handle. The leaf is
+  opened `O_NOFOLLOW` (or `lstat`ed) through its parent's handle. Each intermediate handle is closed once the walk has
+  passed it.
+- **Symlinks.** A symlink at an INTERMEDIATE component is refused (`symlink_escape`), never followed, in every method: a
+  parent that is a link at resolve time, or one swapped in before the open, reaches nothing. Only the final name may be a
+  link. Its TEXT is read (`readlink` through the parent handle) and checked lexically:
+  - an absolute target must lie under the root's registered canonical path;
+  - `..` is resolved against the walked components and never climbs above the root;
+  - otherwise `symlink_escape`.
+
+  The walk then restarts from the anchor with the joined components, whose own components must be link-free, at most 40
+  hops. A final link to a directory is listed through only where `list` follows links (section 3.4); a read follows only
+  a final link to a file.
+- **Real paths only from handles.** Where a real path is needed (the fd-path check, the `rel` text), it comes only from
+  `readlink("/proc/self/fd/<handle>")` of that handle itself, after it is open. "Under the root" compares it against the
+  anchor's own `readlink`.
+- **The anchor on every use.** The anchor's `dev:ino` (`lstat("/proc/self/fd/<anchor>/.")`) is checked at the start of
+  every walk and before every open. A mismatch means the descriptor number was closed and reused, or replaced, and refuses.
+  So does a closed anchor (`anchor_closed`, sent as `E_UNAVAILABLE`), and so does `/proc/self/fd` being unusable.
+- **No by-name step anywhere:** not for the parent, not for a followed link's target, not for the after-open checks.
 
 ## 4. The wire
 
