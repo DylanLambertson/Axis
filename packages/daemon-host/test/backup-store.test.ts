@@ -78,8 +78,10 @@ test("ids are checked against their exact pattern before any file system call", 
   const counted: BrokerFs = { ...nodeBrokerFs, lstat: (p) => (calls++, nodeBrokerFs.lstat(p)), open: (p, m) => (calls++, nodeBrokerFs.open(p, m)) };
   const s = await storeAt(d, counted);
   for (const bad of ["../AAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAA/AAAAAAAAAAA", "AAAAAAAAAA\0AAAAAAAAAAA", "AAAAAAAAAA.AAAAAAAAAAA"]) {
-    assert.throws(() => void s.put(bad, F1, Buffer.from("x")), (e: unknown) => e instanceof StoreRefusal, bad);
-    assert.throws(() => void s.read(OP, bad), (e: unknown) => e instanceof StoreRefusal, bad);
+    // A rejected promise, never a synchronous throw, so `.catch` chains see it.
+    await assert.rejects(s.put(bad, F1, Buffer.from("x")), (e: unknown) => e instanceof StoreRefusal, bad);
+    await assert.rejects(s.read(OP, bad), (e: unknown) => e instanceof StoreRefusal, bad);
+    await assert.rejects(s.remove(bad, F1), (e: unknown) => e instanceof StoreRefusal, bad);
   }
   assert.equal(calls, 0);
   assert.deepEqual(names(d), []);
@@ -186,7 +188,8 @@ test("at most two of the store's file operations run at once, so a large backup 
   };
   const s = await storeAt(d, counted);
   await Promise.all(Array.from({ length: 20 }, (_, i) => s.put(OP, `F${String(i).padStart(21, "0")}`, Buffer.from(`b${i}`))));
-  assert.equal(max, STORE_CONCURRENCY);
+  assert.equal(max, 2, "the literal bound, not whatever the constant says");
+  assert.equal(STORE_CONCURRENCY, 2);
 });
 
 test("a blob that reads back differently is refused and removed: no journal row may ever name it", { skip }, async () => {
