@@ -61,5 +61,5 @@ jobs:
           name: native-build-linux-x64
           path: |
             ${{ runner.temp }}/native-build/build.log
-            ${{ runner.temp }}/native-build/out/node-pty/build/Release/pty.node
+            ${{ runner.temp }}/native-build/artifact/pty.node
           if-no-files-found: warn
