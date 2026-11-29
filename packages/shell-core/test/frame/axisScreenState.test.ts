@@ -7,7 +7,7 @@ import { type AxisDaemonStatus } from '../../src/daemon/axisDaemonClient.js';
 import { screenStateOf, storageNotice, type AxisSecureStorage } from '../../src/frame/axisScreenState.js';
 import { emptySnapshot, type IAxisSnapshot } from '../../src/workspaces/axisSnapshotLoader.js';
 
-const ROWS: IAxisSnapshot = { origin: 'daemon', projects: [{ id: 'p', name: 'repo', trusted: true }], entries: [], approvals: [], notRegistered: false, truncatedProjects: false, staleError: undefined };
+const ROWS: IAxisSnapshot = { origin: 'daemon', projects: [{ id: 'p', name: 'repo', trusted: true }], entries: [], approvals: [], notRegistered: false, truncatedProjects: false, staleError: undefined, workers: [], attention: [], composerRuns: { state: 'ok', value: [] } };
 
 function state(status: AxisDaemonStatus, snapshot: IAxisSnapshot | undefined, secureStorage: AxisSecureStorage = 'available') {
 	return screenStateOf({ status, snapshot, secureStorage });

@@ -16,7 +16,7 @@ const PARAMS: Record<string, Record<string, unknown>> = {
 	'axis.worktrees/1 list': { projectId: 'proj-billing', includeLocal: true },
 	'axis.worktrees/1 status': { ids: ['ws-proration', 'ws-webhooks'] },
 	'axis.cli-runs/1 list': { limit: 200 },
-	'axis.runs/1 list': { limit: 100 },
+	'axis.runs/1 list': { limit: 200 },
 	'axis.approvals/1 pending': {},
 	'axis.attention/1 summary': { projectId: 'proj-billing' },
 	'axis.agents/1 list': { projectId: 'proj-billing' },
@@ -90,6 +90,19 @@ suite('Axis fake daemon (OS-5b)', () => {
 		assert.strictEqual(await code(fake.request('axis.worktrees', 'create', {})), 'E_METHOD_NOT_FOUND');
 		assert.strictEqual(await code(fake.request('axis.worktrees', 'toString', {})), 'E_METHOD_NOT_FOUND', 'an inherited name is not a recording');
 		fake.dispose();
+	});
+
+	test('a contract the shell did not agree at connect is refused, as the daemon does; the shell agrees every read it makes', async () => {
+		const fake = new AxisFakeDaemonClient(DEMO_SCENARIO, { contracts: ['axis.projects'] });
+		assert.strictEqual(await code(fake.request('axis.projects', 'list', {})), 'resolved');
+		assert.strictEqual(await code(fake.request('axis.agents', 'list', { projectId: 'proj-billing' })), 'E_VERSION_UNSUPPORTED');
+		fake.dispose();
+		const shell = new AxisFakeDaemonClient(DEMO_SCENARIO);
+		for (const key of Object.keys(DEMO_SCENARIO)) {
+			const [contract, method] = key.replace('/1', '').split(' ');
+			assert.notStrictEqual(await code(shell.request(contract as never, method!, PARAMS[key]!)), 'E_VERSION_UNSUPPORTED', `${contract} is agreed at connect`);
+		}
+		shell.dispose();
 	});
 
 	test('status, a failure per call, latency and cancellation drive each state', async () => {
