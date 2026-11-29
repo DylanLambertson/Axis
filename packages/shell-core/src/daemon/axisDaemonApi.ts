@@ -3,9 +3,9 @@
 
 import { CancellationToken } from '../base/cancellation.js';
 import { type AxisApprovalDecision, type IAxisApprovalCard, type IAxisApprovalResolveReply } from '../approvals/axisApprovals.js';
-import { AXIS_ID_PATTERN, type IAxisCliRun, type IAxisProjectInfo, type IAxisWorktreeInfo } from '../workspaces/axisWorkspaceData.js';
+import { AXIS_ID_PATTERN, type IAxisAttentionInfo, type IAxisCliRun, type IAxisComposerRun, type IAxisProjectInfo, type IAxisWorkerInfo, type IAxisWorktreeInfo } from '../workspaces/axisWorkspaceData.js';
 import { AxisDaemonCallError, type IAxisDaemonClient } from './axisDaemonClient.js';
-import { MAX_STATUS_IDS, readCliRuns, readPendingChallenges, readProjects, readResolveReply, readWorktrees } from './axisDaemonReplies.js';
+import { MAX_STATUS_IDS, readAttention, readCliRuns, readComposerRuns, readPendingChallenges, readProjects, readResolveReply, readWorkers, readWorktrees } from './axisDaemonReplies.js';
 
 /**
  * The read calls the dashboard makes (docs/design/axis-shell-a2.md). The only
@@ -41,6 +41,26 @@ export class AxisDaemonApi {
 
 	async listCliRuns(): Promise<IAxisCliRun[]> {
 		return readCliRuns(await this.client.request('axis.cli-runs', 'list', { limit: 200 }, this.token));
+	}
+
+	/** The project's workers (home v0, OS-8); a reply for another project is refused. */
+	async listWorkers(projectId: string): Promise<IAxisWorkerInfo[]> {
+		const id = checkedId(projectId);
+		return readWorkers(await this.client.request('axis.agents', 'list', { projectId: id }, this.token), id);
+	}
+
+	/**
+	 * Composer runs (home v0, OS-8): the newest 200, the protocol's most, oldest first as the daemon lists them. Older runs
+	 * are not listed; the home shows recent runs only.
+	 */
+	async listComposerRuns(): Promise<IAxisComposerRun[]> {
+		return readComposerRuns(await this.client.request('axis.runs', 'list', { limit: 200 }, this.token));
+	}
+
+	/** What needs the user in one project (home v0, OS-8); a summary of another project is refused. */
+	async attentionOf(projectId: string): Promise<IAxisAttentionInfo> {
+		const id = checkedId(projectId);
+		return readAttention(await this.client.request('axis.attention', 'summary', { projectId: id }, this.token), id);
 	}
 
 	/** The open challenges of this window. */
