@@ -30,6 +30,10 @@ export interface FilesStatResult {
   readonly sensitive: boolean;
   readonly protectedPath: boolean;
   readonly protectedRules: readonly string[];
+  /**
+   * RESERVED by the schema: `stat` follows a final link (contract section 3.4, an escaping link refuses `symlink_escape`),
+   * so it answers the target's kind and never `symlink`, and this is never set. A listing shows a link with `escapes`.
+   */
   readonly targetInside?: boolean;
 }
 export type FilesReadResult =

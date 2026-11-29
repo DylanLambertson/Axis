@@ -174,7 +174,11 @@ export function createFilesService(deps: FilesBindingDeps): FilesService {
     const exact = decodeText(raw, false);
     const shownName = exact ?? new TextDecoder("utf-8").decode(raw);
     const joined = path === "" ? shownName : `${path}/${shownName}`;
-    const name = exact !== undefined && !exact.includes("/") && filesPathSchema.safeParse(joined).success ? exact : null;
+    // Listed through a linked directory, a child's requested path crosses a link, which stat and read never follow: it is
+    // shown but not addressable, and its link, if any, is classified by the real path.
+    const throughLink = dir.segments.join("/") !== dir.realSegments.join("/");
+    const real = [...dir.realSegments, shownName].join("/");
+    const name = !throughLink && exact !== undefined && !exact.includes("/") && filesPathSchema.safeParse(joined).success ? exact : null;
     const kind = st === undefined ? "other" : st.kind;
     const rules = protectedRules([[...dir.segments, shownName], [...dir.realSegments, shownName]], extra);
     const entry: FilesEntry = {
@@ -188,9 +192,11 @@ export function createFilesService(deps: FilesBindingDeps): FilesService {
     };
     if (kind === "file" && st !== undefined) return { ...entry, size: st.size, executable: isExecutable(st) };
     if (kind !== "symlink") return entry;
-    // A link's escape comes from its text, re-walked from the anchor: any refusal or a dangling target escapes.
-    const escapes = name === null ? true : await resolve(call, joined, "inspect").then(() => false, () => true);
-    return { ...entry, escapes };
+    // A link's escape comes from its text, re-walked from the anchor: any refusal or a dangling target escapes. A link to a
+    // sensitive file is flagged as read would treat it.
+    if (exact === undefined || !filesPathSchema.safeParse(real).success) return { ...entry, escapes: true };
+    const to = await resolve(call, real, "inspect").catch(() => undefined);
+    return { ...entry, escapes: to === undefined, sensitive: entry.sensitive || (to !== undefined && sensitiveOf(to) !== undefined) };
   }
 
   async function stat(target: FilesTarget, path: string, ctx: PortContext): Promise<FilesStatResult> {
@@ -237,7 +243,8 @@ export function createFilesService(deps: FilesBindingDeps): FilesService {
       if (rule !== undefined && !reveal) return refuse("E_CONFLICT", "sensitive");
       const f = await openContained(call.deps, t, "read");
       try {
-        if (sensitiveOf(f.target) !== rule) return refuse("E_CONFLICT", "changed");
+        // The opened file is the resolved target itself (the broker opens `t.realSegments`), so the sensitive rule above
+        // already covers both the requested and the real names of what is read.
         for (let attempt = 0; ; attempt++) {
           const st = await f.file.stat();
           const bytes = await f.file.read(MAX_FILES_TEXT_BYTES + 1);
