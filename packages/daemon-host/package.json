@@ -23,6 +23,12 @@
     "./signal-guard": {
       "types": "./dist/src/signal-guard.d.ts",
       "default": "./dist/src/signal-guard.js"
+    },
+    "./testing/secrets-conformance": {
+      "test": {
+        "types": "./dist/testing/secrets-conformance.d.ts",
+        "default": "./dist/testing/secrets-conformance.js"
+      }
     }
   },
   "scripts": {

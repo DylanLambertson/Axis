@@ -5,7 +5,8 @@ import { app, BrowserWindow, dialog, ipcMain, MessageChannelMain, nativeTheme, p
 import { createHmac, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { ConnectBroker, axisDataRoots, createWindowGoneSender, type NativeDialogPort } from "@axis/daemon-host/main";
+import { realpath } from "node:fs/promises";
+import { ConnectBroker, axisDataRoots, createOwnProjectActions, createWindowGoneSender, type NativeDialogPort, type OwnProjectActions } from "@axis/daemon-host/main";
 import { APP_PARTITION, APP_URL, WindowRegistry, type DesktopPlatform } from "@axis/desktop-main";
 import { createMainExternalOpener, hardenAppSession, installAppHardening, openAppWindow, prepareBeforeReady, registerOpenExternal, type AppSessionLike, type HardeningEvent } from "./hardening.js";
 import { mainWindowOptions } from "./window.js";
@@ -13,6 +14,7 @@ import { SEAM_SHUTDOWN_BOUND_MS, startMainSeam, type MainSeam, type SeamWindows 
 import { registerRendererIpc } from "./renderer-ipc.js";
 import { lifetimeEnder, liveInEpoch, windowInEpoch } from "./window-lifetime.js";
 import { createNativeDialog } from "./native-dialog.js";
+import { projectDialogs } from "./project-dialogs.js";
 import { claimSingleInstance } from "./instance.js";
 import { safeStorageCipher } from "./safe-storage.js";
 import { safeStorageSecretCipher } from "./secret-cipher.js";
@@ -97,10 +99,14 @@ function start(): void {
 let seam: MainSeam | undefined;
 
 /** OS-3.1: the daemon and the pty process (docs/design/own-shell-main-seam.md). After ready: safeStorage needs it. */
+/** OS-3b: main's project actions (own-project-actions.ts), made once the windows exist; the seam's answers reach them late-bound. */
+let projects: OwnProjectActions | undefined;
+
 function startSeam(dir: string, windows: SeamWindows, nativeDialog: NativeDialogPort): void {
   seam = startMainSeam<MessagePortMain>({
     windows,
     dialog: nativeDialog,
+    onProjectAnswer: (message) => void projects?.answer(message),
     platform: PLATFORM,
     packaged: PACKAGED,
     bundleDir: dir,
@@ -159,7 +165,28 @@ async function ready(): Promise<void> {
     now: () => performance.now(),
   });
   const gone = seam === undefined ? undefined : createWindowGoneSender(seam.supervisor);
+  // OS-3b (own-shell-project-actions.md): main's picker and dialogs on the shared native queue; the binding is main-local.
+  const drawn = projectDialogs<BrowserWindow>({
+    windowFor: liveWindow,
+    isFocused: (w) => w.isFocused(),
+    showOpenDialog: (w, options) => dialog.showOpenDialog(w, { properties: [...options.properties] }),
+    showMessageBox: (w, options) => dialog.showMessageBox(w, options),
+  });
+  const live = seam;
+  projects = live === undefined ? undefined : createOwnProjectActions({
+    send: (message) => live.supervisor.sendProject(message),
+    choose: (choice) => live.answers.choose(choice),
+    pick: (id) => drawn.pick(id),
+    focused: (id) => drawn.focused(id),
+    realpath: (path) => realpath(path),
+    show: (id, d, signal) => drawn.show(id, d, signal),
+    now: () => performance.now(),
+    onEvent: (event, count) => seamEvent({ kind: "projects", event, count }),
+  });
+  const actions = projects;
+  registry.onClosed((id) => actions?.windowClosed(id));
   registerRendererIpc({
+    ...(actions === undefined ? {} : { projects: actions }),
     ipcMain,
     registry,
     broker,
@@ -186,7 +213,7 @@ async function ready(): Promise<void> {
     // OS-3.2b: an ended lifetime (a reload, a dead renderer, the close) aborts that window's open dialogs first, so an answer
     // given after the end is never applied; then the daemon hears window.gone.
     gone: lifetimeEnder({
-      abort: [(windowId) => seam?.answers.windowClosed(windowId), (windowId) => opener.windowClosed(windowId)],
+      abort: [(windowId) => seam?.answers.windowClosed(windowId), (windowId) => opener.windowClosed(windowId), (windowId) => actions?.windowEnded(windowId)],
       post: (windowId, epoch) => seamEvent({ kind: "window_gone", epoch, posted: gone?.windowGone(windowId, epoch) === true }),
     }),
     onEvent: log,

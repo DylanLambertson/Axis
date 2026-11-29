@@ -408,6 +408,8 @@ jobs:
         run: node scripts/mutation/os-3-2b.mjs "$PWD"
       - name: The project actions, host side (OS-3b)
         run: node scripts/mutation/os-3b.mjs "$PWD"
+      - name: The project actions, main side (OS-3b)
+        run: node scripts/mutation/os-3b-main.mjs "$PWD"
 
   workflow-lint:
     name: Workflow lint
