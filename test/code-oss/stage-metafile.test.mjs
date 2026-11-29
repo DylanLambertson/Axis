@@ -76,9 +76,11 @@ const pj = (exp) => ({ exports: { ".": { default: "./dist/src/index.js" }, ...ex
 test("stageableExports takes a string or { types, default } and refuses every other shape", () => {
   assert.deepEqual(stageableExports("p", pj({ "./a": "./dist/src/a.js", "./b": { types: "./dist/src/b.d.ts", default: "./dist/src/b.js" } }), SRC), { ".": "index", "./a": "a", "./b": "b" });
   assert.deepEqual(stageableExports("p", pj({ "./gone": "./dist/src/missing.js" }), SRC), { ".": "index" }, "an unstaged target stays unexported");
+  assert.deepEqual(stageableExports("p", pj({ "./t": { test: { types: "./dist/testing/t.d.ts", default: "./dist/testing/t.js" } } }), SRC), { ".": "index" }, "a test-only subpath is never staged");
   const bad = [
     ["a non-default condition", { "./a": { import: "./dist/src/a.js", default: "./dist/src/b.js" } }, /condition import is not supported/],
     ["a node condition", { "./a": { node: "./dist/src/a.js", default: "./dist/src/b.js" } }, /condition node/],
+    ["a test condition beside a default", { "./a": { test: "./dist/src/a.js", default: "./dist/src/b.js" } }, /condition test is not supported/],
     ["an array", { "./a": ["./dist/src/a.js"] }, /only a string or/],
     ["a null target", { "./a": null }, /only a string or/],
     ["no default", { "./a": { types: "./dist/src/a.d.ts" } }, /needs a string "default"/],

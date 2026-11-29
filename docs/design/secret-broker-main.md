@@ -175,9 +175,18 @@ Two harnesses, both in `packages/daemon-host/testing/secrets-conformance.ts`, ea
   `inspectMessage` and the mux's validation), not only a structured-clone round trip, which keeps aliases and cycles.
 
 `daemon-host` runs both against `FakeSecretsMain`; `apps/desktop` runs both against the real store, real files and a fake
-asynchronous `safeStorage`. **The fake is brought into line first:** today it allows 8 outstanding, has no two-running bound, and
-refuses `info` at saturation; it gains main's 2, 4 and 6 and the `info` bypass, or a scenario is marked "real store only" in the
-list with its reason. No number changes silently.
+asynchronous `safeStorage`. **The fake is brought into line first:** it allowed 8 outstanding, had no two-running bound, and
+refused `info` at saturation; it now has main's 2, 4 and 6, the `info` bypass and the 4 readiness waiters, or a scenario is marked
+"real store only" in the list with its reason. No number changes silently. As built (N3): rows 1a to 7 raw, a hung readiness
+(`5r`: at most 4 waiters, a later request for a waiting name kept behind it) and a woken waiter keeping its budget from accept
+(`5a`), and rows 1a, 1b, 3, 4, 5 and 6 end to end; 1b is real store only (the model has one work step, no cipher step before the
+write). Row 3 runs the metadata-mismatch refusal, the one that comes before any cipher or file work (`corrupt` and
+`not_found` are never a `put`'s answer); the later refusals (a `v10` ciphertext, the entry cap) have their own store tests. Row 7's raw check is the
+control boundary on every answer; main's answers re-parse each value (`secret-answers.ts`), so a store that shared one object
+would still answer a fresh one, and the mutant of that re-parse is in `scripts/mutation/secret-main-wiring.mjs`. The raw
+scenarios wait on a barrier (no file or cipher call in flight but the held ones), not on a delay. Rows 8 and 9 are the
+composition's: PV-N0c-1's composition tests run them against the fake, and against the real main they come with the flip's gate
+7 (§5).
 
 | # | Requirement (main) | Raw-main scenario | End-to-end scenario |
 |---|---|---|---|
@@ -216,7 +225,8 @@ From the N0c-1 slice reviews and review 1 of this note (`secret-broker.md` §6.1
   hand-placed `v10` record reads `none` and is refused by the vault; the asynchronous encryptor's prefixes as §2.1 states. These
   need a real keyring: **OS-27's rig is a hard dependency of the flip, not of the adapter.**
 - **Main's share of gate 7**: a canary through the real main-to-daemon path, capturing main's diagnostics and errors as well as
-  the daemon's logs, covering a cipher failure, late and failing answers and the startup reveal's read of a weak record. The
+  the daemon's logs, covering a cipher failure, late and failing answers and the startup reveal's read of a weak record (§4 row
+  9), and the startup reveal's order against a store holding provider and integration entries (§4 row 8). The
   authorised `get` answer carries the secret by design; the scan covers logs, errors, events and every other output. A mutant
   that leaks the canary at the adapter's boundary (an answer to another request, an event, a log line) must fail it.
 - **Gate 8 at the adapter's boundary**: with the adapter's own chosen path, a folder with another mode or owner, or a symlinked
