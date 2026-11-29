@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+// The development entry (OS-8): the same frame as main.tsx, on the fake daemon of `@axis/shell-core/testing` with a scenario
+// chosen by `?scenario=` (demo, empty, capped, hostile, unavailable, stale). It is bundled on its own into dist/dev-app
+// (scripts/bundle.mjs --dev) and never into the production renderer (pinned by test/bundle.test.mjs). A banner on every
+// screen says the data is sample data.
+import { useEffect } from "react";
+import { createRoot } from "react-dom/client";
+import { AXIS_FAKE_SCENARIOS, AxisFakeDaemonClient } from "@axis/shell-core/testing";
+import { CommandRegistry, cssVariables, windowTitle, type ThemeKind } from "@axis/ui";
+import { App } from "./App.js";
+import { installKeyboard, platformOf } from "./frame/keyboard.js";
+
+/** A scenario and what to do to its fake after it starts (failures that make sections unavailable or the home stale). */
+const SETUPS: Readonly<Record<string, { readonly scenario: string; readonly setup?: (fake: AxisFakeDaemonClient) => void }>> = {
+  demo: { scenario: "demo" },
+  empty: { scenario: "empty" },
+  capped: { scenario: "capped" },
+  hostile: { scenario: "hostile" },
+  unavailable: {
+    scenario: "demo",
+    setup: (fake) => {
+      fake.setFailure("axis.attention/1 summary", "E_TIMEOUT");
+      fake.setFailure("axis.agents/1 list", "E_UNAVAILABLE");
+      fake.setFailure("axis.runs/1 list", "E_INTERNAL");
+    },
+  },
+  // The first read works; every later one fails, so the home keeps its rows and says they may be out of date.
+  stale: { scenario: "demo", setup: (fake) => setTimeout(() => fake.setFailure("axis.projects/1 list", "E_TIMEOUT"), 500) },
+};
+
+function applyTokens(theme: ThemeKind): void {
+  const root = document.documentElement;
+  for (const [name, value] of cssVariables(theme)) root.style.setProperty(name, value);
+  root.dataset.theme = theme;
+}
+
+const dark = window.matchMedia("(prefers-color-scheme: dark)");
+applyTokens(dark.matches ? "dark" : "light");
+dark.addEventListener("change", (e) => applyTokens(e.matches ? "dark" : "light"));
+document.title = windowTitle();
+const platform = platformOf(navigator);
+const commands = new CommandRegistry(platform);
+installKeyboard(window, commands, platform);
+
+const asked = new URLSearchParams(window.location.search).get("scenario") ?? "demo";
+const name = Object.hasOwn(SETUPS, asked) ? asked : "demo";
+const chosen = SETUPS[name]!;
+const fake = new AxisFakeDaemonClient(AXIS_FAKE_SCENARIOS[chosen.scenario]!);
+chosen.setup?.(fake);
+const banner = { severity: "info" as const, text: `Sample data from the development scenario "${name}". Nothing here is real.` };
+
+function Root() {
+  useEffect(() => {
+    document.documentElement.dataset.axisShell = "mounted";
+  }, []);
+  return <App initialHash={window.location.hash} isMac={platform === "mac"} commands={commands} client={fake} banner={banner} />;
+}
+
+const root = document.getElementById("root");
+if (root === null) throw new Error("the page has no #root element");
+createRoot(root).render(<Root />);

@@ -72,8 +72,15 @@ export interface IAxisHomeView {
 	readonly pendingApprovals: AxisSection<string>;
 	/** Composer runs could not be read: their rows are missing from every workspace, and the home says so once. */
 	readonly composerRunsUnavailable: boolean;
-	/** The sentence for a part that could not be read. */
-	readonly unavailableText: string;
+	/** The sentence for each part that could not be read, naming the part. */
+	readonly unavailableText: IAxisHomeUnavailableText;
+}
+
+export interface IAxisHomeUnavailableText {
+	readonly approvals: string;
+	readonly composerRuns: string;
+	readonly attention: string;
+	readonly workers: string;
 }
 
 /** A count as shown: "999+" when capped (at least the cap), the number otherwise. */
@@ -201,13 +208,19 @@ export function homeViewOf(snapshot: IAxisSnapshot): IAxisHomeView {
 		projects,
 		pendingApprovals: waiting === undefined ? { state: 'unavailable' } : {
 			state: 'ok',
-			value: waiting.length === 0 ? localize('axis.home.approvals.none', "No approvals waiting") : waiting.length === 1 ? localize('axis.home.attention.approval', "{0} approval waiting", 1) : localize('axis.home.attention.approvals', "{0} approvals waiting", waiting.length),
+			// Capped like the attention counts: a list longer than the cap reads "999+".
+			value: waiting.length === 0 ? localize('axis.home.approvals.none', "No approvals waiting") : waiting.length === 1 ? localize('axis.home.attention.approval', "{0} approval waiting", 1) : localize('axis.home.attention.approvals', "{0} approvals waiting", countText({ n: Math.min(waiting.length, ATTENTION_CAP), capped: waiting.length > ATTENTION_CAP })),
 		},
 		stale: snapshot.staleError !== undefined,
 		truncatedProjects: snapshot.truncatedProjects,
 		staleText: localize('axis.home.stale', "The service did not answer the last read: what is shown may be out of date."),
 		truncatedText: localize('axis.home.truncated', "Only the first projects are shown; more are registered."),
 		composerRunsUnavailable: snapshot.composerRuns.state === 'unavailable',
-		unavailableText: localize('axis.home.unavailable', "This could not be read from the service."),
+		unavailableText: {
+			approvals: localize('axis.home.unavailable.approvals', "Approvals waiting could not be read from the service."),
+			composerRuns: localize('axis.home.unavailable.composerRuns', "Composer runs could not be read from the service: the workspaces below show their CLI runs only."),
+			attention: localize('axis.home.unavailable.attention', "What needs you in this project could not be read from the service."),
+			workers: localize('axis.home.unavailable.workers', "This project's workers could not be read from the service."),
+		},
 	};
 }
