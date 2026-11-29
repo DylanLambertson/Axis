@@ -165,14 +165,19 @@ test("every platform but Linux is unavailable (a fake platform value)", async ()
   }
 });
 
-test("axis.files/1 stays unserved until DC-1a PR 5: no served method, planned policy rows only", async () => {
+test("axis.files/1 is served from DC-1a PR 5b: user rows at the contract tiers, no planned row, never a plugin or web method", async () => {
   const { lookupMethod } = await import("@axis/protocol");
   const { PLANNED_RULES, RULES } = await import("../src/index.js");
-  for (const m of ["list", "stat", "read"]) {
-    assert.equal(lookupMethod("axis.files", 1, m), undefined, `${m} is not in the served registry`);
-    assert.equal(RULES[`axis.files/1.${m}`], undefined, `${m} has no served policy row`);
-    assert.ok(PLANNED_RULES[`axis.files/1.${m}`] !== undefined, `${m} keeps its planned row`);
+  const { PLUGIN_DENY_CONTRACTS } = await import("../src/policy/plugin-rules.js");
+  const { WEB_ALLOWED } = await import("../src/policy/rule-table-policy.js");
+  for (const [m, tier] of [["list", 0], ["stat", 0], ["read", 1]] as const) {
+    assert.equal(lookupMethod("axis.files", 1, m)?.tier, tier, `${m} is served at tier ${tier}`);
+    const row = RULES[`axis.files/1.${m}`] as { readonly tier: number; readonly actors?: unknown; readonly trust?: unknown } | undefined;
+    assert.equal(row?.tier, tier, `${m} has its served row`);
+    assert.equal(PLANNED_RULES[`axis.files/1.${m}`], undefined, `${m} has no planned row`);
+    assert.equal(WEB_ALLOWED.has(`axis.files/1.${m}`), false, `${m} is not a web method`);
   }
+  assert.ok(PLUGIN_DENY_CONTRACTS.includes("axis.files/"), "no plugin set may ever hold a files method");
 });
 
 test("with no descriptor held, a second settle still waits for the pending lookup and the slot stays charged until then", async () => {
