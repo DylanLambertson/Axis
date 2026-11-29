@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AxisDaemonApi, AxisSnapshotLoader, homeViewOf } from "@axis/shell-core";
 import { AxisFakeDaemonClient, DEMO_SCENARIO, HOSTILE_TEXT_SCENARIO, type AxisFakeScenario } from "@axis/shell-core/testing";
+import { App } from "../renderer/App.js";
 import { HomeScreen } from "../renderer/home/HomeScreen.js";
 
 async function markup(scenario: AxisFakeScenario, setup: (fake: AxisFakeDaemonClient) => void = () => {}): Promise<string> {
@@ -32,6 +33,27 @@ test("hostile names are text: markup escaped, no element or attribute from them,
     assert.ok(["class", "aria-label", "aria-labelledby", "aria-hidden", "id", "role"].includes(name!), `attribute ${name}`);
     assert.doesNotMatch(value!, /billing|Fixer|data:text/, `attribute ${name} carries no daemon text`);
   }
+});
+
+test("zero-width, newline, control and very long names are cleaned and kept as one text node each", async () => {
+  const odd: AxisFakeScenario = {
+    ...DEMO_SCENARIO,
+    "axis.projects/1 list": { projects: [
+      { id: "proj-billing", name: "bill\u200bing\nservice\u0007", trusted: true },
+      { id: "proj-docs", name: "w".repeat(80), trusted: false },
+    ] },
+  };
+  const html = await markup(odd);
+  assert.doesNotMatch(html, /[\u200b\u0007\n]/, "no zero-width, control or newline character reaches the page");
+  assert.match(html, />w{80}</, "a very long word is one text node (the stylesheet wraps it anywhere)");
+});
+
+test("the production entry has no daemon client: the home route shows the disconnected state, never a home", () => {
+  const html = renderToStaticMarkup(<App initialHash="#/home" isMac={false} />);
+  assert.match(html, /not connected/i);
+  assert.doesNotMatch(html, /axis-home/, "no home without a client");
+  const main = readFileSync(fileURLToPath(new URL("../../../renderer/main.tsx", import.meta.url)), "utf8");
+  assert.doesNotMatch(main, /client=|@axis\/shell-core\/testing/, "main.tsx passes no client and never imports the fake");
 });
 
 test("the demo: projects, the local checkout first, runs and workers; nothing unavailable", async () => {
