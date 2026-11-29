@@ -68,7 +68,9 @@
     },
     {
       "path": "lib/utils.js",
-      "sha256": "f75ad341c13fbf1a9a6605d7ee42dff5bbc5d43b7b381e413fb97eb1b8300beb"
+      "sha256": "7c52374dfd8181e679693656558df8155f0b77bbb04bc4d3691ecb0328cbb37a",
+      "replacedBy": "apps/desktop/native/node-pty-utils.js",
+      "upstreamSha256": "f75ad341c13fbf1a9a6605d7ee42dff5bbc5d43b7b381e413fb97eb1b8300beb"
     },
     {
       "path": "lib/windowsConoutConnection.js",
