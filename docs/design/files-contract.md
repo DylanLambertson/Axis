@@ -1,6 +1,6 @@
 # `axis.files/1` reads: list, stat, read (DC-1a)
 
-Status: contract note for ticket DC-1a (`docs/design/own-shell-plan.md` DC-1), round 4, for review before any code. A NEW
+Status: accepted contract note for ticket DC-1a (`docs/design/own-shell-plan.md` DC-1); the code gets its own security review. A NEW
 contract. Writes (`write`, `create`, `rename`, `delete`) are DC-1b and get their own note; nothing here writes.
 
 ## 1. Why, and who
