@@ -6,8 +6,10 @@
 import { homeViewOf, type IAxisScreenState, type IAxisSnapshot } from "@axis/shell-core";
 import { HomeScreen } from "../home/HomeScreen.js";
 import { EmptyState, LoadingState, ServiceState, type StateAction } from "../components/StateScreen.js";
+import type { ModuleHost } from "@axis/shell-sdk";
+import { ModuleScreen } from "../modules/ModuleScreen.js";
 import type { IProjectActions } from "../projects/useProjectActions.js";
-import type { NavRouteId } from "./routes.js";
+import { moduleRouteOf, type ModuleRouteTable, type NavRouteId, type RouteId } from "./routes.js";
 
 const EMPTY: Readonly<Record<NavRouteId, { readonly title: string; readonly body: string; readonly action: string }>> = {
   home: { title: "Nothing needs you", body: "Approvals, failed runs and quiet terminals appear here first.", action: "New workspace" },
@@ -26,7 +28,26 @@ function addAction(screen: IAxisScreenState, actions: IProjectActions | undefine
   return { label: "Add project", onClick: () => actions.run("add") };
 }
 
-export function RouteScreen({ route, screen, snapshot, actions }: { readonly route: NavRouteId; readonly screen: IAxisScreenState; readonly snapshot?: IAxisSnapshot | undefined; readonly actions?: IProjectActions | undefined }) {
+/** The workspace ids a module route may name: the snapshot's workspace keys (never a project id). */
+export const workspacesOf = (snapshot: IAxisSnapshot | undefined): ReadonlySet<string> => new Set((snapshot?.entries ?? []).map((e) => e.key));
+
+/** The modules a route screen may show: the host and the routes it may name. */
+export interface IRouteModules {
+  readonly host: ModuleHost;
+  readonly routes: ModuleRouteTable;
+}
+
+export function RouteScreen({ route, screen, snapshot, modules, actions }: { readonly route: RouteId; readonly screen: IAxisScreenState; readonly snapshot?: IAxisSnapshot | undefined; readonly modules?: IRouteModules | undefined; readonly actions?: IProjectActions | undefined }) {
+  const moduleRoute = modules === undefined ? undefined : moduleRouteOf(route, modules.routes);
+  if (route.startsWith("m/") && (moduleRoute === undefined || modules === undefined)) return <CoreScreen route="home" screen={screen} snapshot={snapshot} actions={actions} />;
+  if (moduleRoute !== undefined && modules !== undefined && (screen.kind === "ready" || screen.kind === "empty")) {
+    // Keyed by the route: another module or suffix is a new screen, with its own state and its own error boundary.
+    return <ModuleScreen key={`${moduleRoute.moduleId}/${moduleRoute.suffix}/${moduleRoute.workspaceId ?? ""}`} host={modules.host} route={moduleRoute} workspaces={workspacesOf(snapshot)} />;
+  }
+  return <CoreScreen route={moduleRoute === undefined ? (route as NavRouteId) : "home"} screen={screen} snapshot={snapshot} actions={actions} />;
+}
+
+function CoreScreen({ route, screen, snapshot, actions }: { readonly route: NavRouteId; readonly screen: IAxisScreenState; readonly snapshot?: IAxisSnapshot | undefined; readonly actions?: IProjectActions | undefined }) {
   switch (screen.kind) {
     case "loading":
       return <LoadingState what={route} />;

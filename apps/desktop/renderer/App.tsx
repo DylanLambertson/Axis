@@ -12,6 +12,9 @@ import { Frame } from "./frame/Frame.js";
 import { Gallery } from "./frame/Gallery.js";
 import { RouteScreen } from "./frame/Screens.js";
 import { useDaemon } from "./data/useDaemon.js";
+import { MODULES } from "./modules.js";
+import { useModules } from "./modules/useModules.js";
+import type { ModuleEntry } from "@axis/shell-sdk";
 import { announcementOf, useProjectActions } from "./projects/useProjectActions.js";
 import { NAV_ROUTES, hashOf, routeOf, routeTitle, type RouteId } from "./frame/routes.js";
 
@@ -30,6 +33,8 @@ export interface AppProps {
   readonly client?: IAxisDaemonClient;
   /** A notice shown above every screen, such as the development entry's "sample data" line. */
   readonly banner?: IAxisNotice;
+  /** The module table: the app's own (renderer/modules.ts) unless a test passes another. */
+  readonly modules?: readonly ModuleEntry[];
   /** The project actions' client over the one bridge (main.tsx); none without a preload. */
   readonly projects?: AxisOwnProjectClient | undefined;
 }
@@ -51,7 +56,12 @@ const ACTIVITY: Readonly<Record<string, string>> = {
 };
 
 export function App(props: AppProps) {
-  const [route, setRoute] = useState<RouteId>(routeOf(props.initialHash));
+  const platformEarly: Platform = props.isMac ? "mac" : "other";
+  const registryEarly = useMemo(() => props.commands ?? new CommandRegistry(platformEarly), [props.commands, platformEarly]);
+  const modules = useModules(props.modules ?? MODULES, props.client, registryEarly, (path) => {
+    if (typeof window !== "undefined") window.location.hash = `#/${path}`;
+  });
+  const [route, setRoute] = useState<RouteId>(routeOf(props.initialHash, modules.routes));
   const daemon = useDaemon(props.client);
   const status = props.client === undefined ? props.status : daemon.status;
   const snapshot = props.client === undefined ? props.snapshot : daemon.snapshot;
@@ -66,19 +76,19 @@ export function App(props: AppProps) {
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    const onHash = () => setRoute(routeOf(window.location.hash));
+    const onHash = () => setRoute(routeOf(window.location.hash, modules.routes));
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
-  }, []);
+  }, [modules.routes]);
 
-  const title = route === "home" ? "Project home" : routeTitle(route);
+  const title = route === "home" ? "Project home" : routeTitle(route, modules.routes);
   const navigate = (next: RouteId) => {
     if (typeof window !== "undefined") window.location.hash = hashOf(next);
     setRoute(next);
   };
 
   const platform: Platform = props.isMac ? "mac" : "other";
-  const registry = useMemo(() => props.commands ?? new CommandRegistry(platform), [props.commands, platform]);
+  const registry = registryEarly;
   const [paletteOpen, setPaletteOpen] = useState(false);
   const isOpen = useRef(false);
   const opener = useRef<Element | null>(null);
@@ -135,10 +145,11 @@ export function App(props: AppProps) {
         notices={[...(props.banner === undefined ? [] : [props.banner]), ...(route === "states" ? [] : screen.notices)]}
         announcement={announcementOf(title, actions)}
         onNavigate={navigate}
+        moduleItems={modules.navItems}
         palette={{ keys: chordKeys(PALETTE_CHORD, platform), aria: chordAria(PALETTE_CHORD, platform), onOpen: openPalette }}
         inert={paletteOpen}
       >
-        {route === "states" ? <Gallery isMac={props.isMac} /> : <RouteScreen route={route} screen={screen} snapshot={snapshot} actions={actions} />}
+        {route === "states" ? <Gallery isMac={props.isMac} /> : <RouteScreen route={route} screen={screen} snapshot={snapshot} modules={modules} actions={actions} />}
       </Frame>
       {paletteOpen && <CommandPalette commands={commands} platform={platform} onClose={closePalette} onRun={(id) => (chosen.current = id)} />}
     </>

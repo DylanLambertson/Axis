@@ -26,7 +26,7 @@ const BLOB_NAME = /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{22})\.blob$/;
 const TEMP_NAME = /^\.axis-swap-[0-9a-f]{16}(?:[0-9a-f]{16})?\.tmp$/;
 const ROOT_ID = "backups";
 
-export type StoreReason = "unavailable" | "too_large" | "busy" | "backup_missing" | "cancelled";
+export type StoreReason = "unavailable" | "too_large" | "busy" | "backup_missing" | "cancelled" | "lock_lost";
 export class StoreRefusal extends Error {
   constructor(readonly reason: StoreReason) {
     super("the backup store refused the call");
@@ -51,12 +51,17 @@ export interface BackupStore {
   remove(operationId: string, fileId: string): Promise<void>;
   /**
    * Deletes exact-pattern blobs whose operation is not live, and exact-pattern temporary files, in batches. Cancellable.
-   * Startup only: refused `busy` once any other call has been made on this store, or once a sweep has completed (a
-   * cancelled sweep may be run again), and every other call is refused while it runs. So no blob whose put has resolved
-   * but whose journal row is not yet committed can be taken for an orphan.
+   * Startup only: refused `busy` once any other call has been admitted on this store, or once a sweep has completed, and
+   * every other call is refused while it runs. So no blob whose put has resolved but whose journal row is not yet committed
+   * can be taken for an orphan. A cancelled or failed sweep may run again ONLY until another call is admitted; after that
+   * sweep() answers `busy` for good and the state stays `cancelled` or `failed`. DC-4c's startup therefore sweeps FIRST and
+   * treats any state but `done` as the store being unavailable.
    */
   sweep(isLive: (operationId: string) => boolean, signal?: AbortSignal): Promise<{ readonly removed: number }>;
-  /** A snapshot of the startup sweep's state. DC-4f's serving predicate requires `done`; a cancelled or failed sweep may run again. */
+  /**
+   * A snapshot of the startup sweep's state. DC-4f's serving predicate requires `done`, and that the store is still live
+   * (its lock held): a lost lock stops every call, `lock_lost`.
+   */
   sweepState(): SweepState;
   /** The logical bytes (file sizes) of every blob, by operation (orphans included until they are swept). */
   usage(signal?: AbortSignal): Promise<ReadonlyMap<string, number>>;
@@ -112,7 +117,11 @@ function copyOf(bytes: unknown, max: number): Uint8Array | "too_large" | undefin
   }
 }
 
-/** Creates (0700) and verifies the store's directory, then holds it open as the anchor of every later lookup. */
+/**
+ * Creates (0700) and verifies the store's directory, then holds it open as the anchor of every later lookup. `dataDir`
+ * must be its own real path (no link in any component, no `.` or `..`): the daemon's wiring passes the real path of its
+ * data directory, and anything else is refused `unavailable`.
+ */
 export async function openBackupStore(dataDir: string, o: BackupStoreOptions): Promise<BackupStore> {
   if (o.platform !== "linux" || process.platform !== "linux" || o.uid === undefined) return refuse("unavailable");
   const lock = o.lock;
@@ -122,6 +131,7 @@ export async function openBackupStore(dataDir: string, o: BackupStoreOptions): P
   const real = await realpath(dataDir).catch(() => refuse("unavailable"));
   if (real !== dataDir) return refuse("unavailable");
   if ((await realpath(dirname(lock.path)).catch(() => "")) !== real) return refuse("unavailable");
+  if (!lock.held) return refuse("lock_lost"); // released during the awaits above: no claim is taken
   // Claimed synchronously, keyed by the real path (an alias of one directory is that directory), released on a failed open.
   const key = join(real, STORE_DIR);
   if (openDirs.has(key)) return refuse("unavailable");
@@ -160,7 +170,7 @@ async function openVerified(dataDir: string, o: BackupStoreOptions, uid: number,
   const anchor: RootAnchor = {
     fd: handle.fd,
     id: `${st.dev}:${st.ino}`,
-    live: () => !closed,
+    live: () => !closed && lock.held, // the broker re-checks this at every step of a write, a read and an overwrite
     enter: () => {
       pending++;
       let done = false;
@@ -189,21 +199,31 @@ async function openVerified(dataDir: string, o: BackupStoreOptions, uid: number,
   };
   /** One store operation: refused once closing, counted as pending, through the semaphore, every error a closed reason. */
   const run = <T>(fn: () => Promise<T>, exclusive = false): Promise<T> => {
-    if (closing !== undefined || !lock.held) return Promise.reject(new StoreRefusal("unavailable"));
+    if (closing !== undefined) return Promise.reject(new StoreRefusal("unavailable"));
+    if (!lock.held) return Promise.reject(new StoreRefusal("lock_lost"));
     if (sweeping || (exclusive && (started || swept))) return Promise.reject(new StoreRefusal("busy"));
     if (exclusive) sweeping = true;
     else started = true;
     const leave = anchor.enter();
     return gate(fn)
       .catch((e: unknown) => {
-        if (e instanceof StoreRefusal) throw e;
-        if (e instanceof BrokerError && e.reason === "aborted") throw new StoreRefusal("cancelled");
-        throw new StoreRefusal("unavailable");
+        throw closedReason(e);
       })
       .finally(() => {
         if (exclusive) sweeping = false;
         leave();
       });
+  };
+  /** Every error leaving a call as a closed reason: a lost lock first, whatever step noticed it. */
+  const closedReason = (e: unknown): StoreRefusal => {
+    if (!lock.held) return new StoreRefusal("lock_lost");
+    if (e instanceof StoreRefusal) return e;
+    if (e instanceof BrokerError && e.reason === "aborted") return new StoreRefusal("cancelled");
+    return new StoreRefusal("unavailable");
+  };
+  /** Before every destructive step that does not go through the broker (an unlink): the lock still held. */
+  const stillHeld = (): void => {
+    if (!lock.held) refuse("lock_lost");
   };
   /** A call with a bad argument is a rejected promise, never a synchronous throw. */
   const checked = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -252,7 +272,7 @@ async function openVerified(dataDir: string, o: BackupStoreOptions, uid: number,
           sweepState = "done";
           return r;
         } catch (e) {
-          sweepState = e instanceof StoreRefusal && e.reason === "cancelled" ? "cancelled" : "failed";
+          sweepState = closedReason(e).reason === "cancelled" ? "cancelled" : "failed"; // a lost lock is failed, never done
           throw e;
         }
       }, true);
@@ -334,6 +354,7 @@ async function openVerified(dataDir: string, o: BackupStoreOptions, uid: number,
         await file.close().catch(() => undefined);
       }
     }
+    stillHeld();
     await (fs.unlink as NonNullable<BrokerFs["unlink"]>)(`${base}/${name}`).catch((e: unknown) => {
       if (code(e) !== "ENOENT") throw e;
     });
@@ -353,7 +374,9 @@ async function openVerified(dataDir: string, o: BackupStoreOptions, uid: number,
     try {
       let batch: string[] = [];
       const flush = async (): Promise<void> => {
+        stillHeld(); // per batch, and again before each unlink: a daemon that lost its lock deletes nothing more
         for (const n of batch) {
+          stillHeld();
           const at = await lstat(`${base}/${n}`).catch(() => undefined);
           if (at === undefined || !at.isFile()) continue; // never a link or a directory
           await (fs.unlink as NonNullable<BrokerFs["unlink"]>)(`${base}/${n}`).then(() => void removed++, () => undefined);
