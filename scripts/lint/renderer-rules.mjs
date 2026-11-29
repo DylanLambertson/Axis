@@ -156,7 +156,8 @@ export function scanPortReach(file, text) {
     // The global object only as the object of a member read: as any other value (an argument, an element, a property
     // value, a default, a branch, the right side of any assignment) it could reach the rules under another name.
     if ((ts.isIdentifier(n) || keyOf(n) !== undefined) && (!ts.isIdentifier(n) || (isValueUse(n) && !inType(n))) && g.is(n) && !memberObject(n) && !(ts.isCallExpression(outer(n)) && outer(n).arguments.includes(wrapped(n)) && mayHoldWindow(file, outer(n)))) flag(n, "the global object used as a value");
-    // `this` outside a method is the global object in sloppy code (the renderer bundle is a classic script).
+    // `this` outside a method is the global object in sloppy code. The renderer bundle is an ES module now (strict, so
+    // `this` there is undefined), but a source file may still be loaded another way, so the rule stays.
     if (n.kind === ts.SyntaxKind.ThisKeyword && sloppyThis(n)) flag(n, "this outside a method or class");
     // Ambient declarations: erased at build time, they would only hide a page name from these rules.
     if ((ts.isVariableDeclaration(n) || ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n) || ts.isModuleDeclaration(n)) && n.name !== undefined && ts.isIdentifier(n.name) && PROTECTED.has(n.name.text) && isAmbient(n)) flag(n, `an ambient declaration of ${n.name.text}`);

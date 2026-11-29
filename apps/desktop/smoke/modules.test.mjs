@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // The ESM renderer in the real Electron (OS-7): a page built with the product's renderer options (scripts/bundle.mjs
 // rendererBuildOptions) and served with the product's own index.html loads its entry as a module script and a split chunk
-// by dynamic import, both as a file and through the axis-app scheme with its header CSP, with no CSP or Trusted Types
+// by static and dynamic import, both as a file and through the axis-app scheme in the product's hardened session (its
+// handler, header CSP, permission policy and request filter, as packaged), with no CSP or Trusted Types
 // report. Like the other smoke tests it needs the Electron runtime and a display, so it runs with `npm run smoke --workspace
 // @axis/desktop` (CI: xvfb-run), not in `npm test`.
 import { test } from "node:test";
@@ -27,20 +28,23 @@ test("a module entry and its split chunk load as a file and through the axis-app
     const src = join(work, "src");
     const out = join(work, "page");
     mkdirSync(src, { recursive: true });
-    writeFileSync(join(src, "lazy.js"), 'export const value = "chunk";\n');
-    writeFileSync(join(src, "main.js"), 'import("./lazy.js").then((m) => { document.title = `AXIS_MODULE_OK:${m.value}`; }, () => { document.title = "AXIS_MODULE_FAILED"; });\n');
+    // The entry imports a shared chunk statically (so a classic script tag would be a SyntaxError and set no title) and the
+    // lazy chunk dynamically, which imports the shared one too.
+    writeFileSync(join(src, "shared.js"), 'export const shared = "shared";\n');
+    writeFileSync(join(src, "lazy.js"), 'import { shared } from "./shared.js";\nexport const value = `chunk+${shared}`;\n');
+    writeFileSync(join(src, "main.js"), 'import { shared } from "./shared.js";\ndocument.documentElement.dataset.shared = shared;\nimport("./lazy.js").then((m) => { document.title = `AXIS_MODULE_OK:${m.value}`; }, () => { document.title = "AXIS_MODULE_FAILED"; });\n');
     await build({ ...rendererBuildOptions(out, join(src, "main.js")), logLevel: "silent" });
     copyFileSync(join(appDir, "renderer", "index.html"), join(out, "index.html"));
     copyFileSync(join(appDir, "renderer", "shell.css"), join(out, "shell.css"));
     const chunks = readdirSync(join(out, "chunks"));
-    assert.equal(chunks.length, 1, "the dynamic import is its own chunk file");
-    assert.doesNotMatch(readFileSync(join(out, "renderer.js"), "utf8"), /"chunk"/, "the chunk's code is not in the entry");
+    assert.equal(chunks.filter((c) => c.endsWith(".js")).length, 2, "the lazy and the shared module are each a chunk file");
+    assert.doesNotMatch(readFileSync(join(out, "renderer.js"), "utf8"), /chunk\+/, "the lazy chunk's code is not in the entry");
     assert.match(readFileSync(join(out, "index.html"), "utf8"), /<script type="module" src="\.\/renderer\.js"><\/script>/);
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     const userData = join(work, "profile");
     const text = await new Promise((resolve, reject) => {
-      const child = spawn(electron, [`--user-data-dir=${userData}`, probe, out], { env, stdio: ["ignore", "pipe", "pipe"], cwd: appDir });
+      const child = spawn(electron, [`--user-data-dir=${userData}`, probe, join(appDir, "dist", "tsc", "main", "hardening.js"), out], { env, stdio: ["ignore", "pipe", "pipe"], cwd: appDir });
       let stdout = "";
       let stderr = "";
       child.stdout.on("data", (d) => (stdout += d));
@@ -53,10 +57,10 @@ test("a module entry and its split chunk load as a file and through the axis-app
     const r = JSON.parse(line.slice(MARKER.length));
     assert.equal(r.error, undefined, r.error);
     assert.match(r.file.url, /^file:\/\/.*\/index\.html$/);
-    assert.equal(r.file.title, "AXIS_MODULE_OK:chunk", "the chunk loaded as a file");
+    assert.equal(r.file.title, "AXIS_MODULE_OK:chunk+shared", "the chunks loaded as a file");
     assert.deepEqual(r.file.reports, []);
     assert.equal(r.scheme.url, "axis-app://shell/index.html");
-    assert.equal(r.scheme.title, "AXIS_MODULE_OK:chunk", "the chunk loaded through the axis-app scheme");
+    assert.equal(r.scheme.title, "AXIS_MODULE_OK:chunk+shared", "the chunks loaded through the axis-app scheme");
     assert.deepEqual(r.scheme.reports, []);
   } finally {
     rmSync(work, { recursive: true, force: true });

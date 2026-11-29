@@ -2,9 +2,9 @@
 // The bundle (scripts/bundle.mjs, run by the test script before this): what dist/app holds and what each bundle reaches.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -227,27 +227,67 @@ test("the test-only check fails for each way the conformance list could reach a 
   assert.deepEqual(testOnlyInputs(clean.metafile), [], "the production subpath alone passes");
 });
 
-test("the renderer is an ES module with code splitting: the page loads it as a module script and a dynamic import is its own chunk", async () => {
+/** Every file under `dir`, relative and sorted. */
+function listFiles(dir, base = dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? listFiles(join(dir, e.name), base) : [relative(base, join(dir, e.name)).split(sep).join("/")])).sort();
+}
+
+/** A page that needs module semantics: a static import of a shared chunk and a dynamic import of a lazy one. */
+async function splitFixture(work, lazyName = "lazy") {
   const { rendererBuildOptions } = await import("../scripts/bundle.mjs");
+  const src = join(work, "src");
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, "shared.js"), 'export const shared = "shared-text";\n');
+  writeFileSync(join(src, `${lazyName}.js`), 'import { shared } from "./shared.js";\nexport const value = `only-in-the-chunk:${shared}`;\n');
+  writeFileSync(join(src, "main.js"), `import { shared } from "./shared.js";\nconsole.log(shared);\nimport("./${lazyName}.js").then((m) => console.log(m.value));\n`);
+  return build({ ...rendererBuildOptions(join(work, "page"), join(src, "main.js")), logLevel: "silent" });
+}
+
+test("the shipped files are exactly these (the same list as the classic-script build): the renderer is renderer.js, its legal file, the page and its style, and no chunk yet", () => {
+  assert.deepEqual(listFiles(out).filter((f) => f !== "LICENSES.chromium.html"), [
+    "THIRD-PARTY-NOTICES.txt",
+    "daemon-entry.cjs",
+    "daemon.cjs",
+    "main.cjs",
+    "preload.cjs",
+    "pty-entry.cjs",
+    "pty.cjs",
+    "renderer/index.html",
+    "renderer/renderer.js",
+    "renderer/renderer.js.LEGAL.txt",
+    "renderer/shell.css",
+  ]);
+});
+
+test("the renderer is an ES module with code splitting: the page loads it as a module script and a dynamic import is its own chunk", async () => {
+  const { unservableRendererFiles } = await import("../scripts/bundle.mjs");
   const html = readFileSync(join(out, "renderer", "index.html"), "utf8");
   assert.match(html, /<script type="module" src="\.\/renderer\.js"><\/script>/);
   assert.equal(html.match(/<script\b/g)?.length, 1, "one script element, no inline script");
-  const outputs = Object.keys(meta.renderer.outputs).map((o) => o.split("\\").join("/"));
-  assert.ok(outputs.some((o) => o.endsWith("renderer/renderer.js")), "the entry keeps its name");
-  assert.deepEqual(outputs.filter((o) => o.includes("/chunks/")), [], "the product has no dynamic import yet, so no chunk");
+  assert.deepEqual(unservableRendererFiles(meta.renderer, join(out, "renderer")), [], "every product file passes the app scheme handler");
   const work = mkdtempSync(join(tmpdir(), "axis-renderer-split-"));
   try {
-    const src = join(work, "src");
-    mkdirSync(src, { recursive: true });
-    writeFileSync(join(src, "lazy.js"), 'export const value = "only-in-the-chunk";\n');
-    writeFileSync(join(src, "main.js"), 'import("./lazy.js").then((m) => console.log(m.value));\n');
-    const r = await build({ ...rendererBuildOptions(join(work, "page"), join(src, "main.js")), logLevel: "silent" });
-    const files = Object.keys(r.metafile.outputs).map((o) => o.split("\\").join("/"));
-    const chunk = files.filter((f) => /\/chunks\/lazy-[A-Z0-9]+\.js$/.test(f));
-    assert.equal(chunk.length, 1, files.join(", "));
-    assert.doesNotMatch(readFileSync(join(work, "page", "renderer.js"), "utf8"), /only-in-the-chunk/, "the chunk's code is not in the entry");
-    assert.match(readFileSync(join(work, "page", "renderer.js"), "utf8"), /import\("\.\/chunks\/lazy-[A-Z0-9]+\.js"\)/, "the entry loads it by a relative dynamic import");
-    assert.equal(r.metafile.outputs[Object.keys(r.metafile.outputs).find((o) => o.endsWith("renderer.js"))].entryPoint !== undefined, true);
+    const r = await splitFixture(work);
+    const files = listFiles(join(work, "page")).filter((f) => !f.endsWith(".LEGAL.txt"));
+    assert.equal(files.filter((f) => /^chunks\/lazy-[A-Z0-9]+\.js$/.test(f)).length, 1, files.join(", "));
+    assert.equal(files.filter((f) => /^chunks\/chunk-[A-Z0-9]+\.js$/.test(f)).length, 1, "the shared module is its own chunk");
+    const entry = readFileSync(join(work, "page", "renderer.js"), "utf8");
+    assert.doesNotMatch(entry, /only-in-the-chunk/, "the lazy chunk's code is not in the entry");
+    assert.match(entry, /import\("\.\/chunks\/lazy-[A-Z0-9]+\.js"\)/, "the entry loads it by a relative dynamic import");
+    assert.match(entry, /from"\.\/chunks\/chunk-[A-Z0-9]+\.js"/, "and imports the shared chunk statically: it needs a module script");
+    assert.deepEqual(unservableRendererFiles(r.metafile, join(work, "page")), []);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("a chunk the app scheme would refuse is caught: a source file name the handler does not serve", async () => {
+  const { unservableRendererFiles } = await import("../scripts/bundle.mjs");
+  const work = mkdtempSync(join(tmpdir(), "axis-renderer-refused-"));
+  try {
+    const r = await splitFixture(work, "_internal");
+    const refused = unservableRendererFiles(r.metafile, join(work, "page"));
+    assert.ok(refused.some((f) => /^chunks\/_internal-[A-Z0-9]+\.js$/.test(f)), refused.join(", "));
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

@@ -6,7 +6,8 @@
 //   node scripts/bundle.mjs [--out <dir>] [--smoke] [--dev]   (--dev: the development bundle in dist/dev-app)
 import { build } from "esbuild";
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { resolveAppPath } from "@axis/desktop-main";
 import { fileURLToPath } from "node:url";
 
 export const appDir = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -46,6 +47,18 @@ export function rendererBuildOptions(outdir, entry) {
   };
 }
 
+/**
+ * The renderer output files the app scheme handler would refuse to serve (its segment and MIME allow-lists), relative to the
+ * renderer directory. A chunk's name comes from its source file's name, so a file named `_x.js` or with a `$`, `~` or a space
+ * would build, then fail to load as `axis-app://shell/chunks/...`; the build refuses that instead.
+ */
+export function unservableRendererFiles(metafile, rendererDir) {
+  return Object.keys(metafile.outputs)
+    .map((o) => relative(rendererDir, resolve(appDir, o)).split(sep).join("/"))
+    .filter((rel) => !resolveAppPath(`axis-app://shell/${rel}`, "GET").ok)
+    .sort();
+}
+
 /** Builds everything into `out`; returns esbuild's metafiles by bundle name. */
 /**
  * `smoke`: the smoke bundle, whose main holds the smoke modes (main/smoke-modes.ts) behind `__AXIS_SMOKE_BUILD__`. Every other
@@ -71,6 +84,8 @@ export async function bundle(out = join(appDir, "dist", "app"), { smoke = false,
     meta[`${name}Entry`] = (await build({ ...node, entryPoints: [join(appDir, dir, `${name}-entry.ts`)], outfile: join(out, `${name}-entry.cjs`) })).metafile;
   }
   meta.renderer = (await build(rendererBuildOptions(join(out, "renderer"), join(appDir, "renderer", dev ? "dev-main.tsx" : "main.tsx")))).metafile;
+  const unservable = unservableRendererFiles(meta.renderer, join(out, "renderer"));
+  if (unservable.length > 0) throw new Error(`bundle: the app scheme would refuse ${unservable.join(", ")}; rename the source files`);
   copyFileSync(join(appDir, "renderer", "index.html"), join(out, "renderer", "index.html"));
   copyFileSync(join(appDir, "renderer", "shell.css"), join(out, "renderer", "shell.css"));
   copyFileSync(join(appDir, "THIRD-PARTY-NOTICES.txt"), join(out, "THIRD-PARTY-NOTICES.txt"));
