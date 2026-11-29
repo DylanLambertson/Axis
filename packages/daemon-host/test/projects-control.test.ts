@@ -328,7 +328,7 @@ test("OS-3b: a .git swapped between main's dialog and the write (same path, new 
 
 test("OS-3b: an old sender without gitDirId is refused by the schema, never accepted unchecked", async () => {
   const { inboundMessageSchema } = await import("../src/index.js");
-  // N2: the wire's bound is the journal's (30 digits a part).
+  // The wire's bound is the journal's (30 digits a part).
   const reg = (gitDirId: string) => inboundMessageSchema.safeParse({ type: "projects.register", requestId: "r1", path: "/r", commonDir: "/r/.git", gitDirId, trusted: true }).success;
   assert.equal(reg(`${"9".repeat(30)}:${"9".repeat(30)}`), true);
   assert.equal(reg(`${"9".repeat(31)}:1`), false);
@@ -339,7 +339,7 @@ test("OS-3b: an old sender without gitDirId is refused by the schema, never acce
   assert.equal(inboundMessageSchema.safeParse({ type: "projects.trust", requestId: "r3", projectId: "p1", path: "/r", gitDirId: "1:2", trusted: false }).success, false, "a revoke with a binding");
 });
 
-test("OS-3b N3: a described answer outside its schema's bounds is answered E_UNAVAILABLE, never dropped (main never waits it out)", async () => {
+test("OS-3b: a described answer outside its schema's bounds is answered E_UNAVAILABLE, never dropped (main never waits it out)", async () => {
   const sent: Record<string, unknown>[] = [];
   const pc = createProjectControl({
     journal: { getProject: () => ({ id: "p-1", displayName: "x".repeat(10_000), path: "/r", trusted: true }) } as never,

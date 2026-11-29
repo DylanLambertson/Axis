@@ -74,7 +74,7 @@ test("the registrar wraps a gated method's hook with the pre-check FIRST, and re
   assert.equal(registered.at(-1)!.content!["delete"], other, "P5: a method that is not trust-gated is untouched");
 });
 
-test("M1: a journal or registry that throws during the pre-check refuses untrusted, and the method's hook never runs", () => {
+test("a journal or registry that throws during the pre-check refuses untrusted, and the method's hook never runs", () => {
   const throwing = (where: "project" | "registry" | "scope") => {
     const { d } = deps();
     const j = d.journal as unknown as Record<string, unknown>;
@@ -94,14 +94,14 @@ test("M1: a journal or registry that throws during the pre-check refuses untrust
   return assert.rejects(Promise.resolve().then(() => (registered[0]!["push"] as (c: unknown, p: unknown) => unknown)({ identity: W }, { workspaceId: "ws1" })), untrusted).then(() => assert.equal(ran, 0, "no lock, no digest, no challenge"));
 });
 
-test("N1: a task or workspace whose project row is gone passes the pre-check (the handler refuses it)", () => {
+test("a task or workspace whose project row is gone passes the pre-check (the handler refuses it)", () => {
   const { d } = deps();
   (d.journal as unknown as Record<string, unknown>)["getProject"] = () => undefined;
   precheck(d, "axis.git/1.push", W, { workspaceId: "ws1" });
   precheck(d, "axis.tasks/1.start", W, { taskId: "t1", worker: "a1" });
 });
 
-test("M2: the pre-check runs again inside the method's lock: a revoke while the lock was awaited refuses before the digest", async () => {
+test("the pre-check runs again inside the method's lock: a revoke while the lock was awaited refuses before the digest", async () => {
   const revoked = { now: false };
   const registered: Array<Record<string, ApprovalContentHook> | undefined> = [];
   const inner: HandlerRegistrar = { register: (_c, _v, _h, options) => void registered.push(options?.content as Record<string, ApprovalContentHook> | undefined) };
