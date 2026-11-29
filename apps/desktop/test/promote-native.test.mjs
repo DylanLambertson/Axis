@@ -1,120 +1,246 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-// OS-3p P3: the promotion of the first Linux build (scripts/promote-native.mjs), against a fake `gh` and `git`. Mutants:
-// scripts/mutation/os-3p-promote.mjs.
+// OS-3p P3: the promotion of the first Linux build (scripts/promote-native.mjs), against a fake `gh` that answers as the GitHub
+// API, the run log, the artifact download and the release download do. Mutants: scripts/mutation/os-3p-promote.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ARTIFACT, RELEASE, WORKFLOW, prepare, verifyAsset } from "../scripts/promote-native.mjs";
+import { createHash } from "node:crypto";
+import { ARTIFACT, JOB, RELEASE, REPO, WORKFLOW, WORKFLOW_PATH, parseArgs, prepare, promotedText, verifyAsset } from "../scripts/promote-native.mjs";
 import { NativeInputError } from "../scripts/native-stage.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const MANIFEST = join(here, "..", "native", "node-pty.manifest.json");
-const IMAGE = "docker.io/library/buildpack-deps@sha256:b765161432055d7be460cd148fd0b04e2ccafde49235e0e81bf95abc08295f1b";
+const REAL = JSON.parse(readFileSync(MANIFEST, "utf8"));
+const LOCK = JSON.parse(readFileSync(join(here, "..", "..", "..", "package-lock.json"), "utf8"));
+const IMAGE = `${REAL.build.image}@${REAL.build.digest}`;
 const refused = (re) => (e) => e instanceof NativeInputError && re.test(e.message);
-const sha = (s) => (async () => (await import("node:crypto")).createHash("sha256").update(s).digest("hex"))();
+const sha = (s) => createHash("sha256").update(s).digest("hex");
 const C1 = "a".repeat(40);
 const C2 = "b".repeat(40);
+const lockOf = (edit = () => {}) => {
+  const l = { packages: { "node_modules/node-pty": { ...LOCK.packages["node_modules/node-pty"] }, "node_modules/node-addon-api": { ...LOCK.packages["node_modules/node-addon-api"] } } };
+  edit(l);
+  return JSON.stringify(l);
+};
+const runOf = (id, commit, edit = {}) => ({ id: Number(id), path: WORKFLOW_PATH, name: WORKFLOW, head_repository: { full_name: REPO }, event: "push", head_branch: "main", status: "completed", conclusion: "success", run_attempt: 1, head_sha: commit, ...edit });
+const line = (s) => `${JOB}\tBuild node-pty in the pinned image, offline\t2026-11-29T20:39:53.3593272Z ${s}`;
 
-async function rig(t, over = {}) {
+function rig(t, over = {}) {
   const root = mkdtempSync(join(tmpdir(), "axis-promote-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const manifestPath = join(root, "manifest.json");
   cpSync(MANIFEST, manifestPath);
+  const lockPath = join(root, "package-lock.json");
+  writeFileSync(lockPath, lockOf());
   const node = over.node ?? { "1001": "the module", "1002": "the module" };
   const log = { "1001": "log one", "1002": "log two" };
-  const runs = {
-    "1001": { databaseId: 1001, event: "push", headBranch: "main", headSha: C1, status: "completed", conclusion: "success", workflowName: WORKFLOW },
-    "1002": { databaseId: 1002, event: "push", headBranch: "main", headSha: C2, status: "completed", conclusion: "success", workflowName: WORKFLOW },
-    ...over.runs,
-  };
+  const runs = { "1001": runOf("1001", C1), "1002": runOf("1002", C2), ...over.runs };
   const calls = [];
   const gh = async (args) => {
     calls.push(args);
-    const id = args[2];
-    if (args[0] === "run" && args[1] === "view" && args[3] === "--json") return JSON.stringify(runs[id]);
-    if (args[0] === "run" && args[1] === "view" && args[3] === "--log") {
-      const printedNode = over.printed?.[id] ?? (await sha(node[id]));
-      return `native-build\tnative build: pty.node sha256 ${printedNode}\nnative-build\tnative build: log sha256 ${await sha(log[id])}\nnative-build\tnative build: image ${over.image ?? IMAGE}; tools {}\n`;
+    const [a0, a1] = args;
+    if (a0 === "api" && args.length === 2 && a1.startsWith(`repos/${REPO}/actions/runs/`)) return JSON.stringify(runs[a1.split("/").pop()]);
+    if (a0 === "api" && args.length === 2 && a1.startsWith(`repos/${REPO}/compare/main...`)) {
+      const c = a1.split("...")[1];
+      return JSON.stringify({ status: (over.onMain ?? { [C1]: "identical", [C2]: "behind" })[c] ?? "ahead" });
     }
-    if (args[0] === "run" && args[1] === "download") {
-      assert.deepEqual(args.slice(3, 5), ["--name", ARTIFACT]);
-      const dir = args[6];
-      (over.artifact ?? ((d) => { mkdirSync(join(d, "artifact")); writeFileSync(join(d, "artifact", "pty.node"), node[id]); writeFileSync(join(d, "build.log"), log[id]); }))(dir, id);
+    if (a0 === "api" && args[1] === "-H" && args[2] === "Accept: application/vnd.github.raw+json") {
+      const [path, ref] = args[3].replace(`repos/${REPO}/contents/`, "").split("?ref=");
+      if (path === "apps/desktop/native/node-pty.manifest.json") return over.manifestAt?.[ref] ?? readFileSync(MANIFEST, "utf8");
+      if (path === "package-lock.json") return over.lockAt?.[ref] ?? lockOf();
+    }
+    if (a0 === "api" && args.length === 2 && a1.startsWith(`repos/${REPO}/contents/`)) return JSON.stringify({ sha: a1.includes("build-native.mjs") ? "1".repeat(40) : "2".repeat(40) });
+    if (a0 === "run" && a1 === "view") {
+      assert.deepEqual(args.slice(3), ["-R", REPO, "--log"]);
+      const id = args[2];
+      return (over.log ?? ((id, std) => std))(id, [
+        line(`native build: pty.node sha256 ${over.printed?.[id] ?? sha(node[id])}`),
+        line(`native build: log sha256 ${sha(log[id])}`),
+        line(`native build: image ${over.image?.[id] ?? IMAGE}; tools ${JSON.stringify(over.tools?.[id] ?? REAL.build.tools)}`),
+      ].join("\n") + "\n");
+    }
+    if (a0 === "run" && a1 === "download") {
+      const id = args[2];
+      assert.deepEqual(args.slice(3, 7), ["-R", REPO, "--name", ARTIFACT]);
+      const d = args[8];
+      (over.artifact ?? ((d) => { mkdirSync(join(d, "artifact")); writeFileSync(join(d, "artifact", "pty.node"), node[id]); writeFileSync(join(d, "build.log"), log[id]); }))(d, id);
       return "";
     }
-    if (args[0] === "release" && args[1] === "download") {
-      writeFileSync(join(args[6], args[4]), over.asset ?? log["1001"]);
+    if (a0 === "release" && a1 === "download") {
+      assert.deepEqual([args[2], args[3], args[4], args[5]], [RELEASE, "-R", REPO, "--pattern"]);
+      (over.asset ?? ((d, name) => writeFileSync(join(d, name), log["1001"])))(args[8], args[6]);
       return "";
     }
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
-  const git = async (args) => ({ code: (over.onMain ?? [C1, C2]).includes(args[2]) ? 0 : 1 });
-  const go = (runIds = ["1001", "1002"]) => prepare({ manifestPath, attestationsDir: join(root, "attestations"), runIds, workDir: join(root, "work"), gh, git, repo: "owner/repo" });
-  return { root, manifestPath, calls, go, gh };
+  const workDir = join(root, "work");
+  const attestationsDir = join(root, "attestations");
+  const go = (runIds = ["1001", "1002"], dir = workDir) => prepare({ manifestPath, lockPath, attestationsDir, runIds, workDir: dir, gh });
+  const unchanged = (what) => {
+    assert.equal(readFileSync(manifestPath, "utf8"), readFileSync(MANIFEST, "utf8"), `${what}: the manifest is unchanged`);
+    assert.equal(existsSync(attestationsDir) && readdirSync(attestationsDir).length > 0, false, `${what}: no attestation`);
+  };
+  return { root, manifestPath, attestationsDir, workDir, calls, go, gh, unchanged };
 }
 
-test("two push runs to main with the same pty.node: the attestation binds each run AND commit, and linux-x64 is promoted to that hash", async (t) => {
-  const r = await rig(t);
+test("two push runs to main of distinct commits with the same inputs and pty.node: the whole attestation, and ONLY linux-x64 changes", async (t) => {
+  const r = rig(t);
   const out = await r.go();
-  const hash = await sha("the module");
-  assert.equal(out.attestationPath, join(r.root, "attestations", `linux-x64-${hash}.json`));
-  const a = JSON.parse(readFileSync(out.attestationPath, "utf8"));
-  assert.deepEqual(a.runs, [{ runId: "1001", commit: C1, logSha256: await sha("log one") }, { runId: "1002", commit: C2, logSha256: await sha("log two") }]);
-  assert.deepEqual([a.kind, a.platform, a.file, a.sha256, a.image], ["axis.native-build/1", "linux-x64", "build/Release/pty.node", hash, IMAGE]);
-  assert.deepEqual(a.archive, { release: RELEASE, asset: `linux-x64-${hash}-run-1001.log`, sha256: await sha("log one"), of: "run 1001's build.log" });
-  assert.deepEqual(JSON.parse(readFileSync(r.manifestPath, "utf8")).native["linux-x64"], [{ path: "build/Release/pty.node", sha256: hash }], "the only switch from unpromoted");
-  // The upload is printed for the owner, never run: no `gh release` call happened.
+  const hash = sha("the module");
+  const asset = `linux-x64-${hash}-run-1001.log`;
+  assert.equal(out.attestationPath, join(r.attestationsDir, `linux-x64-${hash}.json`));
+  assert.deepEqual(JSON.parse(readFileSync(out.attestationPath, "utf8")), {
+    kind: "axis.native-build/1", repository: REPO, workflow: WORKFLOW_PATH, platform: "linux-x64", file: "build/Release/pty.node", sha256: hash, image: IMAGE,
+    tools: REAL.build.tools, nodeRelease: REAL.builder.nodeRelease, headers: { file: REAL.headers.file, sha256: REAL.headers.sha256 },
+    package: { name: "node-pty", version: REAL.package.version, integrity: REAL.package.integrity },
+    runs: [
+      { runId: "1001", attempt: 1, commit: C1, logSha256: sha("log one"), buildScriptBlob: "1".repeat(40), workflowBlob: "2".repeat(40) },
+      { runId: "1002", attempt: 1, commit: C2, logSha256: sha("log two"), buildScriptBlob: "1".repeat(40), workflowBlob: "2".repeat(40) },
+    ],
+    archive: { release: RELEASE, asset, sha256: sha("log one"), of: "run 1001's build.log" },
+  });
+  const before = readFileSync(MANIFEST, "utf8");
+  const after = readFileSync(r.manifestPath, "utf8");
+  assert.equal(after, before.replace('    "linux-x64": "unpromoted"', `    "linux-x64": [\n      {\n        "path": "build/Release/pty.node",\n        "sha256": "${hash}"\n      }\n    ]`), "only linux-x64 changed, byte for byte");
+  assert.ok(after.includes("\\u00a75"), "the file's own escapes are kept");
+  // Nothing uploaded; every call names the canonical repository; the asset copy is the log under the asset's name.
   assert.ok(!r.calls.some((c) => c[0] === "release"), "nothing was uploaded");
-  assert.match(out.command[1], new RegExp(`^gh release upload ${RELEASE} --repo owner/repo '.+/run-1001/build.log#linux-x64-${hash}-run-1001.log'$`));
+  for (const c of r.calls) assert.ok(c.includes(REPO) || c.some((x) => x.startsWith(`repos/${REPO}/`)), `pinned: ${c.join(" ")}`);
+  assert.equal(readFileSync(join(r.workDir, asset), "utf8"), "log one");
+  assert.deepEqual(out.command, [
+    `gh release view ${RELEASE} -R ${REPO} >/dev/null 2>&1 || gh release create ${RELEASE} -R ${REPO} --latest=false --title "Native build records" --notes "Build logs of promoted native outputs (OS-3p)."`,
+    `gh release upload ${RELEASE} -R ${REPO} '${join(r.workDir, asset)}'`,
+  ]);
 });
 
-test("a pull request's run, another branch, a failed run, another workflow, or a commit not on main: refused", async (t) => {
-  for (const [what, over, re] of [
-    ["a pull request's run", { runs: { "1002": { databaseId: 1002, event: "pull_request", headBranch: "main", headSha: C2, status: "completed", conclusion: "success", workflowName: WORKFLOW } } }, /not a successful push to main/],
-    ["another branch", { runs: { "1002": { databaseId: 1002, event: "push", headBranch: "feat/x", headSha: C2, status: "completed", conclusion: "success", workflowName: WORKFLOW } } }, /not a successful push to main/],
-    ["a failed run", { runs: { "1002": { databaseId: 1002, event: "push", headBranch: "main", headSha: C2, status: "completed", conclusion: "failure", workflowName: WORKFLOW } } }, /not a successful push to main/],
-    ["another workflow", { runs: { "1002": { databaseId: 1002, event: "push", headBranch: "main", headSha: C2, status: "completed", conclusion: "success", workflowName: "CI" } } }, /not a successful push to main/],
-    ["a run id answering for another run", { runs: { "1002": { databaseId: 9, event: "push", headBranch: "main", headSha: C2, status: "completed", conclusion: "success", workflowName: WORKFLOW } } }, /not a successful push to main/],
-    ["a commit not on main", { onMain: [C1] }, /is not on origin\/main/],
+test("a run that is not a successful push to main of the workflow in the repository, or a commit not on main: refused", async (t) => {
+  for (const [what, edit, re, extra = {}] of [
+    ["a pull request's run", { event: "pull_request" }, /not a successful push to main/],
+    ["another branch", { head_branch: "feat/x" }, /not a successful push to main/],
+    ["a failed run", { conclusion: "failure" }, /not a successful push to main/],
+    ["another workflow file", { path: ".github/workflows/ci.yml" }, /not a successful push to main/],
+    ["the job's name, not the workflow's", { name: JOB }, /not a successful push to main/],
+    ["a fork's run", { head_repository: { full_name: "someone/Axis" } }, /not a successful push to main/],
+    ["a run id answering for another run", { id: 9 }, /not a successful push to main/],
+    ["no attempt number", { run_attempt: "1" }, /not a successful push to main/],
+    ["a commit that is an option", { head_sha: "--help" }, /not a commit hash/],
+    ["a commit ahead of main", {}, /is not on .*'s main/, { onMain: { [C1]: "identical" } }],
+    ["a commit diverged from main", {}, /is not on .*'s main/, { onMain: { [C1]: "identical", [C2]: "diverged" } }],
   ]) {
-    const r = await rig(t, over);
+    const r = rig(t, { runs: { "1002": runOf("1002", C2, edit) }, ...extra });
     await assert.rejects(r.go(), refused(re), what);
-    assert.equal(JSON.parse(readFileSync(r.manifestPath, "utf8")).native["linux-x64"], "unpromoted", `${what}: nothing promoted`);
-    assert.equal(existsSync(join(r.root, "attestations")), false, `${what}: no attestation`);
+    r.unchanged(what);
   }
 });
 
-test("two builds must agree, and each artifact must be what its run printed, read as regular files only", async (t) => {
+test("the run must have built exactly the promoted inputs: the manifest and lock at its commit, the logged image and tools", async (t) => {
+  const bump = JSON.stringify({ ...REAL, headers: { ...REAL.headers, sha256: "0".repeat(64) } }, null, 2);
+  for (const [what, over, re] of [
+    ["other headers in the manifest at the commit", { manifestAt: { [C2]: bump } }, /the manifest at .* is not the one promoted/],
+    ["another node-pty in the lock at the commit", { lockAt: { [C1]: lockOf((l) => (l.packages["node_modules/node-pty"].version = "1.0.0")) } }, /the lock at .* is not the one promoted/],
+    ["another image on the SECOND run only", { image: { "1002": `${REAL.build.image}@sha256:${"0".repeat(64)}` } }, /not the manifest's image/],
+    ["other tools logged", { tools: { "1002": { ...REAL.build.tools, make: "4.4" } } }, /other tools/],
+    ["a record line twice", { log: (id, std) => std + std }, /exactly once/],
+    ["a record line outside the build job", { log: (id, std) => std.replaceAll(`${JOB}\t`, "Other job\t") }, /exactly once/],
+  ]) {
+    const r = rig(t, over);
+    await assert.rejects(r.go(), refused(re), what);
+    r.unchanged(what);
+  }
+});
+
+test("two builds must agree, and each artifact is exactly what its run printed, read as regular files with no link on the path", async (t) => {
+  const mk = (fn) => (d, id) => { mkdirSync(join(d, "artifact")); fn(d, id); };
   for (const [what, over, re] of [
     ["two different outputs", { node: { "1001": "the module", "1002": "another module" } }, /disagree/],
-    ["an artifact that is not what the run printed", { printed: { "1001": "0".repeat(64) } }, /not the hash the run printed/],
-    ["a symlinked pty.node", { artifact: (d) => { mkdirSync(join(d, "artifact")); symlinkSync("/etc/hostname", join(d, "artifact", "pty.node")); writeFileSync(join(d, "build.log"), "log one"); } }, /not a regular file/],
-    ["a symlinked artifact directory", { artifact: (d) => { mkdirSync(join(d, "real")); writeFileSync(join(d, "real", "pty.node"), "the module"); symlinkSync("real", join(d, "artifact")); writeFileSync(join(d, "build.log"), "log one"); } }, /exactly build.log and artifact\/pty.node/],
+    ["a pty.node that is not what the run printed", { printed: { "1002": "0".repeat(64) } }, /pty.node is not the hash the run printed/],
+    ["a build.log that is not what the run printed", { artifact: mk((d) => { writeFileSync(join(d, "artifact", "pty.node"), "the module"); writeFileSync(join(d, "build.log"), "another log"); }) }, /build.log is not the hash the run printed/],
+    ["a symlinked pty.node", { artifact: mk((d) => { symlinkSync("/etc/hostname", join(d, "artifact", "pty.node")); writeFileSync(join(d, "build.log"), "log one"); }) }, /not a regular file/],
+    ["a symlinked build.log", { artifact: mk((d) => { writeFileSync(join(d, "artifact", "pty.node"), "the module"); symlinkSync("/etc/hostname", join(d, "build.log")); }) }, /not a regular file/],
+    ["a bare link as the artifact directory", { artifact: (d, id) => { const e = join(dirname(dirname(d)), `elsewhere-${id}`); mkdirSync(e); writeFileSync(join(e, "pty.node"), "the module"); symlinkSync(e, join(d, "artifact")); writeFileSync(join(d, "build.log"), id === "1001" ? "log one" : "log two"); } }, /exactly build.log and artifact\/pty.node/],
     ["a flat pty.node (not the job's layout)", { artifact: (d) => { writeFileSync(join(d, "pty.node"), "the module"); writeFileSync(join(d, "build.log"), "log one"); } }, /exactly build.log and artifact\/pty.node/],
-    ["an extra file", { artifact: (d) => { mkdirSync(join(d, "artifact")); writeFileSync(join(d, "artifact", "pty.node"), "the module"); writeFileSync(join(d, "artifact", "evil.node"), "x"); writeFileSync(join(d, "build.log"), "log one"); } }, /exactly build.log and artifact\/pty.node/],
-    ["another image", { image: "docker.io/library/buildpack-deps@sha256:" + "0".repeat(64) }, /not the manifest's image/],
+    ["an extra file", { artifact: mk((d) => { writeFileSync(join(d, "artifact", "pty.node"), "the module"); writeFileSync(join(d, "artifact", "evil.node"), "x"); writeFileSync(join(d, "build.log"), "log one"); }) }, /exactly build.log and artifact\/pty.node/],
+    ["an empty pty.node", { printed: { "1001": sha("") }, artifact: mk((d) => { writeFileSync(join(d, "artifact", "pty.node"), ""); writeFileSync(join(d, "build.log"), "log one"); }) }, /bounded size/],
+    ["a pty.node over 64 MiB", { artifact: mk((d) => { writeFileSync(join(d, "artifact", "pty.node"), ""); truncateSync(join(d, "artifact", "pty.node"), 64 * 1024 * 1024 + 1); writeFileSync(join(d, "build.log"), "log one"); }) }, /bounded size/],
   ]) {
-    const r = await rig(t, over);
+    const r = rig(t, over);
     await assert.rejects(r.go(), refused(re), what);
-    assert.equal(JSON.parse(readFileSync(r.manifestPath, "utf8")).native["linux-x64"], "unpromoted", `${what}: nothing promoted`);
+    r.unchanged(what);
   }
-  const r = await rig(t);
+  const r = rig(t);
   await assert.rejects(r.go(["1001"]), refused(/at least two runs/));
   await assert.rejects(r.go(["1001", "1001"]), refused(/the same run twice/));
   await assert.rejects(r.go(["1001", "../x"]), refused(/not a run id/));
+  const same = rig(t, { runs: { "1002": runOf("1002", C1) } });
+  await assert.rejects(same.go(), refused(/the same commit/), "two runs of one commit");
+  same.unchanged("two runs of one commit");
 });
 
-test("an already promoted platform is never re-promoted here; the archived log is verified against the attestation", async (t) => {
-  const r = await rig(t);
+test("the work directory is new and private; nothing is re-promoted or overwritten; a failed manifest write leaves nothing", async (t) => {
+  const r = rig(t);
+  mkdirSync(r.workDir);
+  await assert.rejects(r.go(), refused(/already exists/), "an existing work directory");
+  await assert.rejects(r.go(["1001", "1002"], join(r.root, "it's")), refused(/not a plain absolute path/), "a path the printed command would break on");
+  await assert.rejects(r.go(["1001", "1002"], "work"), refused(/not a plain absolute path/), "a relative path");
+  r.unchanged("refused work directories");
+  // An existing attestation is never overwritten (and the manifest is not touched).
+  const e = rig(t);
+  mkdirSync(e.attestationsDir);
+  writeFileSync(join(e.attestationsDir, `linux-x64-${sha("the module")}.json`), "older");
+  await assert.rejects(e.go(), (x) => x.code === "EEXIST");
+  assert.equal(readFileSync(e.manifestPath, "utf8"), readFileSync(MANIFEST, "utf8"));
+  // The manifest's temp file cannot be written: the attestation is removed again, so a retry starts clean.
+  const f = rig(t);
+  writeFileSync(join(dirname(f.manifestPath), `.node-pty.manifest.${process.pid}.tmp`), "in the way");
+  await assert.rejects(f.go(), (x) => x.code === "EEXIST");
+  f.unchanged("a failed manifest write");
+  // Promoted: never again from here.
+  const p = rig(t);
+  await p.go();
+  const n = p.calls.length;
+  await assert.rejects(p.go(["1001", "1002"], join(p.root, "work2")), refused(/^promotion: linux-x64 is already promoted/));
+  assert.equal(p.calls.length, n, "refused before any network call");
+  assert.throws(() => promotedText(readFileSync(p.manifestPath, "utf8"), "0".repeat(64)), refused(/not exactly once/));
+});
+
+test("--verify-asset: the archived log, downloaded alone into a new directory as a regular file, must hash to the attestation", async (t) => {
+  const r = rig(t);
   const out = await r.go();
-  await assert.rejects(r.go(), refused(/already promoted/), "a new output needs its own reviewed change");
-  assert.equal(await verifyAsset({ attestationPath: out.attestationPath, gh: r.gh, workDir: join(r.root, "verify") }), true);
-  const bad = await rig(t, { asset: "a different log" });
-  const o2 = await bad.go();
-  await assert.rejects(verifyAsset({ attestationPath: o2.attestationPath, gh: bad.gh, workDir: join(bad.root, "verify") }), refused(/does not match the attestation/));
-  mkdirSync(join(bad.root, "verify2"));
-  await assert.rejects(verifyAsset({ attestationPath: o2.attestationPath, gh: bad.gh, workDir: join(bad.root, "verify2") }), refused(/already exists/));
+  assert.equal(await verifyAsset({ attestationPath: out.attestationPath, gh: r.gh, workDir: join(r.root, "v1") }), true);
+  const v = (over, dir) => {
+    const g = rig(t, over);
+    return { g, run: async (edit) => {
+      const o = await g.go();
+      if (edit) writeFileSync(o.attestationPath, JSON.stringify(edit(JSON.parse(readFileSync(o.attestationPath, "utf8")))));
+      return verifyAsset({ attestationPath: o.attestationPath, gh: g.gh, workDir: join(g.root, dir ?? "verify") });
+    } };
+  };
+  await assert.rejects(v({ asset: (d, n) => writeFileSync(join(d, n), "a different log") }).run(), refused(/does not match the attestation/));
+  await assert.rejects(v({ asset: (d, n) => symlinkSync("/etc/hostname", join(d, n)) }).run(), refused(/not a regular file/));
+  await assert.rejects(v({ asset: (d, n) => { writeFileSync(join(d, n), "log one"); writeFileSync(join(d, "more"), "x"); } }).run(), refused(/not exactly the asset/));
+  for (const [what, edit] of [
+    ["another release", (a) => ({ ...a, archive: { ...a.archive, release: "v1.0.0" } })],
+    ["an asset name with a glob", (a) => ({ ...a, archive: { ...a.archive, asset: "*" } })],
+    ["a hash that is not hex", (a) => ({ ...a, archive: { ...a.archive, sha256: "x".repeat(64) } })],
+    ["another kind", (a) => ({ ...a, kind: "other" })],
+  ]) await assert.rejects(v({}).run(edit), refused(/attestation: malformed/), what);
+  const ex = v({}, "taken");
+  mkdirSync(join(ex.g.root, "taken"));
+  await assert.rejects(ex.run(), refused(/already exists/));
+});
+
+test("the command line is strict: ids up to the next flag, each a run id; --out required; one step at a time", () => {
+  assert.deepEqual(parseArgs(["--runs", "1", "2", "--out", "/tmp/x"]), { runIds: ["1", "2"], out: "/tmp/x" });
+  assert.deepEqual(parseArgs(["--verify-asset", "/a.json", "--out", "/tmp/x"]), { runIds: [], verify: "/a.json", out: "/tmp/x" });
+  for (const [argv, re] of [
+    [["--runs", "1", "x2", "--out", "/tmp/x"], /x2 is not a run id/],
+    [["--runs", "1", "2"], /--out .* is required/],
+    [["--runs", "1", "2", "--out"], /incomplete argument --out/],
+    [["--runs", "1", "2", "--out", "/tmp/x", "3"], /unknown or incomplete argument 3/],
+    [["--runs", "1", "--verify-asset", "/a.json", "--out", "/tmp/x"], /separate steps/],
+    [["--force", "--out", "/tmp/x"], /unknown/],
+  ]) assert.throws(() => parseArgs(argv), refused(re), argv.join(" "));
 });
