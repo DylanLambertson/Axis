@@ -13,7 +13,8 @@
 //   a failed pty process leaving the daemon waiting in silence (review S1); S20 a slow-starting child torn down or retried on before
 //   its window opens (review S2); S21 the teardown pids swapped; S22 trust.check not "the identity's window is connected and live"
 //   (OS-3.2); S23 the pty status not following the hand-over's end states; S24 the pty process left running after the daemon
-//   failed for good, or stopped after a recoverable pty_required stop; S15 a stderr line
+//   failed for good, or stopped after a recoverable pty_required stop; S25 the dialog port not used for native.confirm, or a
+//   window's close not reaching its open dialog (OS-3.2b); S15 a stderr line
 //   escaped before it is cut (a flood line's whole length escaped on main's thread).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -22,6 +23,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { UTILITY_EXEC_ARGV } from "@axis/desktop-main";
+import type { NativeDialogPort } from "@axis/daemon-host/main";
 import { DAEMON_FILE, HANDOVER_START_GRACE_MS, PTY_FILE, SEAM_SHUTDOWN_BOUND_MS, DAEMON_STOP_BOUND_MS, childStderrLines, startMainSeam, type SeamWindows, type UtilityChildLike } from "../main/seam.js";
 import { safeStorageCipher } from "../main/safe-storage.js";
 
@@ -93,7 +95,7 @@ function fakeTimers() {
   };
 }
 
-function rig(t: { after(fn: () => void): void }, packaged = false, bundleOverride?: string, windows?: SeamWindows) {
+function rig(t: { after(fn: () => void): void }, packaged = false, bundleOverride?: string, windows?: SeamWindows, dialog?: NativeDialogPort) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "axis-seam-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bundleDir = bundleOverride ?? join(root, "app", "dist", "app");
@@ -135,6 +137,7 @@ function rig(t: { after(fn: () => void): void }, packaged = false, bundleOverrid
     killPid: (p) => void log.push(`killPid ${p}`),
     log: { trace: (l) => void lines.push(l), warn: (l) => void lines.push(l), error: (l) => void lines.push(l) },
     ...(windows === undefined ? {} : { windows }),
+    ...(dialog === undefined ? {} : { dialog }),
   });
   return { seam, log, forks, clock, lines, bundleDir, root };
 }
@@ -460,4 +463,19 @@ test("OS-3.2: a daemon that failed for good stops the pty process; a pty_require
   await settle();
   assert.equal(k.log.some((l) => l === "kill axis-pty" || l.startsWith("killPid")), false, `S24: ${JSON.stringify(k.log)}`);
   await k.seam!.shutdown();
+});
+
+test("OS-3.2b: native.confirm reaches main's dialog on the named window, and the window's close aborts it", async (t) => {
+  const shown: Array<{ codeWindowId: number; summary: string; signal: AbortSignal }> = [];
+  const r = rig(t, false, undefined, { codeWindowOf: (w) => (w === "w1" ? 1 : undefined), live: () => true }, { confirm: (req) => (shown.push(req), new Promise(() => {})) });
+  await until(() => r.forks.length === 2, "both forked");
+  const replies: unknown[] = [];
+  r.seam!.answers.onRequest({ type: "native.confirm", challengeId: "c".repeat(20), proof: "p".repeat(20), windowId: "w1", summary: "Delete the task" } as never, (m) => void replies.push(m));
+  await settle();
+  assert.deepEqual(shown.map((s) => [s.codeWindowId, s.summary]), [[1, "Delete the task"]], "S25");
+  r.seam!.answers.windowClosed(1);
+  await settle();
+  assert.equal(shown[0]!.signal.aborted, true, "S25: aborted on close");
+  assert.deepEqual(replies, [{ type: "native.result", challengeId: "c".repeat(20), proof: "p".repeat(20), confirmed: false, windowId: "w1" }]);
+  await r.seam!.shutdown();
 });
