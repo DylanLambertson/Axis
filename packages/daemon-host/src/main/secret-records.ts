@@ -5,7 +5,7 @@
  * entry, strict base64, the ASCII-only codec, and the metadata check. Pure; imports nothing. Split from `secret-store.ts` (the
  * store's bounds and answers) so each file stays small.
  */
-import type { SecretError, SecretEvent, StoredMeta } from "./secret-store.js";
+import type { SecretError, SecretEvent, StoredMeta } from "./secret-store-types.js";
 
 export const SECRET_FRAME_TAG = "axis.secret/1";
 export const MAX_RECORD_BYTES = 16_384;

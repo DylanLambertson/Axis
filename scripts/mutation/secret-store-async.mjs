@@ -38,7 +38,7 @@ const M = [
   ["s", "an expired waiter never leaves the readiness set", "readiness.leave(wake);", ";"],
   ["s", "a pending readiness reported as the platform's none off Linux", "(readiness.peek()?.protection ?? meta.protection)", "now().protection"],
   ["s", "a name waiting for readiness holds nothing", "if (named)\n                        hold(key, seq);", ";"],
-  // Round 2: the hold's release paths and the woken request's place under slot pressure.
+  // The hold's release paths, and a woken request's place in the queue when every slot is busy.
   ["s", "a request refused at the readiness cap keeps its name held", "if (!readiness.join(wake)) {\n                        if (named)\n                            unhold(key, seq);", "if (!readiness.join(wake)) {"],
   ["q", "a woken waiter keeps its name held", "if (named)\n                        unhold(key, seq);\n                    admit();", "admit();"],
   ["s", "a woken request queued at the tail", "waiting.splice(later < 0 ? waiting.length : later, 0, entry);", "waiting.push(entry);"],

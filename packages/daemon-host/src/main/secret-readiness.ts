@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-import type { CipherBackend, Protection, SecretCipher } from "./secret-store.js";
+import type { CipherBackend, Protection, SecretCipher } from "./secret-store-types.js";
 
 /**
  * The cipher's readiness (docs/design/secret-broker-main.md §2.1): ONE shared step per process, started on first use (main
