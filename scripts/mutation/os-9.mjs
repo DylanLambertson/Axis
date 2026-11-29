@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+//
+// Mutation run for the project actions in the renderer (OS-9): the client and its strict answer reader (shell-core), the one
+// bridge, the open-then-act order, the row buttons, the daemon data reload, and the R1 bridge pin, over the compiled files.
+//
+//   npm run build && node scripts/mutation/os-9.mjs "$PWD"
+//
+// Each mutant edits ONE file, runs the tests that must catch it, and restores the file (scripts/mutation/run.mjs). Not part of
+// the gate.
+import { runMutants } from "./run.mjs";
+const root = process.argv[2];
+const C = `${root}/packages/shell-core/dist`;
+const A = `${root}/apps/desktop/dist/tsc`;
+const F = {
+  c: `${C}/src/projects/axisOwnProjectActions.js`,
+  b: `${A}/renderer/data/bridge.js`,
+  u: `${A}/renderer/projects/useProjectActions.js`,
+  h: `${A}/renderer/home/HomeScreen.js`,
+  d: `${A}/renderer/data/useDaemon.js`,
+  r: `${root}/scripts/lint/renderer-rules.mjs`,
+};
+const T = {
+  c: [`${C}/test/projects/axisOwnProjectActions.test.js`],
+  b: [`${A}/test/project-actions.test.js`],
+  u: [`${A}/test/project-actions.test.js`],
+  h: [`${A}/test/project-actions.test.js`],
+  d: [`${A}/test/daemon-data.test.js`],
+  r: ["test/packages/renderer-boundary.test.mjs"],
+};
+const M = [
+  ["c", "C1 a second action sent while one waits", "        if (this.pending !== undefined) {", "        if (false) {"],
+  ["c", "C2 open with an id not in the snapshot", " || known === undefined || !known.has(projectId))", ")"],
+  ["c", "C3 an answer for another nonce settles", " && read.nonce === this.pending.nonce)", ")"],
+  ["c", "C4 a late answer settles a newer request", "                if (this.pending?.nonce !== request.nonce) {", "                if (false) {", "a request's settle is reached only from its own timer (cleared when it settles) and from onAnswer, which already matches the pending nonce, so a settle for an older request never meets a newer one; the guard is a second line"],
+  ["c", "C5 extra keys accepted", "        if (keys.length > 3 || keys.some(k => typeof k !== 'string' || !['nonce', 'outcome', 'projectId'].includes(k))) {", "        if (false) {"],
+  ["c", "C6 a project id on any outcome", "            if (!WITH_PROJECT.includes(o) || ", "            if ("],
+  ["c", "C7 an accessor's value read", "    return d !== undefined && 'value' in d ? d.value : undefined;", "    return value[key];"],
+  ["c", "C8 a short nonce", "this.randomBytes(16)", "this.randomBytes(8)"],
+  ["b", "B1 a message from another window passes", "if (event.source !== window || event.origin !== origin)", "if (event.origin !== origin)"],
+  ["b", "B2 a message from another origin passes", "if (event.source !== window || event.origin !== origin)", "if (event.source !== window)"],
+  ["b", "B3 any channel passes", '                    if (own(message, "channel") !== PROJECT_RESULT_CHANNEL)', "                    if (false)"],
+  ["u", "U1 trust sent whatever open answered", '    if (opened.outcome !== "opened")', "    if (false)"],
+  ["h", "H1 the row button live while busy or stale", "disabled: actions.busy || stale,", "disabled: false,"],
+  ["h", "H2 the row button's ask inverted", 'project.trusted ? "Stop trusting" : "Trust to run…"', 'project.trusted ? "Trust to run…" : "Stop trusting"'],
+  ["d", "D1 a throwing load stops the polling", "        catch {\n            snapshot = undefined;\n        }", "        catch (e) {\n            throw e;\n        }"],
+  ["d", "D2 a reload during a load is dropped", "            again = true;\n", ""],
+  ["r", "R1 a second bridge file", 'export const PORT_MODULES = Object.freeze(["apps/desktop/renderer/data/bridge.ts"]);', 'export const PORT_MODULES = Object.freeze(["apps/desktop/renderer/data/bridge.ts", "apps/desktop/renderer/App.tsx"]);'],
+];
+runMutants({ root, files: F, tests: T, mutants: M });

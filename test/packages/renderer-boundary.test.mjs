@@ -77,8 +77,11 @@ test("daemon calls: the allow-list match is exact: a prefix, a longer name, anot
   assert.throws(() => scanDaemonCalls(API, "", CORE, { allowed: Object.freeze(["axis.agents"]) }), /frozen list of exact/, "a pair without a method");
 });
 
-test("R1 and R4: no file reaches the preload global, a message port, the network or a navigation (PORT_MODULES is empty)", () => {
-  assert.deepEqual([...PORT_MODULES], [], "the connect path adds exactly one module, with review");
+test("R1 and R4: no file but the one bridge reaches the preload global or a message port; none reaches the network or a navigation", () => {
+  assert.deepEqual([...PORT_MODULES], ["apps/desktop/renderer/data/bridge.ts"], "exactly one bridge file: the connect path extends it, with review");
+  assert.ok(FILES.includes(PORT_MODULES[0]), "the bridge file exists and is walked");
+  assert.notDeepEqual(scanPortReach(PORT_MODULES[0], read(PORT_MODULES[0])), [], "the bridge does reach the preload (so its exemption is not vacuous)");
+  assert.deepEqual(scanSinks(PORT_MODULES[0], read(PORT_MODULES[0])), [], "the bridge is still held to R2");
   assert.deepEqual(FILES.filter((f) => !PORT_MODULES.includes(f)).flatMap((f) => scanPortReach(f, read(f))), []);
 });
 

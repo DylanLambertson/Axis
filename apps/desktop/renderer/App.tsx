@@ -5,13 +5,14 @@
 // key handler reads, opens the palette, and puts focus back afterwards: where it was, or the main region, never the body.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { screenStateOf, type AxisDaemonStatus, type AxisSecureStorage, type IAxisDaemonClient, type IAxisNotice, type IAxisSnapshot } from "@axis/shell-core";
+import { screenStateOf, type AxisOwnProjectClient, type AxisDaemonStatus, type AxisSecureStorage, type IAxisDaemonClient, type IAxisNotice, type IAxisSnapshot } from "@axis/shell-core";
 import { CommandRegistry, chordAria, chordKeys, parseChord, type Platform } from "@axis/ui";
 import { CommandPalette } from "./components/CommandPalette.js";
 import { Frame } from "./frame/Frame.js";
 import { Gallery } from "./frame/Gallery.js";
 import { RouteScreen } from "./frame/Screens.js";
 import { useDaemon } from "./data/useDaemon.js";
+import { useProjectActions } from "./projects/useProjectActions.js";
 import { NAV_ROUTES, hashOf, routeOf, routeTitle, type RouteId } from "./frame/routes.js";
 
 export interface AppProps {
@@ -29,6 +30,8 @@ export interface AppProps {
   readonly client?: IAxisDaemonClient;
   /** A notice shown above every screen, such as the development entry's "sample data" line. */
   readonly banner?: IAxisNotice;
+  /** The project actions' client over the one bridge (main.tsx); none without a preload. */
+  readonly projects?: AxisOwnProjectClient | undefined;
 }
 
 export const PALETTE_COMMAND = "axis.palette.open";
@@ -56,6 +59,8 @@ export function App(props: AppProps) {
     () => screenStateOf({ status: status ?? { kind: "down" }, snapshot, secureStorage: props.secureStorage ?? "unknown" }),
     [status, snapshot, props.secureStorage],
   );
+
+  const actions = useProjectActions(props.projects, snapshot, daemon.reload);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -126,12 +131,12 @@ export function App(props: AppProps) {
         activity={ACTIVITY[screen.kind]!}
         readOnly={screen.readOnly}
         notices={[...(props.banner === undefined ? [] : [props.banner]), ...(route === "states" ? [] : screen.notices)]}
-        announcement={title}
+        announcement={actions?.message ?? title}
         onNavigate={navigate}
         palette={{ keys: chordKeys(PALETTE_CHORD, platform), aria: chordAria(PALETTE_CHORD, platform), onOpen: openPalette }}
         inert={paletteOpen}
       >
-        {route === "states" ? <Gallery isMac={props.isMac} /> : <RouteScreen route={route} screen={screen} snapshot={snapshot} />}
+        {route === "states" ? <Gallery isMac={props.isMac} /> : <RouteScreen route={route} screen={screen} snapshot={snapshot} actions={actions} />}
       </Frame>
       {paletteOpen && <CommandPalette commands={commands} platform={platform} onClose={closePalette} onRun={(id) => (chosen.current = id)} />}
     </>

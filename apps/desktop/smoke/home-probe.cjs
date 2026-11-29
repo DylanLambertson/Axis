@@ -62,6 +62,18 @@ async function shoot(win, scenario, theme, reports) {
   return { file, bytes: image.toPNG().length, reports: reports.splice(0), ...seen };
 }
 
+/** Clicks a button by its text, then waits for `want` in the page; answers what the page then shows. */
+async function clickFlow(win, scenario, button, want) {
+  await win.loadURL("about:blank");
+  await win.loadFile(page, { hash: "/home", search: `scenario=${scenario}` });
+  const js = (s) => win.webContents.executeJavaScript(s);
+  for (let i = 0; i < 80 && !(await js(`[...document.querySelectorAll("button")].some((b) => b.textContent === ${JSON.stringify(button)} && !b.disabled)`)); i++) await settle(150);
+  const clicked = await js(`(() => { const b = [...document.querySelectorAll("button")].find((x) => x.textContent === ${JSON.stringify(button)} && !x.disabled); if (!b) return false; b.click(); return true; })()`);
+  let shown = false;
+  for (let i = 0; i < 80 && clicked && !(shown = await js(`document.body.textContent.includes(${JSON.stringify(want)})`)); i++) await settle(100);
+  return { clicked, shown, text: await js(`(document.querySelector(".axis-main") || document.body).innerText`), live: await js(`(document.querySelector('[aria-live="polite"]') || {}).textContent || ""`) };
+}
+
 app.whenReady().then(async () => {
   const result = {};
   try {
@@ -74,6 +86,10 @@ app.whenReady().then(async () => {
     for (const scenario of Object.keys(READY)) {
       for (const theme of ["dark", "light"]) result[`${scenario}-${theme}`] = await shoot(win, scenario, theme, reports);
     }
+    // The project actions against the development bundle's fake main (OS-9): the screens ask and show the closed outcome.
+    result.trustClick = await clickFlow(win, "demo", "Trust to run…", "The repository is trusted to run.");
+    result.addClick = await clickFlow(win, "empty", "Add project", "Added the repository read only.");
+    result.clickReports = reports.splice(0);
   } catch (e) {
     result.error = String(e && e.stack ? e.stack : e);
   }

@@ -5,7 +5,8 @@
 // screen says the data is sample data.
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { AXIS_FAKE_SCENARIOS, AxisFakeDaemonClient } from "@axis/shell-core/testing";
+import { AxisOwnProjectClient } from "@axis/shell-core";
+import { AXIS_FAKE_SCENARIOS, AxisFakeDaemonClient, AxisFakeProjectBridge } from "@axis/shell-core/testing";
 import { CommandRegistry, cssVariables, windowTitle, type ThemeKind } from "@axis/ui";
 import { App } from "./App.js";
 import { installKeyboard, platformOf } from "./frame/keyboard.js";
@@ -47,13 +48,15 @@ const name = Object.hasOwn(SETUPS, asked) ? asked : "demo";
 const chosen = SETUPS[name]!;
 const fake = new AxisFakeDaemonClient(AXIS_FAKE_SCENARIOS[chosen.scenario]!);
 chosen.setup?.(fake);
+// Project actions answered by a fake main (sample outcomes): the screens can be clicked; nothing is added or trusted.
+const projects = new AxisOwnProjectClient(new AxisFakeProjectBridge(), (n) => crypto.getRandomValues(new Uint8Array(n)));
 const banner = { severity: "info" as const, text: `Sample data from the development scenario "${name}". Nothing here is real.` };
 
 function Root() {
   useEffect(() => {
     document.documentElement.dataset.axisShell = "mounted";
   }, []);
-  return <App initialHash={window.location.hash} isMac={platform === "mac"} commands={commands} client={fake} banner={banner} />;
+  return <App initialHash={window.location.hash} isMac={platform === "mac"} commands={commands} client={fake} banner={banner} projects={projects} />;
 }
 
 const root = document.getElementById("root");
