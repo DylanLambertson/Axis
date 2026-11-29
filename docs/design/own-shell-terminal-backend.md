@@ -1,6 +1,6 @@
 # Own shell: the terminal backend (OS-3p)
 
-- **Status:** proposed. Review round 1 folded (5 major, 3 minor). The build and delivery choices in §5 and §6 were decided by master-master under the owner's delegation. RR-111 (§7) is pending owner acceptance.
+- **Status:** proposed. Review rounds 1 (5 major, 3 minor) and 2 (2 major, 2 minor) folded. The build and delivery decisions are recorded in §5 and §6. RR-111 (§7) is pending owner acceptance.
 - **What it decides:** the pty process's terminal backend for the own shell. Slice 3.1 ships the pty process with a spawn that refuses ("no terminal backend"). OS-3p replaces that refusal with `node-pty`.
 - **Related:**
   - `docs/design/own-shell-main-seam.md` (§6a lists this ticket's requirements; §3a is the hand-over the pty process runs);
@@ -64,16 +64,23 @@ What the tarball ships: `prebuilds/darwin-arm64` and `darwin-x64` (`pty.node`, `
 | darwin-arm64 | `prebuilds/darwin-arm64/spawn-helper` | `21c589109bca43e287df884f3c34ab888033a83927ea7d273949ac5030583f26` |
 | darwin-x64 | `prebuilds/darwin-x64/pty.node` | `edab585d5c5c7bf35143a7a53b7d72652e90723b5f9635dfd55b2333f7069198` |
 | darwin-x64 | `prebuilds/darwin-x64/spawn-helper` | `46a4455777c6122d7e71cd706ea4b37b19bedd297684be8b6dabb833ff2a3965` |
-| linux-x64 | `build/Release/pty.node` | recorded by the first reviewed build. It is the output of the pinned inputs below; **no reproducibility claim** is made, so a rebuild that differs needs a reviewed manifest commit |
+| linux-x64 | `build/Release/pty.node` | promoted from the first build by a reviewed commit (below). **No reproducibility claim** is made: a later build that differs is refused, and replacing it needs a new promotion |
 
 **The Linux build** (`apps/desktop/scripts/build-native.mjs`, run explicitly by the bundle and CI, never as an install script):
 1. Verify the `node-pty` tarball's integrity against the manifest, and the toolchain node-gyp's version and `package.json` hash.
 2. Fetch the headers from **one host only** (`electronjs.org`, its redirect target recorded), verify the sha256 against the committed literal, and unpack them into a private directory.
 3. Run node-gyp with `--nodedir` pointing at that directory, with the network denied for everything else (no proxy, no npm registry, and a build-time check that nothing else was fetched). There is no native-output cache.
-4. Print the C++ toolchain's versions (`make`, `g++`, `python3`) into the build log. They are a **recorded, trusted platform input**: the CI job pins the runner image (`ubuntu-24.04`), and a toolchain the runner image changes is visible in the log.
+4. **The build environment is pinned by digest.** The build runs inside a reviewed container image named by its digest in the manifest (chosen at implementation, by a reviewed commit). It must already contain `make`, `g++` and `python3`; nothing is installed inside it. The build checks the digest before it starts and prints the toolchain's versions into the build log. A hosted runner label such as `ubuntu-24.04` is NOT a pin (GitHub updates those images weekly), so the runner only hosts the container.
 5. Fail closed on any mismatch or missing tool. There is no fallback download and no silent skip.
 
-Tests of the build script: it refuses a wrong headers hash; it refuses another node-gyp version; it refuses a wrong tarball integrity; and the staged files are compared to the manifest list (one changed byte fails). macOS prebuilds come from the same lock-verified tarball, so the staging compares each file to the manifest; no build runs there.
+**The first Linux output (trust on first use).** There is no earlier hash for the first build to be checked against. It is promoted by one reviewed commit that records the output's sha256 in the manifest, together with what produced it:
+- the source, lock and manifest commit;
+- the container image's digest;
+- the retained build record (the CI run and its log).
+
+Normal staging accepts only that promoted hash. This trusts the first build's builder and compiler: it does not prove that the binary corresponds to the source, and a compromised first build would bless its own malicious output. That limit is part of RR-111 (§7). An image bump is a new promotion.
+
+Tests of the build script: it refuses a changed image digest; it refuses a wrong headers hash; it refuses another node-gyp version; it refuses a wrong tarball integrity; and the staged files are compared to the manifest list (one changed byte fails). macOS prebuilds come from the same lock-verified tarball, so the staging compares each file to the manifest; no build runs there.
 
 `@electron/rebuild` (33 more packages) and node-gyp as a dev dependency (about ten direct dependencies plus their tree) were considered and not chosen: each adds an unreviewed tree for no safety over the pinned toolchain copy.
 
@@ -84,11 +91,22 @@ Tests of the build script: it refuses a wrong headers hash; it refuses another n
 - macOS: `prebuilds/darwin-<arch>/{pty.node,spawn-helper}` (`spawn-helper` gets its execute bit, which the tarball lacks);
 - Windows: nothing (§8).
 
-node-pty's loader (`lib/utils.js`) looks in `build/Release`, `build/Debug` and `prebuilds/<platform>-<arch>`, so those paths load unchanged.
+node-pty's own loader (`lib/utils.js`) SEARCHES `build/Release`, `build/Debug` and `prebuilds/<platform>-<arch>` in turn, so it could load an unlisted file placed earlier on that path (round 2, measured on the 1.1.0 loader). The staged copy therefore replaces `lib/utils.js` with a small reviewed loader of our own (in the repo, its hash in the manifest). It loads exactly ONE approved absolute path: no search, and no fallback to another candidate when the approved one fails to load.
 
 **The loader:**
 - `pty-entry` loads the package ONLY by an explicit absolute path from its own directory (`createRequire(join(__dirname, "native", "node-pty", "package.json"))`). It never resolves a bare `node-pty`, and never uses `NODE_PATH` or an ancestor `node_modules`.
-- **Before `require`, it checks each staged native file's sha256 against the manifest's list**, which is bundled into `pty-entry.cjs` at build time. A mismatch refuses, with the closed reason below, before any `dlopen`. This is the defence against a swapped native file in a writable development or data tree.
+- **Verify, then load that same path.** The list of approved files and their sha256 is bundled into `pty-entry.cjs` at build time. Before anything loads:
+  - the loader checks that no native candidate exists outside the list (any `.node` under `build/` or `prebuilds/` that is not approved refuses);
+  - it hashes the approved file and loads exactly that absolute path;
+  - on macOS it hashes `spawn-helper` before each spawn.
+
+  A mismatch or an extra candidate refuses with the closed reason below.
+- **What the check does, and does not, protect against:** it detects changed or added native bytes while `pty-entry`, its bundled list and the loader stay trusted. It does NOT defend against:
+  - an attacker able to replace `pty-entry` and its list too;
+  - a malicious binary that was itself approved;
+  - a same-user writer racing the file between the hash and the load.
+
+  The application tree is not authenticated as a whole by this list. Those cases are part of RR-111.
 - The same tree is unpacked from `app.asar` in packaged builds (`asarUnpack`, OS-21).
 
 **When it loads:** lazily, at the FIRST terminal spawn, never at the pty process's start. The signal guard is installed long before. git and forge execution, which the same process serves, never touch it.
@@ -108,18 +126,23 @@ The shell shows a terminal that could not start, with no detail. Tests inject ea
 - **What runs where:** node-pty's native code runs in the pty utility process, which owns each terminal's master fd and its streams. It holds no vault key and no privileged-secret port.
 - **No confinement is claimed:** there is no sandbox and no seccomp. A compromised or malicious native build has the same user's filesystem and network authority. It can read terminal bytes, and it can bypass the JS `SpawnFn` checks. Environment scrubbing and an isolated process confine nothing.
 - **Environments:**
-  - the pty process's own fork environment is `ptyLaunchEnvironment` (the daemon's allow-list, plus `SSH_AUTH_SOCK` and the handed-over program paths), never `process.env`;
-  - a shell's environment is DC-3a's `buildPlainTerminalEnv(..., { stripSecretNames: true })`, plus `PWD` and `TERM`. Retained credential sockets and helpers (`SSH_AUTH_SOCK`, git's credential helper) stay; **it does not promise that every secret is removed**.
+  - **the pty process itself** runs with `ptyEnvironment` (`pty-launch.ts`: the daemon's allow-list, plus `SSH_AUTH_SOCK` and the handed-over program paths), never `process.env`. Its own `SSH_AUTH_SOCK` is for its git and forge execution;
+  - **a plain terminal's shell** gets DC-3a's `buildPlainTerminalEnv(daemonEnv, { stripSecretNames: true, platform })`, built from the DAEMON's environment (`daemonEnvironment`, whose allow-list has no `SSH_AUTH_SOCK`), plus `PWD` and `TERM`, with no user environment, no shell integration and no passthrough. So a shell does NOT inherit the pty process's SSH socket. The sanitiser keeps a socket or a credential helper only if it is present in that daemon-derived source.
+  - Name filtering (the deny-list and secret-name pattern in DC-3a's sanitiser) cannot remove every secret: **it does not promise that every secret is removed**. Widening the daemon's allow-list is not part of this ticket.
 - **The shell:** the shell and cwd are chosen by DC-3a's selection; argv is exactly `[shell]`, with no login flag added. The shell's own startup files run as they would in any terminal.
 - **Resource defaults** (existing): 64 terminals per pty process, 8 plain terminals per workspace, 1 MiB / 8 MiB input bytes and 1024 / 8192 input entries, and output credits of 1 MiB high, 256 KiB low and 4 MiB hard. These are not CPU or rate quotas. A descendant that escapes its process group is outside them (the existing group-liveness residuals).
 
-**RR-111 (pending owner acceptance; master-master carries it to the owner):** the native terminal backend runs unconfined native code from a third-party package in a same-user process that sees terminal bytes. Workstream: terminals; ticket: OS-3p; gate: Phase 1a L17. Mitigations:
+**RR-111 (pending owner acceptance):** the native terminal backend runs unconfined native code from a third-party package in a same-user process that sees terminal bytes. Workstream: terminals; ticket: OS-3p; gate: Phase 1a L17. Mitigations:
 - the pinned and verified inputs (§5);
-- the load-time hash check (§6);
+- the exclusive verified load (§6), within its stated limits;
 - no secret port in the pty process;
 - the conformance gates below.
 
-It cross-references the existing group and descendant residuals, and does not replace them.
+It also records:
+- the trust on first use of the first Linux build (§5);
+- the limits of the load-time check (§6): a replaced entry and list, an approved malicious binary, a same-user race.
+
+It cross-references RR-2 (escaped process groups) and RR-99 (a terminal's working directory between check and exec), and replaces neither.
 
 ## 8. Support matrix
 
@@ -142,6 +165,8 @@ It cross-references the existing group and descendant residuals, and does not re
 |---|---|
 | The isolated copied layout loads exactly the approved JS, native and helper files, outside every development `node_modules`, with no `NODE_PATH` | Remove the native file; change one byte; resolve from an ancestor `node_modules`; wrong platform or arch; the helper's execute bit removed |
 | The load-time hash check refuses a swapped file before `dlopen` | The check skipped; compared against the file itself; a different list |
+| Exactly the approved native path loads: never an unlisted candidate, never a fallback | An unlisted `build/Release`, `build/Debug` or lib-relative `pty.node` added without changing any listed byte; the approved module made to fail to load (no other candidate may load) |
+| The build environment and the first output are pinned | A changed image digest refused before the build; staging accepts only the promoted hash |
 | `/bin/sh` gets a real TTY with the expected cwd and environment, and write, read and resize work | Pipes instead of a pty; no explicit cwd or environment; an inherited denied variable or a vault canary; a no-op resize |
 | A granted data viewer receives the marker; control receives none | Data forwarded to control; no grant or no attach; the wrong conn |
 | fd isolation and process-group cleanup with the shipped binding | A parent fd leaked on purpose; only the leader signalled; a no-op group kill; the group marked gone on the leader's exit |
