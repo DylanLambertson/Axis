@@ -10,7 +10,7 @@ import { CORE_IDS } from "@axis/shell-sdk";
 import { CommandRegistry } from "@axis/ui";
 import { PALETTE_COMMAND } from "../renderer/App.js";
 import { installKeyboard } from "../renderer/frame/keyboard.js";
-import { NAV_ROUTES } from "../renderer/frame/routes.js";
+import { NAV_ROUTES, ROUTES } from "../renderer/frame/routes.js";
 
 const RENDERER = new URL("../../../renderer/", import.meta.url);
 const namespace = (id: string) => id.split(".").slice(0, 2).join(".");
@@ -43,5 +43,6 @@ test("the registration sites are exactly the ones above (a new one must be added
 });
 
 test("every frame route has its axis.<route> id reserved", () => {
-  for (const route of [...NAV_ROUTES.map((r) => r.id), "states"]) assert.ok(CORE_IDS.includes(`axis.${route}`), route);
+  assert.ok(ROUTES.size >= NAV_ROUTES.length + 1, "the frame's route set, the nav routes and the gallery");
+  for (const route of ROUTES) assert.ok(CORE_IDS.includes(`axis.${route}`), route);
 });

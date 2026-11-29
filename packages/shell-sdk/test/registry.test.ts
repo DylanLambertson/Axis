@@ -32,7 +32,7 @@ test("the module cap at its boundary and one over; a refusal names the index and
   assert.equal(r.modules.length, LIMITS.modules);
   assert.deepEqual(r.refusals, [{ code: "manifest_shape", index: LIMITS.modules }]);
   const bad = registerModules([row("axis.files", (m) => (m.contributes.commands[0].id = "SECRET-key"))]);
-  assert.deepEqual(bad.refusals, [{ code: "contribution_invalid", index: 0 }]);
+  assert.deepEqual(bad.refusals, [{ code: "manifest_shape", index: 0 }]);
   assert.deepEqual(Object.keys(bad.refusals[0]!).sort(), ["code", "index"]);
 });
 

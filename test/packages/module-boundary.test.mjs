@@ -59,6 +59,8 @@ test("the module table: literal loaders and manifest subpaths only", () => {
     "a plain array": head + 'export const MODULES = [{ manifest: files, load: () => import("@axis/module-files") }];\n',
     "an unused manifest import": head + "export const MODULES = Object.freeze([]);\n",
     "a loader taking arguments": head + 'export const MODULES = Object.freeze([{ manifest: files, load: (x) => import("@axis/module-files") }]);\n',
+    "a let table": head + row.replace("export const", "export let"),
+    "an unexported table": head + row.replace("export const", "const"),
   };
   for (const [what, src] of Object.entries(bad)) assert.notDeepEqual(scanModuleTable("t.ts", src).violations, [], what);
 });
@@ -83,6 +85,9 @@ test("module imports: shell-sdk, ui, ui-editor, protocol types and its own files
     importMeta: "const u = import.meta.url;",
     equals: 'import x = require("@axis/shell-core");',
     typeOfCore: 'type T = typeof import("@axis/shell-core");',
+    jsxPragma: '/** @jsxImportSource @axis/shell-core */\nexport const x = 1;',
+    jsxRuntime: '/* @jsxRuntime classic */\nexport const x = 1;',
+    reference: '/// <reference path="../../shell-core/src/index.ts" />\nexport const x = 1;',
   };
   for (const [what, src] of Object.entries(bad)) assert.notDeepEqual(imports(src), [], what);
   assert.deepEqual(imports('import { x } from "../src/a.js";', `${PKG}/test/a.test.ts`), [], "a test imports the module's src");
@@ -127,7 +132,7 @@ test("daemon pairs: literal pairs only; the source's set must equal the manifest
   const r = scanModuleDaemonPairs("s.ts", 'export async function f(ctx: any) { await ctx.daemon.request("axis.files/1", "list", {}); await ctx.daemon.request("axis.files/1", "read", {}); }\n');
   assert.deepEqual(r.violations, []);
   assert.deepEqual([...r.pairs].sort(), ["axis.files/1 list", "axis.files/1 read"]);
-  for (const src of ["const c = 'axis.files/1'; ctx.daemon.request(c, 'list', {});", "ctx.daemon.request('axis.files/1', m, {});", "const r = ctx.daemon.request;", "const { request } = ctx.daemon;", "ctx.daemon['request']('axis.files/1', 'list', {});", "ctx.daemon[k]('axis.files/1', 'list', {});"]) {
+  for (const src of ["const d = ctx.daemon; d.request('axis.files/1', 'list', {});", "const { daemon } = ctx; daemon.request('axis.files/1', 'list', {});", "Reflect.apply(Reflect.get(ctx.daemon, 'request'), ctx.daemon, ['axis.files/1', 'list', {}]);", "Object.values(ctx.daemon)[0]('axis.files/1', 'list', {});", "f(ctx.daemon);", "ctx['daemon'].request('axis.files/1', 'list', {});", "const c = 'axis.files/1'; ctx.daemon.request(c, 'list', {});", "ctx.daemon.request('axis.files/1', m, {});", "const r = ctx.daemon.request;", "const { request } = ctx.daemon;", "ctx.daemon['request']('axis.files/1', 'list', {});", "ctx.daemon[k]('axis.files/1', 'list', {});"]) {
     assert.notDeepEqual(scanModuleDaemonPairs("s.ts", src).violations, [], src);
   }
   assert.deepEqual(scanModuleDaemonPairs("s.ts", "const a = [1]; const i = 0; export const x = a[i] + ctx.rows[i];").violations, [], "ordinary indexing is not a request");
@@ -137,6 +142,7 @@ test("daemon pairs: literal pairs only; the source's set must equal the manifest
 function fixture(edit = (files) => files) {
   const base = mkdtempSync(join(tmpdir(), "axis-module-boundary-"));
   const files = edit({
+    "package.json": JSON.stringify({ name: "@axis/module-files", type: "module", private: true, exports: { ".": { types: "./dist/src/index.d.ts", default: "./dist/src/index.js" }, "./manifest": { types: "./dist/src/manifest.d.ts", default: "./dist/src/manifest.js" } } }),
     "src/manifest.ts": MANIFEST,
     "src/index.ts": 'import type { ModuleContext } from "@axis/shell-sdk";\nexport async function activate(ctx: ModuleContext) { await ctx.daemon.request("axis.files/1", "list", {}); await ctx.daemon.request("axis.files/1", "read", {}); }\n',
     "test/index.test.ts": 'import { test } from "node:test";\nimport { activate } from "../src/index.js";\ntest("x", () => void activate);\n',
@@ -169,6 +175,11 @@ test("a module package: every rule at once, and each break of it fails", () => {
     "an id that is not the package's": (f) => ({ ...f, "src/manifest.ts": f["src/manifest.ts"].replace('id: "axis.files"', 'id: "axis.other"') }),
     "a plain JavaScript file": (f) => ({ ...f, "src/extra.js": "export const x = 1;\n" }),
     "a test importing another module": (f) => ({ ...f, "test/index.test.ts": 'import "@axis/module-changes";\n' + f["test/index.test.ts"] }),
+    "the manifest subpath naming the entry": (f) => ({ ...f, "package.json": f["package.json"].replace('"default":"./dist/src/manifest.js"', '"default":"./dist/src/index.js"') }),
+    "a third export": (f) => ({ ...f, "package.json": f["package.json"].replace('"./manifest":', '"./internals":{"default":"./dist/src/x.js"},"./manifest":') }),
+    "a main field": (f) => ({ ...f, "package.json": f["package.json"].replace('"private":true', '"private":true,"main":"./dist/src/index.js"') }),
+    "no package.json": (f) => { const { ["package.json"]: _p, ...rest } = f; return rest; },
+    "a daemon alias": (f) => ({ ...f, "src/index.ts": f["src/index.ts"].replace("export async function", "export const alias = (c: any) => c.daemon;\nexport async function") }),
   };
   for (const [what, edit] of Object.entries(breaks)) assert.notDeepEqual(check(edit), [], what);
 });
@@ -176,9 +187,11 @@ test("a module package: every rule at once, and each break of it fails", () => {
 test("the bundle check: a dynamic import from the table is no eager edge; a static import of a module is", async () => {
   const base = mkdtempSync(join(tmpdir(), "axis-module-chunks-"));
   try {
-    mkdirSync(join(base, "packages", "module-files"), { recursive: true });
+    mkdirSync(join(base, "packages", "module-files", "src"), { recursive: true });
     writeFileSync(join(base, "packages", "module-files", "index.js"), "export const activate = () => 1;\n");
-    writeFileSync(join(base, "modules.js"), 'export const MODULES = [{ load: () => import("./packages/module-files/index.js") }];\n');
+    const manifest = (extra) => writeFileSync(join(base, "packages", "module-files", "src", "manifest.js"), `${extra}export const manifest = { id: "axis.files" };\n`);
+    manifest("");
+    writeFileSync(join(base, "modules.js"), 'import { manifest } from "./packages/module-files/src/manifest.js";\nexport const MODULES = [{ manifest, load: () => import("./packages/module-files/index.js") }];\n');
     const isModule = (p) => /(^|\/)packages\/module-[^/]+\//.test(p);
     const run = async (entry) => {
       writeFileSync(join(base, "main.js"), entry);
@@ -190,6 +203,12 @@ test("the bundle check: a dynamic import from the table is no eager edge; a stat
     assert.ok(lazy.reached >= 2);
     const eager = moduleEdges(await run('import { MODULES } from "./modules.js";\nimport { activate } from "./packages/module-files/index.js";\nconsole.log(MODULES, activate);\n'), isModule, "modules.js");
     assert.deepEqual(eager.eager, ["packages/module-files/index.js"]);
+    manifest('import { activate } from "../index.js";\nconsole.log(activate);\n');
+    const pulled = moduleEdges(await run('import { MODULES } from "./modules.js";\nconsole.log(MODULES);\n'), isModule, "modules.js");
+    assert.deepEqual(pulled.eager, ["packages/module-files/index.js", "packages/module-files/src/manifest.js"], "a manifest that imports its module's code");
+    manifest("");
+    const manifestElsewhere = moduleEdges(await run('import { MODULES } from "./modules.js";\nimport { manifest } from "./packages/module-files/src/manifest.js";\nconsole.log(MODULES, manifest);\n'), isModule, "modules.js");
+    assert.deepEqual(manifestElsewhere.dynamicFrom, ["main.js"], "a manifest imported outside the table");
     const elsewhere = moduleEdges(await run('const m = () => import("./packages/module-files/index.js");\nconsole.log(m);\n'), isModule, "modules.js");
     assert.deepEqual(elsewhere.dynamicFrom, ["main.js"], "a loader outside the table");
   } finally {

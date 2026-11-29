@@ -3,7 +3,7 @@
 // is sent, undeclared topics and contributions are refused, and the context has exactly its members (no terminal member).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { ModuleContext } from "../src/index.js";
+import { DaemonError, type ModuleContext } from "../src/index.js";
 import { hostOf, ns, recorder } from "./harness.js";
 
 async function active(edit?: (m: any) => void): Promise<{ r: ReturnType<typeof recorder>; ctx: ModuleContext }> {
@@ -44,13 +44,74 @@ test("the allow-list is the snapshot's: a later change to the input manifest wid
   assert.equal(r.sends.length, 0);
 });
 
-test("a send that throws synchronously becomes a rejection", async () => {
+test("a failed call reaches the module as a closed code only, never the core's or the daemon's own value", async () => {
+  const secret = new Error("daemon said: token=abc123 path=/home/u/secret");
+  const cases: [string, (r: ReturnType<typeof recorder>) => void, (r: ReturnType<typeof recorder>) => void, string][] = [
+    ["the core's code", () => {}, (r) => r.fail("E_NOT_FOUND"), "E_NOT_FOUND"],
+    ["a code outside the closed form", () => {}, (r) => r.fail("token=abc123"), "E_INTERNAL"],
+    ["a send that throws", (r) => ((r.ports as { send: unknown }).send = () => { throw secret; }), () => {}, "E_INTERNAL"],
+    ["a send that rejects", (r) => ((r.ports as { send: unknown }).send = () => Promise.reject(secret)), () => {}, "E_INTERNAL"],
+  ];
+  for (const [what, setup, answer, code] of cases) {
+    const r = recorder();
+    setup(r);
+    let ctx!: ModuleContext;
+    const host = hostOf(r, [{ id: "axis.files", load: async () => ns((c) => void (ctx = c)) }]);
+    await host.use("axis.files");
+    const call = ctx.daemon.request("axis.files/1", "list", {});
+    answer(r);
+    const got = await call.then(() => undefined, (e: unknown) => e);
+    assert.ok(got instanceof DaemonError, what);
+    assert.equal((got as DaemonError).code, code, what);
+    assert.equal((got as DaemonError).message, code, `${what}: no other text`);
+    assert.notEqual(got, secret);
+  }
+});
+
+test("ports.ui must be frozen: one module cannot change what another calls", () => {
   const r = recorder();
-  (r.ports as { send: unknown }).send = () => { throw new Error("transport down"); };
+  (r.ports as { ui: object }).ui = { localize: () => "x" };
+  assert.throws(() => hostOf(r, [{ id: "axis.files", load: async () => ns(() => {}) }]), /ports\.ui must be frozen/);
+});
+
+test("a subscription disposed by the module is disposed once in the core, also when the context retires", async () => {
+  const r = recorder();
+  let disposals = 0;
+  const subscribe = r.ports.subscribe!;
+  (r.ports as { subscribe: typeof subscribe }).subscribe = (topic, listener) => {
+    const d = subscribe(topic, listener);
+    return { dispose: () => (disposals++, d.dispose()) };
+  };
   let ctx!: ModuleContext;
   const host = hostOf(r, [{ id: "axis.files", load: async () => ns((c) => void (ctx = c)) }]);
   await host.use("axis.files");
-  await assert.rejects(ctx.daemon.request("axis.files/1", "list", {}), /transport down/);
+  const sub = ctx.events.subscribe("workspaces", () => {});
+  sub.dispose();
+  sub.dispose();
+  host.dispose();
+  assert.equal(disposals, 1);
+});
+
+test("after retirement a delivered event and a run command call nothing in the module", async () => {
+  const r = recorder();
+  const calls: string[] = [];
+  let runCommand!: () => void;
+  const register = r.ports.registerCommand;
+  (r.ports as { registerCommand: typeof register }).registerCommand = (id, title, chord, run) => ((runCommand = run), register(id, title, chord, run));
+  const subscribe = r.ports.subscribe!;
+  let deliver!: (event: unknown) => void;
+  (r.ports as { subscribe: typeof subscribe }).subscribe = (topic, listener) => ((deliver = listener), subscribe(topic, listener));
+  const host = hostOf(r, [{ id: "axis.files", load: async () => ns((c) => {
+    c.events.subscribe("workspaces", () => calls.push("event"));
+    c.bind.command("reveal", () => calls.push("command"));
+  }) }]);
+  await host.use("axis.files");
+  deliver({});
+  runCommand();
+  host.dispose();
+  deliver({});
+  runCommand();
+  assert.deepEqual(calls, ["event", "command"]);
 });
 
 test("undeclared topics, routes, sections, commands, intents and settings are refused", async () => {

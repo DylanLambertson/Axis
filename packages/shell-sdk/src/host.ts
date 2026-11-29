@@ -2,13 +2,14 @@
 // The module host (shell-modules.md sections 5 to 9): one lifecycle per module per window, the activation context, and
 // intent dispatch. Per module: one import per window (shared by concurrent uses, never retried), activation once per
 // enabled generation, and ONE idempotent `retire(ctx)` used by switch-off, window close and failure. Retiring marks the
-// context dead first, then removes what it registered, aborts its calls, and runs its disposables in reverse, each once.
+// context dead first, then removes what it registered, aborts its calls (replies dropped), and runs its disposables in
+// reverse, each once.
 // Every context member checks liveness, so a dead context registers nothing and sends nothing. A failure (import, missing
 // `activate`, or `activate` throwing or rejecting, in any generation) retires the current context and latches `failed`
 // until the window reloads. Thrown values and rejection reasons are never read. The context has no terminal member: the
 // session service waits for the terminal bridge's final wiring (section 6.1).
 
-import { ModuleError, type ModuleCode, type ModuleDiagnostic } from "./ids.js";
+import { DAEMON_CODE, DaemonError, ModuleError, type ModuleCode, type ModuleDiagnostic } from "./ids.js";
 import { WORKSPACE_ID, readIntentPayload, type IntentPayload } from "./intents.js";
 import type { IntentName, ModuleManifest } from "./manifest.js";
 import { contributionId, routePath, type RegisteredModule } from "./registry.js";
@@ -17,16 +18,22 @@ export interface Disposable {
   dispose(): void;
 }
 
+/**
+ * One daemon call as the core answers it: the reply its readers produced, or the core's closed error code (`E_*`). The
+ * core never hands the host a raw daemon error; a `send` that throws or rejects anyway is `E_INTERNAL`, unread.
+ */
+export type SendResult = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly code: string };
+
 /** What the core gives the host. Every daemon reply has gone through the core's readers before `send` resolves. */
 export interface HostPorts {
-  send(contract: string, method: string, params: object, signal: AbortSignal): Promise<unknown>;
+  send(contract: string, method: string, params: object, signal: AbortSignal): Promise<SendResult>;
   subscribe?(topic: string, listener: (event: unknown) => void): Disposable;
   registerCommand(id: string, title: string, chord: string | undefined, run: () => void): Disposable;
   navigate(path: string): void;
   /** The module's setting `modules.<id>.enabled` (default true; main's settings store once OS-4 lands). */
   enabled(moduleId: string): boolean;
   report(diagnostic: ModuleDiagnostic): void;
-  /** The `@axis/ui` primitives and the localisation function the core hands every module (`ctx.ui`). */
+  /** The `@axis/ui` primitives and the localisation function the core hands every module (`ctx.ui`): must be frozen. */
   readonly ui: object;
 }
 
@@ -55,6 +62,8 @@ interface Context {
   /** The module's index in the module table, for diagnostics. */
   readonly index: number;
   dead: boolean;
+  /** The declared contributions `activate` bound (`<kind>:<id>`), for `bind_missing`. */
+  readonly bound: Set<string>;
   /** The refusals this context issued because it was dead, by identity. */
   readonly deadRefusals: WeakSet<object>;
   readonly abort: AbortController;
@@ -95,6 +104,8 @@ export class ModuleHost {
   private readonly entries: Entry[];
 
   constructor(modules: readonly RegisteredModule[], private readonly ports: HostPorts) {
+    // Every module shares `ctx.ui`: one module must not be able to change what another one calls.
+    if (!Object.isFrozen(ports.ui)) throw new TypeError("ModuleHost: ports.ui must be frozen");
     this.entries = modules.map((mod) => ({ mod, enabled: ports.enabled(mod.manifest.id), gen: 0, importCell: undefined, activation: undefined, activeGen: undefined, ctx: undefined, failed: undefined }));
   }
 
@@ -155,11 +166,11 @@ export class ModuleHost {
     if (chosen === undefined) return "module_disabled";
     const started = await this.use(chosen.e.mod.manifest.id);
     if (started !== "active") return started;
-    const handler = chosen.e.ctx?.intents.get(name);
-    if (handler === undefined) {
-      this.ports.report({ code: "bind_missing", index: chosen.e.mod.index });
-      return "bind_missing";
-    }
+    // The module may have been switched off while it started: only a live context of the current generation handles.
+    const e = chosen.e;
+    if (!e.enabled || e.ctx === undefined || e.ctx.dead || e.activeGen !== e.gen) return "module_disabled";
+    const handler = e.ctx.intents.get(name);
+    if (handler === undefined) return "bind_missing"; // reported once, when activate settled
     try {
       await handler(read.payload);
     } catch {
@@ -191,6 +202,10 @@ export class ModuleHost {
     }
     if (ctx.dead || e.gen !== gen) return e.failed ?? "module_disabled";
     e.activeGen = gen;
+    // A declared contribution left unbound shows the failure sentence where it appears; the rest of the module works.
+    const c = e.mod.manifest.contributes;
+    const declaredAll = [...(c.routes ?? []).map((r) => `route:${r.id}`), ...(c.projectHomeSections ?? []).map((s) => `section:${s.id}`), ...(c.commands ?? []).map((m) => `command:${m.id}`), ...(c.intents ?? []).map((i) => `intent:${i.intent}`)];
+    if (declaredAll.some((k) => !ctx.bound.has(k))) this.ports.report({ code: "bind_missing", index: e.mod.index });
     return "active";
   }
 
@@ -206,7 +221,6 @@ export class ModuleHost {
   private retire(ctx: Context): void {
     if (ctx.dead) return;
     ctx.dead = true;
-    ctx.abort.abort();
     ctx.routes.clear();
     ctx.sections.clear();
     ctx.intents.clear();
@@ -217,6 +231,7 @@ export class ModuleHost {
         // A core registration that throws is still gone from the context.
       }
     }
+    ctx.abort.abort();
     for (const d of ctx.disposables.splice(0).reverse()) {
       try {
         d.dispose();
@@ -243,19 +258,21 @@ export class ModuleHost {
           if (ctx.dead) return Promise.reject(refusedDead());
           const allowed = Object.hasOwn(manifest.requires.contracts, contract) && manifest.requires.contracts[contract]!.includes(method);
           if (!allowed) return Promise.reject(new ModuleError("contract_not_allowed"));
-          let sent: Promise<unknown>;
+          let sent: Promise<SendResult>;
           try {
             sent = this.ports.send(contract, method, params, ctx.abort.signal);
-          } catch (reason: unknown) {
-            sent = Promise.reject(reason);
+          } catch {
+            sent = Promise.resolve({ ok: false, code: "E_INTERNAL" });
           }
+          // A module gets read data or a closed code, never the core's or the daemon's own error value.
           return sent.then(
-            (reply) => {
+            (result) => {
               if (ctx.dead) throw refusedDead();
-              return reply;
+              if (result.ok) return result.value;
+              throw new DaemonError(typeof result.code === "string" && DAEMON_CODE.test(result.code) ? result.code : "E_INTERNAL");
             },
-            (reason: unknown) => {
-              throw ctx.dead ? refusedDead() : reason;
+            () => {
+              throw ctx.dead ? refusedDead() : new DaemonError("E_INTERNAL");
             },
           );
         },
@@ -264,9 +281,20 @@ export class ModuleHost {
         subscribe: (topic: string, listener: (event: unknown) => void): Disposable => {
           live();
           if (!(manifest.requires.topics ?? []).includes(topic)) throw new ModuleError("topic_not_allowed");
-          const sub = this.ports.subscribe?.(topic, (event) => {
+          const core = this.ports.subscribe?.(topic, (event) => {
             if (!ctx.dead) listener(event);
           }) ?? { dispose: () => {} };
+          // The module gets a once-only handle: its dispose and the retirement's together dispose the core's once.
+          let gone = false;
+          const sub: Disposable = Object.freeze({
+            dispose: () => {
+              if (gone) return;
+              gone = true;
+              const at = ctx.registrations.indexOf(sub);
+              if (at !== -1) ctx.registrations.splice(at, 1);
+              core.dispose();
+            },
+          });
           ctx.registrations.push(sub);
           return sub;
         },
@@ -276,11 +304,13 @@ export class ModuleHost {
           live();
           if (!declared("routes", id)) throw new ModuleError("contribution_invalid");
           ctx.routes.set(id, component);
+          ctx.bound.add(`route:${id}`);
         },
         section: (id: string, component: unknown): void => {
           live();
           if (!declared("projectHomeSections", id)) throw new ModuleError("contribution_invalid");
           ctx.sections.set(id, component);
+          ctx.bound.add(`section:${id}`);
         },
         command: (id: string, run: () => void): void => {
           live();
@@ -289,11 +319,13 @@ export class ModuleHost {
           ctx.registrations.push(this.ports.registerCommand(contributionId(manifest, id), command.title, command.chord, () => {
             if (!ctx.dead) run();
           }));
+          ctx.bound.add(`command:${id}`);
         },
         intent: (intent: IntentName, handler: (payload: IntentPayload) => void | Promise<void>): void => {
           live();
           if (!(manifest.contributes.intents ?? []).some((h) => h.intent === intent)) throw new ModuleError("contribution_invalid");
           ctx.intents.set(intent, handler);
+          ctx.bound.add(`intent:${intent}`);
         },
       }),
       router: Object.freeze({
@@ -329,7 +361,7 @@ export class ModuleHost {
         },
       }),
     });
-    const ctx: Context = { index: e.mod.index, dead: false, deadRefusals: new WeakSet(), abort: new AbortController(), registrations: [], disposables: [], routes: new Map(), sections: new Map(), intents: new Map(), api };
+    const ctx: Context = { index: e.mod.index, dead: false, bound: new Set(), deadRefusals: new WeakSet(), abort: new AbortController(), registrations: [], disposables: [], routes: new Map(), sections: new Map(), intents: new Map(), api };
     return ctx;
   }
 }

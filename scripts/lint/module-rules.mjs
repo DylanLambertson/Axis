@@ -58,6 +58,9 @@ export function scanModuleImports(file, text, pkgRoot) {
   const { out, flag } = collector(file, sf);
   out.push(...errors);
   const inSrc = file.startsWith(`${pkgRoot}/src/`);
+  // A JSX pragma makes the bundler import a runtime no specifier shows; a triple-slash reference pulls in other types.
+  if (/@jsx(ImportSource|Runtime|Frag)?\b/.test(text)) out.push(`${file}: a JSX pragma (the build's own JSX settings only)`);
+  if (/^\s*\/\/\/\s*<reference\b/m.test(text)) out.push(`${file}: a triple-slash reference`);
   for (const { n, spec, typeOnly } of specifiers(sf, flag)) {
     if (spec.startsWith("./") || spec.startsWith("../")) {
       const target = posix.normalize(posix.join(posix.dirname(file), spec));
@@ -130,7 +133,15 @@ export function scanModuleDaemonPairs(file, text) {
   out.push(...errors);
   const pairs = new Set();
   const visit = (n) => {
-    if (ts.isBindingElement(n) && ((n.propertyName ?? n.name).getText?.(sf) === "request")) flag(n, "request destructured");
+    if (ts.isBindingElement(n) && ["request", "daemon"].includes((n.propertyName ?? n.name).getText?.(sf))) flag(n, `${(n.propertyName ?? n.name).getText(sf)} destructured`);
+    // `daemon` is used in one form only, `<x>.daemon.request(...)`: an alias, a bracket, Reflect or Object.values would
+    // send a pair this rule cannot see.
+    const daemonUse = keyOf(n)?.name === "daemon" || (ts.isIdentifier(n) && n.text === "daemon" && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !ts.isBindingElement(n.parent));
+    if (daemonUse) {
+      const up = n.parent;
+      const ok = !ts.isElementAccessExpression(n) && ts.isPropertyAccessExpression(up) && up.expression === n && up.name.text === "request" && ts.isCallExpression(up.parent) && up.parent.expression === up;
+      if (!ok) flag(n, "daemon used other than as daemon.request(...)");
+    }
     const key = keyOf(n);
     const onDaemon = ts.isElementAccessExpression(n) && (() => { const r = unwrap(n.expression); return (ts.isIdentifier(r) && r.text === "daemon") || keyOf(r)?.name === "daemon"; })();
     if (key?.name === "request" || (key?.computed === true && onDaemon)) {
@@ -184,7 +195,8 @@ export function scanModuleTable(file, text) {
     const decl = ts.isVariableStatement(s) && s.declarationList.declarations.length === 1 ? s.declarationList.declarations[0] : undefined;
     const init = decl?.initializer === undefined ? undefined : unwrap(decl.initializer);
     const frozen = init !== undefined && ts.isCallExpression(init) && init.arguments.length === 1 && ts.isPropertyAccessExpression(init.expression) && ts.isIdentifier(init.expression.expression) && init.expression.expression.text === "Object" && init.expression.name.text === "freeze" ? unwrap(init.arguments[0]) : undefined;
-    if (decl !== undefined && ts.isIdentifier(decl.name) && decl.name.text === "MODULES" && frozen !== undefined && ts.isArrayLiteralExpression(frozen)) {
+    const exportedConst = ts.isVariableStatement(s) && s.modifiers?.length === 1 && s.modifiers[0].kind === ts.SyntaxKind.ExportKeyword && (s.declarationList.flags & ts.NodeFlags.Const) !== 0;
+    if (exportedConst && decl !== undefined && ts.isIdentifier(decl.name) && decl.name.text === "MODULES" && frozen !== undefined && ts.isArrayLiteralExpression(frozen)) {
       tables++;
       for (const row of frozen.elements) rows.push(row);
       continue;
@@ -215,11 +227,15 @@ export function scanModuleTable(file, text) {
   return { violations: out, modules: names };
 }
 
+/** A module's manifest file: the one module file the table imports statically. */
+export const isManifestInput = (p) => /(^|\/)packages\/module-[^/]+\/(dist\/)?src\/manifest\.(ts|js)$/.test(p);
+
 /**
  * The bundle check over an esbuild metafile: the inputs a static edge from an entry reaches that `isModule` says belong to a
- * module (an eager edge), and the inputs other than `table` with a dynamic edge into a module.
+ * module (an eager edge), and the inputs other than `table` with a dynamic edge into a module. A manifest file may be
+ * reached statically (the table imports it) as long as it imports nothing itself (its graph is data only).
  */
-export function moduleEdges(metafile, isModule, table) {
+export function moduleEdges(metafile, isModule, table, isManifest = isManifestInput) {
   const inputs = metafile.inputs;
   // With code splitting a dynamically imported file is an output's entry point too; only the real entries start the walk.
   const lazy = new Set(Object.values(inputs).flatMap((input) => input.imports.filter((i) => i.kind === "dynamic-import").map((i) => i.path)));
@@ -229,11 +245,13 @@ export function moduleEdges(metafile, isModule, table) {
   const stack = [...entries];
   const dynamicFrom = new Set();
   for (const [from, input] of Object.entries(inputs)) for (const i of input.imports) if (i.kind === "dynamic-import" && isModule(i.path) && from !== table) dynamicFrom.add(from);
+  // An eager edge into a manifest from anywhere but the table is still a module reached outside it.
+  for (const [from, input] of Object.entries(inputs)) for (const i of input.imports) if (i.kind !== "dynamic-import" && isManifest(i.path) && from !== table && !isModule(from)) dynamicFrom.add(from);
   while (stack.length > 0) {
     const at = stack.pop();
     if (seen.has(at)) continue;
     seen.add(at);
-    if (isModule(at)) eager.add(at);
+    if (isModule(at) && !(isManifest(at) && (inputs[at]?.imports ?? []).length === 0)) eager.add(at);
     for (const i of inputs[at]?.imports ?? []) if (i.kind !== "dynamic-import" && i.external !== true) stack.push(i.path);
   }
   return { eager: [...eager].sort(), dynamicFrom: [...dynamicFrom].sort(), reached: seen.size };
@@ -261,6 +279,20 @@ export function checkModulePackage(base, pkg, readManifest) {
   for (const f of files) {
     if (!/\.tsx?$/.test(f)) out.push(`${f}: a module's sources are .ts or .tsx`);
     else out.push(...scanModuleImports(f, readFileSync(join(base, f), "utf8"), root));
+  }
+  // The package exposes its entry and its manifest only, the manifest subpath naming the manifest file.
+  let pkgJson;
+  try {
+    pkgJson = JSON.parse(readFileSync(join(base, root, "package.json"), "utf8"));
+  } catch {
+    out.push(`${root}/package.json: missing or not JSON`);
+  }
+  if (pkgJson !== undefined) {
+    const exp = pkgJson.exports;
+    const target = (e) => (typeof e === "string" ? [e] : e !== null && typeof e === "object" ? Object.values(e).filter((v) => typeof v === "string") : []);
+    if (exp === null || typeof exp !== "object" || JSON.stringify(Object.keys(exp)) !== JSON.stringify([".", "./manifest"])) out.push(`${root}/package.json: exports are exactly "." and "./manifest"`);
+    else if (target(exp["./manifest"]).length === 0 || !target(exp["./manifest"]).every((t) => /^\.\/(dist\/)?src\/manifest\.(js|d\.ts|ts)$/.test(t))) out.push(`${root}/package.json: "./manifest" names the manifest file only`);
+    for (const field of ["main", "module", "browser", "imports"]) if (Object.hasOwn(pkgJson, field)) out.push(`${root}/package.json: no ${field}`);
   }
   const manifestFile = `${root}/src/manifest.ts`;
   if (!files.includes(manifestFile)) return [...out, `${manifestFile}: missing`];

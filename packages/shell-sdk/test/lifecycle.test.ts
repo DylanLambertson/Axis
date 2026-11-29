@@ -105,7 +105,7 @@ test("switch off retires the context: registrations, subscriptions and calls go,
   host.switchModule("axis.files", false);
   host.dispose();
   assert.deepEqual(order, ["third", "first"], "reverse order, a throw does not stop the rest, each once, the reason unread");
-  assert.deepEqual(r.reports, [{ code: "dispose_failed", index: 0 }]);
+  assert.deepEqual(r.reports.filter((d) => d.code !== "bind_missing"), [{ code: "dispose_failed", index: 0 }]);
   assert.equal(r.commands.size, 0);
   assert.equal(r.subscriptions.size, 0);
   assert.ok(r.sends[0]!.signal.aborted, "the in-flight call was aborted");

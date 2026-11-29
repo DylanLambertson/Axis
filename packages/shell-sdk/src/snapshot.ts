@@ -30,6 +30,7 @@ export const newWalk = (maxDepth: number): Walk => ({ seen: new Set(), depth: 0,
 function enter(value: object, walk: Walk): void {
   if (walk.seen.has(value)) refuse("manifest_shape"); // a repeated reference or a cycle
   walk.seen.add(value);
+  // With closed keys no valid shape nests past 5; the limit stays as a second bound for the readers that share this walk.
   if (walk.depth + 1 > walk.maxDepth) refuse("manifest_shape");
 }
 
@@ -44,13 +45,13 @@ function dataOf(value: object, key: string): unknown {
  * A plain object with keys from `allowed` only and every key of `required`: a fresh null-prototype record of its values,
  * which `nested` reads one level deeper.
  */
-export function readObject(value: unknown, allowed: readonly string[], required: readonly string[], walk: Walk, unknownKey: ModuleCode = "manifest_shape"): Readonly<Record<string, unknown>> {
+export function readObject(value: unknown, allowed: readonly string[], required: readonly string[], walk: Walk, unknownKey: ModuleCode = "manifest_shape", maxKeys: number = allowed.length): Readonly<Record<string, unknown>> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) refuse("manifest_shape");
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) refuse("manifest_shape");
   enter(value, walk);
   const keys = Reflect.ownKeys(value);
-  if (keys.length > allowed.length) refuse("manifest_shape");
+  if (keys.length > Math.min(maxKeys, allowed.length)) refuse("manifest_shape"); // counted before any descriptor is read
   const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   for (const key of keys) {
     if (typeof key !== "string") refuse("manifest_shape");
@@ -67,8 +68,12 @@ export function readArray(value: unknown, cap: number, walk: Walk): readonly unk
   enter(value, walk);
   const length = dataOf(value, "length");
   if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 0 || length > cap) refuse("manifest_shape");
+  // Exactly `length` and the canonical indices below it: holes and extra keys are refused, whatever the key list claims.
   const keys = Reflect.ownKeys(value);
-  if (keys.length !== length + 1) refuse("manifest_shape"); // holes or extra keys
+  if (keys.length !== length + 1) refuse("manifest_shape");
+  const expected = new Set<string | symbol>(["length"]);
+  for (let i = 0; i < length; i++) expected.add(String(i));
+  for (const key of keys) if (!expected.delete(key)) refuse("manifest_shape");
   const out: unknown[] = [];
   for (let i = 0; i < length; i++) out.push(dataOf(value, String(i)));
   return out;
@@ -106,5 +111,5 @@ export function deepFreeze<T>(value: T): T {
   return value;
 }
 
-/** Display-safe text: no control, format (bidi, zero-width) or line-separator character. */
-export const SAFE_TEXT = /^[^\p{Cc}\p{Cf}\u2028\u2029]*$/u;
+/** Display-safe text: no control, format (bidi, zero-width), lone surrogate or line-separator character. */
+export const SAFE_TEXT = /^[^\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]*$/u;

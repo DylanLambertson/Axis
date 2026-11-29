@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // A recording core for the host tests: every send, live command, live subscription, navigation and diagnostic is counted.
-import { ModuleHost, registerModules, type Disposable, type HostPorts, type ModuleContext, type ModuleDiagnostic } from "../src/index.js";
+import { ModuleHost, registerModules, type Disposable, type HostPorts, type ModuleContext, type ModuleDiagnostic, type SendResult } from "../src/index.js";
 import { full } from "./fixtures.js";
 
 export interface Recorder {
@@ -10,13 +10,14 @@ export interface Recorder {
   readonly subscriptions: Set<(event: unknown) => void>;
   readonly navigations: string[];
   readonly reports: ModuleDiagnostic[];
-  /** Answers the pending sends in order. */
+  /** Answers the pending sends in order: a read reply, or the core's closed code. */
   reply: (value: unknown) => void;
+  fail: (code: string) => void;
   enabled: Map<string, boolean>;
 }
 
 export function recorder(): Recorder {
-  const pending: ((v: unknown) => void)[] = [];
+  const pending: ((v: SendResult) => void)[] = [];
   const r: Recorder = {
     sends: [],
     commands: new Set(),
@@ -24,7 +25,8 @@ export function recorder(): Recorder {
     navigations: [],
     reports: [],
     enabled: new Map(),
-    reply: (value) => pending.shift()?.(value),
+    reply: (value) => pending.shift()?.({ ok: true, value }),
+    fail: (code) => pending.shift()?.({ ok: false, code }),
     ports: undefined as unknown as HostPorts,
   };
   (r as { ports: HostPorts }).ports = {

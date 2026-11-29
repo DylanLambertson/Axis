@@ -61,11 +61,11 @@ test("requires: known contracts and methods only; approvals, audit and the termi
 });
 
 test("contributions: suffixes, cross references, uniqueness per kind, settings and intents", () => {
-  assert.equal(edit((m) => (m.contributes.routes[0].id = "Tree")), "contribution_invalid");
-  assert.equal(edit((m) => (m.contributes.routes[1].id = "tree")), "contribution_collision");
-  assert.equal(edit((m) => (m.contributes.navItems[0].route = "workspace")), "contribution_invalid", "a nav item needs a route without workspace");
-  assert.equal(edit((m) => (m.contributes.workspaceTabs[0].route = "tree")), "contribution_invalid", "a tab needs a workspace route");
-  assert.equal(edit((m) => (m.contributes.navItems[0].route = "missing")), "contribution_invalid");
+  assert.equal(edit((m) => (m.contributes.routes[0].id = "Tree")), "manifest_shape");
+  assert.equal(edit((m) => (m.contributes.routes[1].id = "tree")), "manifest_shape");
+  assert.equal(edit((m) => (m.contributes.navItems[0].route = "workspace")), "manifest_shape", "a nav item needs a route without workspace");
+  assert.equal(edit((m) => (m.contributes.workspaceTabs[0].route = "tree")), "manifest_shape", "a tab needs a workspace route");
+  assert.equal(edit((m) => (m.contributes.navItems[0].route = "missing")), "manifest_shape");
   assert.equal(edit((m) => (m.contributes.navItems[0].icon = "rocket")), "manifest_shape");
   assert.equal(edit((m) => (m.contributes.navItems[0].order = 101)), "manifest_shape");
   assert.equal(edit((m) => (m.contributes.commands[0].chord = "Mod+K; rm")), "manifest_shape");
@@ -73,7 +73,7 @@ test("contributions: suffixes, cross references, uniqueness per kind, settings a
   assert.equal(edit((m) => (m.contributes.settings[1].default = "size")), "manifest_shape");
   assert.equal(edit((m) => (m.contributes.settings[1].values = [])), "manifest_shape");
   assert.equal(edit((m) => (m.contributes.settings[0].values = ["a"])), "manifest_shape", "values only on an enum");
-  assert.equal(edit((m) => m.contributes.intents.push({ intent: "openFile", priority: 5 })), "contribution_collision", "one handler per intent");
+  assert.equal(edit((m) => m.contributes.intents.push({ intent: "openFile", priority: 5 })), "manifest_shape", "one handler per intent");
   assert.equal(edit((m) => (m.contributes.intents[0].intent = "openUrl")), "manifest_shape");
   for (const priority of [-1, 101, 1.5, Number.NaN, Infinity, "10"]) assert.equal(edit((m) => (m.contributes.intents[0].priority = priority)), "manifest_shape", String(priority));
   assert.equal(edit((m) => (m.contributes.routes[0].workspace = "yes")), "manifest_shape");
@@ -94,7 +94,7 @@ test("every per-kind limit at its boundary and one over", () => {
     ["settings", LIMITS.settings, (i) => ({ id: `s${i}`, title: "S", type: "boolean", default: true })],
   ];
   for (const [kind, cap, make] of kinds) {
-    assert.equal(edit((m) => (m.contributes[kind] = Array.from({ length: cap }, (_, i) => make(i)).concat(kind === "routes" ? [] : []))), kind === "routes" ? "contribution_invalid" : "ok", `${kind} at ${cap}`);
+    assert.equal(edit((m) => (m.contributes[kind] = Array.from({ length: cap }, (_, i) => make(i)).concat(kind === "routes" ? [] : []))), kind === "routes" ? "manifest_shape" : "ok", `${kind} at ${cap}` /* the nav item and tab name routes that are gone */);
     assert.equal(edit((m) => (m.contributes[kind] = Array.from({ length: cap + 1 }, (_, i) => make(i)))), "manifest_shape", `${kind} at ${cap + 1}`);
   }
   assert.equal(edit((m) => { m.contributes = { routes: Array.from({ length: LIMITS.routes }, (_, i) => ({ id: `r${i}`, title: "R" })) }; }), "ok", "16 routes alone");
@@ -138,6 +138,18 @@ test("arrays: the length first (an oversized array is refused with no index read
   const extra = full();
   (extra.contributes.commands as any).named = 1;
   assert.equal(code(extra), "manifest_shape", "an extra array key");
+});
+
+test("the prototype alone refuses: a manifest valid in every key but with another prototype", () => {
+  assert.equal(code(Object.setPrototypeOf(full(), { extra: 1 })), "manifest_shape", "the top level");
+  assert.equal(edit((m) => Object.setPrototypeOf(m.requires, Object.create(null))), "manifest_shape", "a nested object");
+  assert.equal(edit((m) => Object.setPrototypeOf(m.contributes.routes[0], { workspace: true })), "manifest_shape", "a list item");
+});
+
+test("a repeated reference refuses even where each use alone is valid", () => {
+  const methods = ["list"];
+  assert.equal(edit((m) => (m.requires.contracts = { "axis.runs/1": methods, "axis.cli-runs/1": methods })), "manifest_shape");
+  assert.equal(edit((m) => (m.requires.contracts = { "axis.runs/1": ["list"], "axis.cli-runs/1": ["list"] })), "ok", "two equal arrays are fine");
 });
 
 test("cycles, repeated references and nesting are refused", () => {

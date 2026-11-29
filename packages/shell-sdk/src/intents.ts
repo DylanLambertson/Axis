@@ -28,13 +28,15 @@ function idOf(value: unknown, pattern: RegExp): string {
 
 /**
  * A worktree-relative path: `/`-separated, no backslash, not absolute, no drive letter or UNC prefix, no empty, `.` or `..`
- * segment, no control, format or line-separator character, at most 4096 bytes as UTF-8; never decoded or normalised.
+ * segment, no control, format, lone surrogate or line-separator character (two strings that differ only in a lone
+ * surrogate would encode to one path), at most 4096 bytes as UTF-8; never decoded or normalised.
  */
 export function isWorktreePath(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0) return false;
-  if (new TextEncoder().encode(value).length > MAX_PATH_BYTES) return false;
+  // More code units than bytes allowed is over the limit already (a unit is at least one byte); then the exact count.
+  if (value.length > MAX_PATH_BYTES || new TextEncoder().encode(value).length > MAX_PATH_BYTES) return false;
   if (value.includes("\\") || value.startsWith("/") || /^[A-Za-z]:/.test(value)) return false;
-  if (/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value)) return false;
+  if (/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(value)) return false;
   return value.split("/").every((s) => s !== "" && s !== "." && s !== "..");
 }
 

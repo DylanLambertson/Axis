@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // The manifest reader (shell-modules.md sections 2 and 3): one read of an untrusted manifest into a fresh, deeply frozen
 // snapshot, or a closed code. Closed keys at every position, every limit at its boundary, cross references checked (a nav
-// item's route without `workspace`, a tab's route with it), suffixes unique per kind, one handler per intent. Nothing from
+// item's route without `workspace`, a tab's route with it), suffixes unique per kind and one handler per intent
+// (`manifest_shape`). Nothing from
 // the input appears in a result other than the snapshot.
 
 import { CORE_ONLY_CONTRACTS, EVENT_TOPICS, MODULE_CONTRACTS, SERVICE_ONLY_METHODS } from "./contracts.js";
@@ -18,7 +19,7 @@ function str(value: unknown, max: number = LIMITS.string): string {
 }
 const title = (value: unknown): string => str(value, LIMITS.title);
 function suffix(value: unknown): string {
-  if (typeof value !== "string" || !SUFFIX.test(value)) refuse("contribution_invalid");
+  if (typeof value !== "string" || !SUFFIX.test(value)) refuse("manifest_shape");
   return value;
 }
 function order(value: unknown): number {
@@ -30,8 +31,10 @@ function oneOf<T extends string>(value: unknown, set: readonly T[]): T {
   if (typeof value !== "string" || !(set as readonly string[]).includes(value)) refuse("manifest_shape");
   return value as T;
 }
+/** Suffixes are unique per kind within a manifest (section 2.1: `manifest_shape`; ids are namespaced by the module id, so
+ * they cannot collide with the core's or another module's). */
 function unique(ids: readonly string[]): void {
-  if (new Set(ids).size !== ids.length) refuse("contribution_collision");
+  if (new Set(ids).size !== ids.length) refuse("manifest_shape");
 }
 
 /** A list of `cap` items at most, each read by `item` one level deeper. */
@@ -43,9 +46,8 @@ function readRequires(value: unknown, walk: Walk): ModuleManifest["requires"] {
   const r = readObject(value, ["contracts", "topics", "services"], ["contracts"], walk);
   const contracts: Record<string, readonly string[]> = {};
   nested(walk, () => {
-    const c = readObject(r.contracts, Object.keys(MODULE_CONTRACTS), [], walk, "contract_unknown");
+    const c = readObject(r.contracts, Object.keys(MODULE_CONTRACTS), [], walk, "contract_unknown", LIMITS.contracts);
     const names = Object.keys(c);
-    if (names.length > LIMITS.contracts) refuse("manifest_shape");
     for (const name of names) {
       if (CORE_ONLY_CONTRACTS.includes(name)) refuse("contract_not_allowed");
       const methods = list(c[name], LIMITS.methods, walk, (m) => {
@@ -82,7 +84,7 @@ function readContributes(value: unknown, walk: Walk): ModuleManifest["contribute
   const route = (id: unknown, workspace: boolean): string => {
     const s = suffix(id);
     const r = routes.find((x) => x.id === s);
-    if (r === undefined || (r.workspace === true) !== workspace) refuse("contribution_invalid");
+    if (r === undefined || (r.workspace === true) !== workspace) refuse("manifest_shape");
     return s;
   };
   const kinds: [string, number, (r: Readonly<Record<string, unknown>>) => Record<string, unknown>, readonly string[], readonly string[]][] = [

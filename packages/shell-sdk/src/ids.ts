@@ -33,6 +33,17 @@ export interface ModuleDiagnostic {
   readonly index: number;
 }
 
+/** The core's closed daemon error codes (`E_TIMEOUT`, `E_NOT_FOUND`, ...): what a module sees of a failed call. */
+export const DAEMON_CODE = /^E_[A-Z][A-Z_]{0,39}$/;
+
+/** A daemon call that failed: the core's closed code only. */
+export class DaemonError extends Error {
+  constructor(readonly code: string) {
+    super(code);
+    this.name = "DaemonError";
+  }
+}
+
 /** An error a context member throws or rejects with: the code only (its message is the code). */
 export class ModuleError extends Error {
   constructor(readonly code: ModuleCode) {
