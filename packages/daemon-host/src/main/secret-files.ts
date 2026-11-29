@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, rm, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { SecretFiles } from "./secret-store.js";
+import type { SecretFiles } from "./secret-store-types.js";
 
 /**
  * The secret broker's record folder on the real file system (ticket PV-N0a, `docs/design/secret-broker.md` §3.1). Runs in main.
