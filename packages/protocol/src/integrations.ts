@@ -157,8 +157,9 @@ const spec = <Req extends z.ZodType, Res extends z.ZodType>(
  * Tiers are facts of the table, not promises of a handler. Reads 0. `connect` stores a credential: `credential`, tier 4, like
  * every credential action (ADR 0003 D4): a challenge confirmed in main's native dialog. That dialog is also the one that shows
  * the device code and verification host (ADR 0009 decision 6), so one main-built dialog is both the approval and the code;
- * PV-N2b builds it and must keep both, or state its own design. `disconnect` only lowers privilege: a write at 1. A
- * request that sends caller data to an external host and changes something there is a `network` method at tier 3 with a
+ * PV-N2b builds it and must keep both, or state its own design. `disconnect` only lowers privilege: a write at 1, with a
+ * REQUIRED idempotency key, so a retry after a lost answer replays it instead of removing a credential connected in between
+ * (`docs/design/integrations-disconnect.md` §2.1). A request that sends caller data to an external host and changes something there is a `network` method at tier 3 with a
  * REQUIRED idempotency key and an optional `approval` (`integrations.write`, `net.send`); the read of a `GET` or `HEAD`
  * is tier 0 (`integrations.read`, `net.read`). A plugin's row may raise a tier, never lower it (ADR 0008 decision 6). The
  * timeouts: the egress client's own 10 s to first byte and 30 s total sit inside the 30 s envelope ceiling.
@@ -167,7 +168,7 @@ export const integrationsMethods = {
   list: spec(integrationsListRequestSchema, integrationsListResponseSchema, "read", 0, "none", 5_000),
   status: spec(integrationsStatusRequestSchema, integrationsStatusResponseSchema, "read", 0, "none", 5_000),
   connect: spec(integrationsConnectRequestSchema, integrationsConnectResponseSchema, "credential", 4, "none", 10_000),
-  disconnect: spec(integrationsDisconnectRequestSchema, integrationsDisconnectResponseSchema, "write", 1, "none", 10_000),
+  disconnect: spec(integrationsDisconnectRequestSchema, integrationsDisconnectResponseSchema, "write", 1, "required", 10_000),
   read: spec(integrationsReadRequestSchema, integrationsReadResponseSchema, "read", 0, "none", 30_000),
   write: spec(integrationsWriteRequestSchema, integrationsWriteResponseSchema, "network", 3, "required", 30_000),
 } as const satisfies Record<string, MethodSpec>;
