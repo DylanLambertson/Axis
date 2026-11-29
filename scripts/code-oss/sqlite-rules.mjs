@@ -13,8 +13,8 @@ import ts from "typescript6";
 const K = ts.SyntaxKind;
 export const SQLITE_BUILTIN = "node:sqlite";
 /**
- * The one file that may import node:sqlite as a value: it installs the run-time fence (throwing stubs for the native
- * loaders on a frozen prototype) before it opens anything, and every other file reaches a database through @axis/audit.
+ * The one file that may import node:sqlite as a value: it installs the run-time fence (throwing, non-writable,
+ * non-configurable stubs for the native loaders on the prototype) before it opens anything, and every other file reaches a database through @axis/audit.
  */
 export const SQLITE_VALUE_FILES = new Set(["audit/db.ts"]);
 /** The options a construction may set after its `__proto__: null`. */
@@ -63,7 +63,7 @@ export function sqliteForms(sf, refs, at, staged) {
       const typeOnly = typePosition(n) || (ts.isImportSpecifier(p) && p.name === n) || (ts.isExportSpecifier(p) && (p.isTypeOnly || p.parent.parent.isTypeOnly));
       const args = ts.isNewExpression(p) && p.expression === n ? p.arguments ?? [] : undefined;
       const opened = args !== undefined && args[0] !== undefined && !ts.isSpreadElement(args[0]) && (args.length === 1 || (args.length === 2 && isOptions(args[1])));
-      // The owner names `DatabaseSync.prototype` once more: to install the throwing stubs and freeze it.
+      // The owner names `DatabaseSync.prototype` once more: to install the throwing stubs on it.
       const fence = owner && ts.isPropertyAccessExpression(p) && p.expression === n && p.name.text === "prototype";
       if (!typeOnly && !opened && !fence) bad.push(`${at(n)}: DatabaseSync is used only as new DatabaseSync(path) or new DatabaseSync(path, { __proto__: null, ... })`);
     }

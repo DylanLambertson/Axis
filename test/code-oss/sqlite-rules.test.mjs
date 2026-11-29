@@ -17,8 +17,13 @@ test("only audit/db.ts imports node:sqlite as a value; every other file takes ty
   }
   assert.deepEqual(bad('import type { DatabaseSync } from "node:sqlite";\nlet d: DatabaseSync | undefined;\nvoid d;\n', "journal", "src/x.ts"), []);
   // The owner may name the prototype to install its run-time fence; no other file may.
-  assert.deepEqual(bad(`${IMP}Object.freeze(DatabaseSync.prototype);\n`, "audit", "src/db.ts"), []);
-  assert.ok(bad(`${IMP}Object.freeze(DatabaseSync.prototype);\n`, "audit", "src/x.ts").length > 0);
+  const fence = `${IMP}Object.defineProperty(DatabaseSync.prototype, "x", { value: 1, writable: false, configurable: false });\n`;
+  assert.deepEqual(bad(fence, "audit", "src/db.ts"), []);
+  assert.ok(bad(fence, "audit", "src/x.ts").length > 0);
+  // The owner is exactly audit/db.ts: another package's db.ts would be a second value importer, the load-order hole.
+  for (const [pkg, rel] of [["journal", "src/db.ts"], ["daemon-host", "src/db.ts"], ["audit", "src/sub/db.ts"]]) {
+    assert.ok(bad(`${IMP}void new DatabaseSync(":memory:");\n`, pkg, rel).some((m) => /only audit\/db\.ts imports/.test(m)), `${pkg}/${rel}`);
+  }
 });
 
 test("the allowed forms: no options, or a null-prototype literal of listed keys; type uses and type-only re-exports", () => {

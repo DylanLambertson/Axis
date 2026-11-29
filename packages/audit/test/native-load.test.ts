@@ -34,7 +34,10 @@ test("the class reached through an instance, opened WITH allowExtension, still r
   assert.equal(all[LOAD]?.value, fromDescriptor, "every descriptor route gives the same stub");
 });
 
-test("the stubs cannot be redefined, assigned or shadowed on an instance", () => {
+// Assignment to an instance is refused (the inherited property is non-writable). `Object.defineProperty` on one instance
+// can still shadow the stub with an own property, harmlessly: the shadow can only be a function the caller already holds,
+// and the originals were replaced before any module but audit/db.ts could reach them.
+test("the stubs cannot be redefined or assigned, on the prototype or by assignment on an instance", () => {
   const db = openDatabase(":memory:") as unknown as Record<string, unknown>;
   const proto = Object.getPrototypeOf(db) as Record<string, unknown>;
   for (const name of [LOAD, ENABLE]) {
