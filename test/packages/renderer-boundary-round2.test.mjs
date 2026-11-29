@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { scanDaemonCalls } from "../../scripts/lint/daemon-call-rule.mjs";
 import { scanPortReach, scanReaderFields, scanSinks } from "../../scripts/lint/renderer-rules.mjs";
-import { CORE, mutate } from "./renderer-boundary-tree.mjs";
+import { CORE, mutate, read } from "./renderer-boundary-tree.mjs";
 
 const APP = "apps/desktop/renderer/App.tsx";
 const REPLIES = "packages/shell-core/src/daemon/axisDaemonReplies.ts";
@@ -30,7 +30,41 @@ test("M3: an ambient declaration shadows nothing, and one of a page name is refu
     ["declare function eval(s: string): any; export const n4 = (s: string) => eval(s);", /eval used as a value/],
     ["declare const window: any; export const n4b = () => 0;", /an ambient declaration of window/],
     ["declare let location: any;", /an ambient declaration of location/],
+    ["declare global { interface Window { ['axis']: any } } export const z4 = 1;", /a type for the preload's axis global/],
   ]);
+});
+
+test("review 3 M5: a type-only import binds nothing, in every spelling", () => {
+  refused(either, APP, [
+    ["import type { AxisProjectInfo as axis } from '@axis/shell-core'; export const t1 = () => (axis as any).connect('n');", /the preload's axis global, bare/],
+    ["import { type AxisProjectInfo as axis } from '@axis/shell-core'; export const t2 = () => (axis as any).connect('n');", /the preload's axis global, bare/],
+    ["import type axis from './x.js'; export const t3 = () => (axis as any).connect('n');", /the preload's axis global, bare/],
+    ["import type * as axis from './x.js'; export const t4 = () => (axis as any).connect('n');", /the preload's axis global, bare/],
+    ["import type { X as fetch } from './x.js'; export const t5 = (u: string) => (fetch as any)(u);", /fetch/],
+    ["import type { X as window } from './x.js'; export const t6 = () => (window as any).axis;", /the preload's axis global$/],
+    ["import type { X as parent } from './x.js'; export const t7 = (k: string) => (parent as any)[k];", /a computed key on the global object/],
+  ]);
+  // A runtime import binding is a real local: it shadows the page name.
+  for (const line of ["import { identity as axis } from './identity.js'; export const ok1 = () => axis.connect('n');", "import { walk as parent } from './walk.js'; export const ok2 = (k: string) => parent[k];"]) assert.deepEqual(either(APP, mutate(APP, "", line)), [], line);
+});
+
+test("review 3 M6: a reply goes first into a reader R3 scans: declared here or imported by its own name from the daemon layer", () => {
+  const calls = (f, t) => scanDaemonCalls(f, t, CORE, { requireReaders: true }).violations;
+  refused(calls, API, [
+    ["import { identity as readRaw } from '../view/identity.js'; export const m1 = async (c: any) => readRaw(await c.request('axis.projects', 'list', {}));", /does not go straight into a read\* reader/],
+    ["let readLate: (x: any) => any; readLate = (x) => x; export const m2 = async (c: any) => readLate(await c.request('axis.projects', 'list', {}));", /does not go straight into a read\* reader/],
+    ["export const m3 = async (c: any, readP = (x: any) => x) => readP(await c.request('axis.projects', 'list', {}));", /does not go straight into a read\* reader/],
+    ["export const m4 = async (c: any) => readWorktrees({}, await c.request('axis.projects', 'list', {}) as any);", /does not go straight into a read\* reader/],
+    ["import { readProjects as readRenamed } from './axisDaemonReplies.js'; export const m5 = async (c: any) => readRenamed(await c.request('axis.projects', 'list', {}));", /does not go straight into a read\* reader/],
+    ["import { readThing } from '../view/things.js'; export const m6 = async (c: any) => readThing(await c.request('axis.projects', 'list', {}));", /does not go straight into a read\* reader/],
+    ["export const m7 = async (c: any) => { function readInner(x: any) { return { x: id(x) }; } return readInner(await c.request('axis.projects', 'list', {})); };", /does not go straight into a read\* reader/],
+  ]);
+  for (const line of [
+    "export const ok1 = async (c: any) => readProjects(await c.request('axis.projects', 'list', {}));",
+    "export const ok2 = async (c: any) => readProjects?.(await c.request('axis.projects', 'list', {}));",
+    "function readHere(x: unknown) { return { x: id(x) }; } export const ok3 = async (c: any) => readHere(await c.request('axis.projects', 'list', {}));",
+    "const readArrow = (x: unknown) => ({ x: id(x) }); export const ok4 = async (c: any) => readArrow(await c.request('axis.projects', 'list', {}));",
+  ]) assert.deepEqual(calls(API, mutate(API, "", line)), [], line);
 });
 
 test("S5: the global object used as anything but a member's object is refused, in every carrier", () => {
@@ -56,8 +90,12 @@ test("S5: the global object used as anything but a member's object is refused, i
     ["function n19a() { if (Math.random()) { var axis = 1; } return axis; } export const n19 = () => axis.connect('n');", /bare/],
     ["export const n20 = () => { axis: for (;;) { break axis; } return axis.connect('n'); };", /bare/],
   ]);
-  // The renderer's entry may hand window to the keyboard driver; no other file may pass it.
-  assert.deepEqual(scanPortReach("apps/desktop/renderer/main.tsx", mutate("apps/desktop/renderer/main.tsx", "", "export const k = (f: (w: Window) => void) => f(window);")), []);
+  // The renderer's entry may hand window to installKeyboard and nothing else; no other file may pass it at all (review 3 N10).
+  const MAIN = "apps/desktop/renderer/main.tsx";
+  assert.match(read(MAIN), /installKeyboard\(window,/, "the entry hands window to the keyboard driver");
+  assert.deepEqual(scanPortReach(MAIN, read(MAIN)), []);
+  refused(scanPortReach, MAIN, [["export const k = (f: (w: Window) => void) => f(window);", /the global object used as a value/]]);
+  refused(scanPortReach, "packages/ui/src/palette.ts", [["export const k = (f: (w: unknown) => void) => installKeyboard(window as any, f as any);", /the global object used as a value/]]);
   refused(scanPortReach, APP, [["export const k = (f: (w: Window) => void) => f(window);", /the global object used as a value/]]);
 });
 

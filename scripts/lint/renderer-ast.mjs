@@ -72,6 +72,17 @@ export function globals(sf) {
   return { is: (n) => check(n, false), reads: (n) => check(n, true) };
 }
 
+/** Whether an import binding is type-only (`import type`, `import { type X }`): erased at build time like an ambient
+ * declaration, so it binds nothing at run time. (The renderer's type check, in the gate's typecheck step, also refuses
+ * such a name used as a value: TS2693.) */
+export function typeOnlyImport(n) {
+  if (ts.isImportSpecifier(n) && (n.isTypeOnly || n.parent?.parent?.isTypeOnly)) return true;
+  if (ts.isNamespaceImport(n) && n.parent?.isTypeOnly) return true;
+  if (ts.isImportClause(n) && n.isTypeOnly) return true;
+  if (ts.isImportEqualsDeclaration(n) && n.isTypeOnly) return true;
+  return false;
+}
+
 /** Whether a declaration is ambient: `declare`, inside `declare global` or `declare module`, or in a .d.ts file. Ambient
  * declarations are erased, so the name they type still means the page's own. */
 export function isAmbient(n) {
@@ -138,7 +149,7 @@ export function scopesDeclaring(sf, name) {
     } else if (ts.isParameter(n) && bound(n.name).includes(name)) scopes.push(n.parent);
     else if ((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n) || ts.isEnumDeclaration(n)) && n.name?.text === name) scopes.push(blockScope(n));
     else if ((ts.isFunctionExpression(n) || ts.isClassExpression(n)) && n.name?.text === name) scopes.push(n);
-    else if ((ts.isImportSpecifier(n) || ts.isNamespaceImport(n) || ts.isImportClause(n) || ts.isImportEqualsDeclaration(n)) && n.name?.text === name) scopes.push(sf);
+    else if ((ts.isImportSpecifier(n) || ts.isNamespaceImport(n) || ts.isImportClause(n) || ts.isImportEqualsDeclaration(n)) && n.name?.text === name && !typeOnlyImport(n)) scopes.push(sf);
     ts.forEachChild(n, visit);
   };
   visit(sf);

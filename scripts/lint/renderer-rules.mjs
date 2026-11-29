@@ -10,7 +10,7 @@
 //      received window), any of these on it, and `.defaultView` or `.contentWindow` on any object (`.view` too, for reads).
 //      Refused: the global object used as anything but the object of a member read, `typeof`'s operand or a side of a
 //      comparison (so no alias, argument, element, property value, default, branch or assignment carries it under another
-//      name; only WINDOW_HOLDERS, the renderer's entry, passes it to a call); `axis` read on it by dot or literal bracket
+//      name; only WINDOW_HOLDERS, the renderer entry's call to installKeyboard, passes it to a call); `axis` read on it by dot or literal bracket
 //      through any wrapper, any computed key on it, and reflection on it or on navigator, location or document
 //      (`Reflect.*`, `Object.keys`, `Object.assign`, `Object.getOwnPropertyDescriptor(s)` and the like); a bare `axis`
 //      that no enclosing scope declares; an ambient declaration (`declare`, `declare global`) of any page name these rules
@@ -34,7 +34,9 @@
 // Limits, stated exactly. These are syntax rules without types and without data flow. A global object reaches these
 // rules only under the names and spellings above: one a function returns (a call result such as `getWin()`), or one
 // reached through a property chain of an object of unknown origin other than `.defaultView`, `.contentWindow` and
-// `.view`, is not followed. A key built at run time is caught where the read is on a recognised global (a computed key
+// `.view`, is not followed; that includes an event's `currentTarget` or `target` in a listener registered on the global
+// (`window.addEventListener("resize", (e) => e.currentTarget.axis)`), which no runtime layer covers either. A type-only
+// import binds nothing, like an ambient declaration (the renderer type check refuses its name as a value, TS2693). A key built at run time is caught where the read is on a recognised global (a computed key
 // there is refused outright), not on an object of unknown origin. An `axis` declared in an enclosing scope exempts that
 // scope only; an ambient declaration exempts nothing. Not seen, and left to the runtime layers: media elements other
 // than `new Audio` (`<audio>`, `<video>`, `<img>` with a remote URL), `Object.assign` on an element's location-like
@@ -62,8 +64,10 @@ const FRAMES = new Set(["iframe", "frame", "frameset", "webview", "object", "emb
 const PROTECTED = new Set(["axis", "eval", "Function", "open", "location", "navigator", "document", "addEventListener", "removeEventListener", ...PORT_KEYS, ...NETWORK, ...PORT_CONSTRUCTORS, "window", "globalThis", "self", "top", "parent", "frames", "sendBeacon"]);
 /** The page objects whose destructured members reach the network or navigation. */
 const PAGE_OBJECTS = new Set(["navigator", "location", "document"]);
-/** Files that may pass the global object as a value: the renderer's entry, which hands `window` to the keyboard driver. */
-export const WINDOW_HOLDERS = Object.freeze(["apps/desktop/renderer/main.tsx"]);
+/** Where the global object may be passed as a value: the renderer's entry hands `window` to the keyboard driver only, whose
+ * parameter `win` the rules always treat as the global. */
+export const WINDOW_HOLDERS = Object.freeze({ "apps/desktop/renderer/main.tsx": Object.freeze(["installKeyboard"]) });
+const mayHoldWindow = (file, call) => ts.isIdentifier(call.expression) && (WINDOW_HOLDERS[file] ?? []).includes(call.expression.text);
 const BIND = new Set(["call", "apply", "bind"]);
 
 /** The name `n` refers to: an identifier's text, or the key of a member expression read by name. */
@@ -151,12 +155,12 @@ export function scanPortReach(file, text) {
     if (ts.isWithStatement(n)) flag(n, "a with statement");
     // The global object only as the object of a member read: as any other value (an argument, an element, a property
     // value, a default, a branch, the right side of any assignment) it could reach the rules under another name.
-    if ((ts.isIdentifier(n) || keyOf(n) !== undefined) && (!ts.isIdentifier(n) || (isValueUse(n) && !inType(n))) && g.is(n) && !memberObject(n) && !(WINDOW_HOLDERS.includes(file) && ts.isCallExpression(outer(n)) && outer(n).arguments.includes(wrapped(n)))) flag(n, "the global object used as a value");
+    if ((ts.isIdentifier(n) || keyOf(n) !== undefined) && (!ts.isIdentifier(n) || (isValueUse(n) && !inType(n))) && g.is(n) && !memberObject(n) && !(ts.isCallExpression(outer(n)) && outer(n).arguments.includes(wrapped(n)) && mayHoldWindow(file, outer(n)))) flag(n, "the global object used as a value");
     // `this` outside a method is the global object in sloppy code (the renderer bundle is a classic script).
     if (n.kind === ts.SyntaxKind.ThisKeyword && sloppyThis(n)) flag(n, "this outside a method or class");
     // Ambient declarations: erased at build time, they would only hide a page name from these rules.
     if ((ts.isVariableDeclaration(n) || ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n) || ts.isModuleDeclaration(n)) && n.name !== undefined && ts.isIdentifier(n.name) && PROTECTED.has(n.name.text) && isAmbient(n)) flag(n, `an ambient declaration of ${n.name.text}`);
-    if ((ts.isPropertySignature(n) || ts.isMethodSignature(n)) && n.name !== undefined && nameOf(n.name) === "axis" && ts.isInterfaceDeclaration(n.parent) && isAmbient(n.parent)) flag(n, "a type for the preload's axis global");
+    if ((ts.isPropertySignature(n) || ts.isMethodSignature(n)) && n.name !== undefined && (nameOf(n.name) === "axis" || (ts.isComputedPropertyName(n.name) && [undefined, "axis"].includes(literal(unwrap(n.name.expression))))) && ts.isInterfaceDeclaration(n.parent) && isAmbient(n.parent)) flag(n, "a type for the preload's axis global");
     if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && ts.isVariableDeclaration(n.parent.parent) && n.parent.parent.initializer !== undefined && pageObject(unwrap(n.parent.parent.initializer))) {
       const k = nameOf(n.propertyName ?? n.name) ?? "";
       if (NETWORK.has(k) || k === "sendBeacon" || k === "open" || k === "href" || k === "assign" || k === "replace") flag(n, `${k}, destructured from a page object`);

@@ -10,7 +10,11 @@
 // argument is an identifier is not judged outside the core (it is indistinguishable from Function.prototype.call). In
 // the Code OSS overlay the connected client is reachable only from the core, pinned by the connectAxisDaemon import test
 // in test/code-oss/renderer-daemon-client.test.mjs. The own shell has no connected client yet; its equivalent pin (only
-// the one port module imports the connected client) lands with the connect path, OS-3.2b, as OS-20 part 2.
+// the one port module imports the connected client) lands with the connect path, OS-3.2b, as OS-20 part 2. With
+// `requireReaders`, a reader is trusted by where it is declared, not by what it does with its argument: R3 pins what a
+// reader returns, but a reader that also hands its raw argument to another call (`sink.push(r)`) is not seen; nor is
+// the core's `onValue` using its value for more than readReply (the core is one reviewed file).
+import { posix } from "node:path";
 import ts from "typescript6";
 import { parse } from "./renderer-ast.mjs";
 
@@ -44,11 +48,32 @@ function consumer(n) {
   return { child: c, parent: c.parent };
 }
 
-/** Whether a `.request(...)` call's reply is the direct argument of a read*() reader: `readX(await c.request(...))`. */
-function intoReader(call) {
+/**
+ * Whether a `.request(...)` call's reply is the FIRST argument of a reader R3 scans: `readX(await c.request(...))`, where
+ * `readX` is a function declaration or a `const` function of this file, or a named import, not renamed, from a module of
+ * the shell-core daemon layer. A `let`, a parameter, a renamed import or any other callee named read* is not one.
+ */
+function intoReader(call, sf, file) {
   const { child, parent } = consumer(call);
-  return parent !== undefined && ts.isCallExpression(parent) && parent.arguments.includes(child) && ts.isIdentifier(parent.expression) && /^read[A-Z]/.test(parent.expression.text);
+  if (parent === undefined || !ts.isCallExpression(parent) || parent.arguments[0] !== child || !ts.isIdentifier(parent.expression)) return false;
+  const name = parent.expression.text;
+  if (!/^read[A-Z]/.test(name)) return false;
+  let ok = false;
+  const visit = (n) => {
+    if (ok) return;
+    if (ts.isFunctionDeclaration(n) && n.name?.text === name && n.parent === sf) ok = true;
+    else if (ts.isVariableStatement(n) && n.parent === sf && (n.declarationList.flags & ts.NodeFlags.Const) !== 0 && n.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name && d.initializer !== undefined && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer)))) ok = true;
+    else if (ts.isImportDeclaration(n) && !n.importClause?.isTypeOnly && n.importClause?.namedBindings !== undefined && ts.isNamedImports(n.importClause.namedBindings)) {
+      const spec = literal(n.moduleSpecifier) ?? "";
+      const target = spec.startsWith(".") ? posix.join(posix.dirname(file), spec) : "";
+      if (target.startsWith(DAEMON_LAYER) && n.importClause.namedBindings.elements.some((e) => e.name.text === name && e.propertyName === undefined && !e.isTypeOnly)) ok = true;
+    }
+    if (!ok) ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return ok;
 }
+const DAEMON_LAYER = "packages/shell-core/src/daemon/";
 
 /**
  * Whether the core's `.call(...)` result reaches readReply: `v = c.call(...)` (or `const v = ...`), then in the same function
@@ -116,7 +141,7 @@ export function scanDaemonCalls(file, text, core, { requireReaders = false } = {
       const p = n.parent;
       if (ts.isCallExpression(p) && p.expression === n) {
         checkCall(p, ".request");
-        if (requireReaders && !intoReader(p)) violations.push(`${at(p)}: a .request reply that does not go straight into a read* reader`);
+        if (requireReaders && !intoReader(p, sf, file)) violations.push(`${at(p)}: a .request reply that does not go straight into a read* reader`);
       }
       else violations.push(`${at(n)}: .request used without being called directly`);
     } else if (ts.isElementAccessExpression(n) && isRequestKey(n.argumentExpression)) {
