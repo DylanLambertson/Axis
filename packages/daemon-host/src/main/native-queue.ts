@@ -40,6 +40,15 @@ export interface ChoiceRequest {
   readonly codeWindowId: number;
   readonly show: (codeWindowId: number, signal: AbortSignal) => Promise<number>;
   readonly done: (result: { readonly index: number } | { readonly refused: NativeRefusal }) => void;
+  /**
+   * OS-3b, the own shell's folder picker (own-shell-project-actions.md §4): a dialog main cannot close (Electron's open dialog
+   * takes no signal). It HOLDS the queue's single slot until `show` settles, so no confirmation is drawn alongside it, with no
+   * 60 s bound (a slow browse is not cut off). When its window closes or its lifetime ends, `done` is answered `no_window` at
+   * once (its result is then never applied), and the slot stays held. The hold is capped at `PICKER_HOLD_MAX_MS`: a picker that
+   * never returns (hung, or left behind by a destroyed window) cannot wedge every confirmation, approvals included; at the cap it
+   * is answered `expired` and the slot is freed, and a result arriving later is dropped (RR-114).
+   */
+  readonly unbounded?: true;
 }
 
 export const NATIVE_REFUSALS = ["no_window", "expired", "queue_full", "dialog_failed"] as const;
@@ -69,9 +78,15 @@ interface Entry {
   readonly choice?: ChoiceRequest;
   readonly at: number;
   readonly reply: (message: unknown) => void;
+  /** An unbounded choice already answered while it still holds the slot. */
+  answered?: boolean;
+  /** A waiting entry given its own expiry timer (while an unbounded choice holds the slot, nothing pumps). */
+  swept?: boolean;
 }
 
 export const DEFAULT_NATIVE_TTL_MS = 60_000;
+/** The cap on an unbounded choice's hold of the slot (the folder picker): 10 minutes. */
+export const PICKER_HOLD_MAX_MS = 600_000;
 export const DEFAULT_NATIVE_WAITING = 16;
 
 export class NativeQueue {
@@ -104,6 +119,7 @@ export class NativeQueue {
     if (this.size >= this.#max) return this.#answer(entry, false, "queue_full");
     this.#waiting.push(entry);
     this.#pump();
+    this.#sweepWaiting();
   }
 
   /** A main-started choice dialog in the same queue (see `ChoiceRequest`). */
@@ -113,6 +129,7 @@ export class NativeQueue {
     if (this.size >= this.#max) return this.#answer(entry, false, "queue_full");
     this.#waiting.push(entry);
     this.#pump();
+    this.#sweepWaiting();
   }
 
   /**
@@ -136,13 +153,22 @@ export class NativeQueue {
     for (let i = this.#waiting.length - 1; i >= 0; i--) if (gone(this.#waiting[i] as Entry)) this.#waiting.splice(i, 1);
     for (const e of refused) this.#answer(e, false, "no_window");
     const open = this.#open;
-    if (open !== undefined && this.#openWindow === codeWindowId) this.#close(open, false, "no_window");
+    if (open === undefined || this.#openWindow !== codeWindowId) return;
+    if (open.choice?.unbounded === true) {
+      // Answered now and never applied; the slot stays held until the picker returns (main cannot close it).
+      if (open.answered !== true) {
+        open.answered = true;
+        this.#answer(open, false, "no_window");
+      }
+      return;
+    }
+    this.#close(open, false, "no_window");
   }
 
   dispose(): void {
     // A main-started choice gets its closed answer (`dialog_failed`: the caller reports it unavailable), so nothing waits on a
     // queue that is gone; a `native.confirm` gets nothing more (the host times out, which is a refusal).
-    const choices = [...this.#waiting, ...(this.#open === undefined ? [] : [this.#open])].filter((e) => e.choice !== undefined);
+    const choices = [...this.#waiting, ...(this.#open === undefined ? [] : [this.#open])].filter((e) => e.choice !== undefined && e.answered !== true);
     this.#disposed = true;
     this.#waiting.length = 0;
     this.#settleOpen();
@@ -182,7 +208,7 @@ export class NativeQueue {
       this.#openAbort = abort;
       const timers = this.#o.timers ?? realTimers;
       const left = Math.max(0, this.#ttl - (this.#o.now() - entry.at));
-      this.#openTimer = timers.set(() => this.#close(entry, false, "expired"), left);
+      this.#openTimer = timers.set(() => this.#close(entry, false, "expired"), entry.choice?.unbounded === true ? PICKER_HOLD_MAX_MS : left);
       let shown: Promise<boolean | number>;
       try {
         const window = codeWindowId;
@@ -194,6 +220,26 @@ export class NativeQueue {
         (v) => this.#close(entry, entry.choice !== undefined ? v : v === true, undefined),
         () => this.#close(entry, false, "dialog_failed"),
       );
+      if (entry.choice?.unbounded === true) this.#sweepWaiting();
+    }
+  }
+
+  /**
+   * While an unbounded choice (the picker) holds the slot, nothing pumps, so each waiting entry gets its own timer and is answered
+   * `expired` at its 60 s lifetime: the queue never fills behind an open picker, and a confirmation fails closed in time.
+   */
+  #sweepWaiting(): void {
+    if (this.#disposed || this.#open?.choice?.unbounded !== true) return;
+    const timers = this.#o.timers ?? realTimers;
+    for (const entry of this.#waiting) {
+      if (entry.swept === true) continue;
+      entry.swept = true;
+      timers.set(() => {
+        const at = this.#waiting.indexOf(entry);
+        if (this.#disposed || at < 0) return;
+        this.#waiting.splice(at, 1);
+        this.#answer(entry, false, "expired");
+      }, Math.max(0, this.#ttl - (this.#o.now() - entry.at)));
     }
   }
 
@@ -201,7 +247,7 @@ export class NativeQueue {
     if (this.#open !== entry) return; // disposed, or already ended by its time bound
     this.#settleOpen();
     this.#open = undefined;
-    this.#answer(entry, confirmed, reason);
+    if (entry.answered !== true) this.#answer(entry, confirmed, reason);
     this.#pump();
   }
 
