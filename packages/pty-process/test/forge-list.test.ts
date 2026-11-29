@@ -10,7 +10,7 @@ import { createForgeList } from "../src/forge-list.js";
 import { createNodeExec, createPtyService } from "../src/index.js";
 import { pipeExec } from "../testing/exec.js";
 import { forgeReq, forgeRig, GH_VERSION_OK, type ForgeRig } from "../testing/forge.js";
-import { channelPair, ManualClock, until } from "../testing/helpers.js";
+import { afterGreeting, channelPair, ManualClock, until } from "../testing/helpers.js";
 
 const SKIP = process.platform === "win32" ? "POSIX shebang scripts and process groups" : false;
 const CANARY = "CANARY0d2s1b";
@@ -335,8 +335,7 @@ test("Windows refuses before anything is created; a service without forge answer
   const pair = channelPair();
   const service = createPtyService({ spawn: () => assert.fail("no spawn"), clock: new ManualClock() });
   service.serveControl(pair.b);
-  const replies: unknown[] = [];
-  pair.a.onMessage((m) => void replies.push(m));
+  const replies = afterGreeting<unknown>(pair);
   pair.a.send(forgeReq({ req: "n1" }));
   await until(() => replies.length === 1);
   assert.deepEqual(replies, [{ t: "forge-failed", req: "n1", code: "spawn_missing" }]);

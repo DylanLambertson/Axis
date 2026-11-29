@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createPtyService, type ExecFn, type ExecOutcome, type ExecRequest } from "../src/index.js";
 import { FAKE_GIT, out } from "../testing/fake-exec.js";
-import { channelPair, ManualClock, settle } from "../testing/helpers.js";
+import { afterGreeting, channelPair, ManualClock, settle } from "../testing/helpers.js";
 
 const TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -33,7 +33,7 @@ function gatedExec(versionGate: Promise<void>): { exec: ExecFn; log: ExecRequest
 /** A replacement control channel first hears the open data channels (DC-3b, terminal-data-broker.md 5.1): here, none. */
 const GREETING = { t: "conns", live: [] };
 
-function setup(t: { after(fn: () => void): void }, exec: ExecFn): { first: ReturnType<typeof channelPair>; reopen(): unknown[]; gitDir: string } {
+function setup(t: { after(fn: () => void): void }, exec: ExecFn): { first: ReturnType<typeof channelPair>; firstReplies: unknown[]; reopen(): unknown[]; gitDir: string } {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), "axis-pty-close-")));
   const gitDir = join(tmp, "repo", ".git");
   mkdirSync(join(gitDir, "objects"), { recursive: true });
@@ -42,8 +42,10 @@ function setup(t: { after(fn: () => void): void }, exec: ExecFn): { first: Retur
   t.after(() => (service.dispose(), rmSync(tmp, { recursive: true, force: true })));
   const first = channelPair();
   service.serveControl(first.b);
+  const firstReplies = afterGreeting<unknown>(first);
   return {
     first,
+    firstReplies,
     gitDir,
     reopen: () => {
       const second = channelPair();
@@ -86,8 +88,7 @@ test("a close while the subcommand itself runs kills it, and its result never re
 test("a close while scratch-verify's write-tree runs sends nothing to the next channel", async (t) => {
   const g = gatedExec(Promise.resolve());
   const s = setup(t, g.exec);
-  const replies: unknown[] = [];
-  s.first.a.onMessage((m) => void replies.push(m));
+  const replies = s.firstReplies;
   s.first.a.send({ t: "scratch-begin", req: "v1", attempt: "attempt-close3", gitDir: s.gitDir, worktree: join(s.gitDir, ".."), tree: TREE });
   await settle();
   assert.deepEqual(replies, [{ t: "scratch-ready", req: "v1" }]);

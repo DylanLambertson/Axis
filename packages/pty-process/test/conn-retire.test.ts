@@ -194,6 +194,7 @@ test("every hand-over is answered: served, reused, retired and exhausted; a peer
   a.a.close();
   await settle();
   assert.deepEqual(reports(control.sent.b), [
+    { t: "conns", live: [] },
     { t: "conn-served", conn: "a" },
     { t: "conn-refused", conn: "a", code: "reused" },
     { t: "conn-refused", conn: "r", code: "retired" },
@@ -204,12 +205,12 @@ test("every hand-over is answered: served, reused, retired and exhausted; a peer
   svc.dispose();
 });
 
-test("the first control channel of a fresh service hears no conns; a replacement always does, even with none open", async () => {
+test("every control channel hears conns first, a fresh service's first one included (empty), and a replacement with none open", async () => {
   const svc = createPtyService({ spawn: () => new FakeChild(101), ops: new FakeProcs(), randomBytes: counterRandom() });
   const first = channelPair();
   svc.serveControl(first.b);
   await settle();
-  assert.deepEqual(reports(first.sent.b), [], "nothing spent, nothing to reconcile");
+  assert.deepEqual(first.sent.b, [{ t: "conns", live: [] }], "always sent: the daemon may have outlived an earlier pty process");
   const second = channelPair();
   svc.serveControl(second.b);
   await settle();

@@ -56,10 +56,13 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
   const platform = options.platform ?? process.platform;
   // A name is spent once for the life of the service, served or retired first (DC-3b): see conn-names.ts.
   // Never more names than one `conns` report can list: a truncated report would make the daemon end a live entry.
-  const names = createConnNames(Math.min(options.maxConnNames ?? DEFAULT_MAX_CONN_NAMES, MAX_REPORTED_CONNS));
+  const maxConnNames = options.maxConnNames ?? DEFAULT_MAX_CONN_NAMES;
+  // An integer budget, or the bound is gone (NaN compares false). Never more names than one `conns` report can list: a truncated
+  // report would make the daemon end a live entry.
+  if (!Number.isSafeInteger(maxConnNames) || maxConnNames < 0) throw new RangeError("maxConnNames must be a non-negative integer");
+  const names = createConnNames(Math.min(maxConnNames, MAX_REPORTED_CONNS));
   const channelSubs = new Map<Channel, Disposable[]>();
   let control: Channel | undefined;
-  let hadControl = false; // DC-3b: a replacement control channel is told the open data channels (`conns`)
   let disposed = false;
   // Replies go to whichever control channel is open when the work finishes; after a close they are dropped.
   const clock = options.clock ?? systemClock;
@@ -442,11 +445,10 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
         }
       }
       control = channel;
-      // DC-3b (terminal-data-broker.md 5.1): first, the open data channels' names, so a report lost with an earlier channel (or sent
-      // while there was none) is reconciled. Only the first control channel of a service that has spent no name skips it: the list is
-      // provably empty, and the daemon holds no entry it could name, since every grant travels over a control channel.
-      if (hadControl || names.size > 0) sendTo(channel, { t: "conns", live: [...new Set(dataChannels.values())].slice(0, MAX_REPORTED_CONNS) });
-      hadControl = true;
+      // DC-3b (terminal-data-broker.md 5.1): ALWAYS first, the open data channels' names (empty included), so a report lost with an
+      // earlier channel, or sent while there was none, is reconciled. The daemon may have outlived an earlier pty process, so it
+      // requires this greeting and fails closed when it is missing or malformed. The budget clamp keeps it within the report cap.
+      sendTo(channel, { t: "conns", live: [...new Set(dataChannels.values())] });
       const subs = [channel.onMessage((m) => onControl(channel, m)), channel.onClose(() => closeChannel(channel))];
       channelSubs.set(channel, subs);
       return { dispose: () => void (subs.forEach((s) => s.dispose()), closeChannel(channel)) };
