@@ -12,11 +12,12 @@ import { daemonTestingVerdict } from "./daemon-testing-rule.mjs";
 import { LOADER_BUILTINS } from "../../scripts/code-oss/stage-scan.mjs";
 import { egressClientEdgeRefusal, listenerBuiltinRefusal, webHostEdgeRefusal } from "../../scripts/code-oss/web-rules.mjs";
 import { egressBuiltinRefusal } from "../../scripts/code-oss/egress-rules.mjs";
+import { RENDERER_PACKAGES } from "./renderer-packages.mjs";
 
 export const packagesDir = fileURLToPath(new URL("../../packages/", import.meta.url));
 
-/** The own shell's renderer packages (docs/design/own-shell-plan.md section 1): they import only @axis/protocol and each other, never node:*. */
-export const RENDERER_PACKAGES = new Set(["shell-core", "shell-sdk", "ui", "ui-editor"]);
+// The own shell's renderer packages, shared with the renderer boundary pins (test/packages/renderer-packages.mjs).
+export { RENDERER_PACKAGES };
 
 /** Packages that must stay free of Node imports (contracts shared with the web target, and the renderer packages). */
 export const NO_NODE = new Set(["protocol", ...RENDERER_PACKAGES]);
