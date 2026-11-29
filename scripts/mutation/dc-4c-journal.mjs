@@ -27,6 +27,8 @@ const M = [
   ["s", "terminal with a pending or replacing file", "        OR (NEW.state <> OLD.state AND EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.id AND state IN ('pending', 'replacing')))\n", ""],
   ["s", "done with a file not written", "        OR (NEW.state = 'done' AND OLD.state <> 'done' AND EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.id AND state <> 'written'))\n", ""],
   ["s", "terminal while holding a reservation", "        OR (NEW.state <> 'open' AND EXISTS (SELECT 1 FROM discard_operation_files WHERE reserved_by = NEW.id))\n", ""],
+  ["s", "a file row beyond the declared count", "\n        OR (SELECT count(*) FROM discard_operation_files WHERE operation_id = NEW.operation_id) + 1 > (SELECT file_count FROM discard_operations WHERE id = NEW.operation_id)", ""],
+  ["s", "a file row beyond the declared bytes", "\n        OR (SELECT coalesce(sum(bytes), 0) FROM discard_operation_files WHERE operation_id = NEW.operation_id) + NEW.bytes > (SELECT bytes FROM discard_operations WHERE id = NEW.operation_id)", ""],
   ["s", "ending without the declared file rows", "(SELECT count(*) FROM discard_operation_files WHERE operation_id = NEW.id) <> NEW.file_count", "0"],
   ["s", "a release beside another unresolved operation", "\n           OR EXISTS (SELECT 1 FROM discard_operations x WHERE x.workspace_id = NEW.workspace_id AND x.id <> NEW.id AND (x.state = 'open' OR x.release = 'pending'))", ""],
   ["s", "lost changes after the end", " OR OLD.state <> 'open'\n", "\n"],

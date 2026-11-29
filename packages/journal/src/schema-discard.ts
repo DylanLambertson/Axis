@@ -21,8 +21,9 @@ import { SQL_RULES } from "./schema-pages.js";
  * - The schema's lines guard against a buggy writer, not a hostile holder of the database handle: `DROP TRIGGER` and
  *   `PRAGMA writable_schema` work on that handle (RR-119).
  * - Every operation's sequence and every observation's `observed_at` is the sequence's current value, so a raw insert
- *   cannot take a later number and break every later `begin()`. An operation ends only with as many file rows, and as
- *   many bytes, as it declared.
+ *   cannot take a later number and break every later `begin()`. (A raw writer can still reuse the number the sequence
+ *   last gave, without advancing it: cosmetic, as nothing orders by `observed_at` across rows.) An operation takes no
+ *   file row beyond the count and bytes it declared, and ends only with exactly those.
  * - A reservation ends only with its restore's own outcome for that file: `restored` when the restore wrote it,
  *   `restore_uncertain` when it possibly wrote it or was settled uncertain, back to its origin when not applied.
  * - Bounds: 200 files per operation, 16 MiB per operation, 1 MiB per file, 10,000 operations per workspace.
@@ -166,6 +167,8 @@ export const DISCARD_MIGRATION: Migration = {
         OR EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.operation_id AND (file_id = NEW.file_id OR path = NEW.path))
         OR NOT EXISTS (SELECT 1 FROM discard_operations WHERE id = NEW.operation_id AND state = 'open')
         OR (SELECT count(*) FROM discard_operation_files WHERE operation_id = NEW.operation_id) >= ${L.filesPerOperation}
+        OR (SELECT count(*) FROM discard_operation_files WHERE operation_id = NEW.operation_id) + 1 > (SELECT file_count FROM discard_operations WHERE id = NEW.operation_id)
+        OR (SELECT coalesce(sum(bytes), 0) FROM discard_operation_files WHERE operation_id = NEW.operation_id) + NEW.bytes > (SELECT bytes FROM discard_operations WHERE id = NEW.operation_id)
       ${abort("a new file is pending, of an open operation, within its bound")}
     CREATE TRIGGER discard_file_pruned BEFORE DELETE ON discard_operation_files
       WHEN (SELECT ${PRUNABLE("o")} FROM discard_operations o WHERE o.id = OLD.operation_id) IS NOT 1

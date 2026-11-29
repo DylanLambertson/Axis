@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { DatabaseSync } from "@axis/audit";
 import { DISCARD_PAGE_MAX } from "../src/index.js";
-import { file, op, reasonOf, rig } from "./discard-rig.js";
+import { file, op, reasonOf, rig, T } from "./discard-rig.js";
 
 type Val = string | number | null;
 type Rig = ReturnType<typeof rig>;
@@ -117,4 +117,23 @@ test("unresolved: oldest first, 50 a page after a sequence, through its partial 
   for (const limit of [0, 51]) assert.equal(reasonOf(() => r.journal.discardReads.unresolved({ limit })), "E_INVALID_ARGUMENT");
   const plan = (r.db.prepare("EXPLAIN QUERY PLAN SELECT id FROM discard_operations WHERE (state = 'open' OR release = 'pending') AND seq > ? ORDER BY seq LIMIT ?").all(0, 50) as { detail: string }[]).map((p) => p.detail).join("; ");
   assert.match(plan, /discard_unresolved_by_seq/, plan);
+});
+
+test("an open operation takes no file row beyond the count and bytes it declared, so it can always end", () => {
+  const r = rig();
+  const o = op(r.workspace(), { files: [file({ bytes: 5 })] });
+  r.journal.discards.begin(o);
+  const ins = "INSERT INTO discard_operation_files (operation_id, file_id, path, before_digest, after_digest, bytes, state) VALUES (?, ?, ?, ?, ?, ?, 'pending')";
+  const extra = file({ bytes: 0 });
+  assert.equal(raw(r.db, ins, o.id, extra.fileId, extra.path, extra.beforeDigest, extra.afterDigest, 0), "refused", "a file beyond the declared count");
+  r.journal.discards.settle(o.id, () => "after");
+  assert.equal(r.journal.discardReads.detail(o.id)?.operation.state, "reconciled", "it still ends");
+  // Room in the count but not in the bytes (a raw operation declaring 2 files and 5 bytes).
+  const w = r.workspace();
+  r.db.exec("UPDATE discard_sequence SET n = n + 1");
+  const id = file().fileId;
+  r.db.prepare("INSERT INTO discard_operations (id, workspace_id, kind, source_operation_id, seq, state, release, secret_in_backup, file_count, hunk_count, bytes, lost_change_count, created_at, updated_at) VALUES (?, ?, 'discard', NULL, (SELECT n FROM discard_sequence), 'open', 'none', 0, 2, 1, 5, 0, ?, ?)").run(id, w, T, T);
+  const [f1, f2] = [file(), file()];
+  assert.equal(raw(r.db, ins, id, f1.fileId, f1.path, f1.beforeDigest, f1.afterDigest, 5), "ok");
+  assert.equal(raw(r.db, ins, id, f2.fileId, f2.path, f2.beforeDigest, f2.afterDigest, 1), "refused", "a file beyond the declared bytes");
 });

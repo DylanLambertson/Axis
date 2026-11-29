@@ -30,5 +30,5 @@ test("the shipped journal migration is pinned by hash (add a new migration inste
   assert.equal(createHash("sha256").update(JOURNAL_MIGRATIONS[18]?.sql ?? "").digest("hex"), "6d54210294c99a1b7d5dc167162b1f65f9e411d5147f7b0b6cd07b0bbbb95a16");
   assert.equal(createHash("sha256").update(JOURNAL_MIGRATIONS[19]?.sql ?? "").digest("hex"), "5e16e1c14187b473483a60fa6762b741bdcc01f06ddd6492474cdc94b7ec7b1d");
   assert.equal(createHash("sha256").update(JOURNAL_MIGRATIONS[20]?.sql ?? "").digest("hex"), "d2fe051225c20e8b603f5e423ade018a2151cc40178a713b16086fff4cf91a9c");
-  assert.equal(createHash("sha256").update(JOURNAL_MIGRATIONS[21]?.sql ?? "").digest("hex"), "6dd6ca35ee5376e5335e4c75fbed77a2858dd783d894cd43446a7a958e366667");
+  assert.equal(createHash("sha256").update(JOURNAL_MIGRATIONS[21]?.sql ?? "").digest("hex"), "a06467a9209bebe4b9af00b710758032e00c1ffdf7c97f8a612e9c3ffac00d83");
 });
