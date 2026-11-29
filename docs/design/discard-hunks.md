@@ -1,6 +1,6 @@
 # Discarding hunks, and undoing a discard (DC-4)
 
-Status: contract note for ticket DC-4 (`docs/design/own-shell-plan.md`), round 4, for review before any code.
+Status: accepted contract note for ticket DC-4 (`docs/design/own-shell-plan.md`); the code gets its own security review.
 
 NEW methods in `axis.worktrees/1`:
 - `discardHunks`;
