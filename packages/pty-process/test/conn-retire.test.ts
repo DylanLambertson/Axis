@@ -123,7 +123,7 @@ test("drop of a served, attached channel: it closes, its grant goes, no later wr
   r.service.dispose();
 });
 
-test("a grant naming a retired name is ignored: the live viewer keeps the terminal (never served, and served then dropped)", async (t) => {
+test("a grant naming a retired name is ignored: the live viewer keeps the terminal (never served; served then dropped; served then closed)", async (t) => {
   const r = rig();
   t.after(() => (r.port.dispose(), r.service.dispose()));
   const h = await r.port.spawn(SPEC);
@@ -135,6 +135,11 @@ test("a grant naming a retired name is ignored: the live viewer keeps the termin
   await settle(60);
   r.port.dropConn("c_gone");
   r.port.dropConn("c_never"); // never served
+  const shut = realData(t);
+  r.service.serveData(shut.channel, "c_shut");
+  await settle(60);
+  shut.peer.close(); // served and closed on its own: no drop yet, a grant for it may still be in flight
+  await settle(60);
   const live = realData(t);
   r.service.serveData(live.channel, "c_live");
   r.port.grantTerminal(h.terminalId, "c_live");
@@ -144,6 +149,7 @@ test("a grant naming a retired name is ignored: the live viewer keeps the termin
   assert.ok(live.got.some((m) => (m as { t?: string }).t === "attached"), "baseline: the live viewer attached");
   r.port.grantTerminal(h.terminalId, "c_never");
   r.port.grantTerminal(h.terminalId, "c_gone");
+  r.port.grantTerminal(h.terminalId, "c_shut");
   await settle();
   live.peer.postMessage({ t: "write", term: h.terminalId, data: "still mine" });
   child.emit("still yours");

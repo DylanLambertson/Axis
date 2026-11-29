@@ -55,7 +55,8 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
   const dataChannels = new Map<Channel, string>();
   const platform = options.platform ?? process.platform;
   // A name is spent once for the life of the service, served or retired first (DC-3b): see conn-names.ts.
-  const names = createConnNames(options.maxConnNames ?? DEFAULT_MAX_CONN_NAMES);
+  // Never more names than one `conns` report can list: a truncated report would make the daemon end a live entry.
+  const names = createConnNames(Math.min(options.maxConnNames ?? DEFAULT_MAX_CONN_NAMES, MAX_REPORTED_CONNS));
   const channelSubs = new Map<Channel, Disposable[]>();
   let control: Channel | undefined;
   let hadControl = false; // DC-3b: a replacement control channel is told the open data channels (`conns`)
@@ -374,11 +375,11 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
 
   /**
    * DC-3b: `drop-conn`. Retire first: a port still in flight is refused, and a later grant naming it is ignored (it would otherwise
-   * take the terminal from its live viewer). Then close its served channel, which clears its grants. A grant left on a name that was
-   * never served needs no clearing: no port can ever claim it.
+   * take the terminal from its live viewer). Then clear every grant naming it and close its served channel (section 5).
    */
   const dropConn = (conn: string): void => {
     names.retire(conn);
+    for (const t of terminals.values()) if (t.granted === conn) t.granted = undefined;
     for (const [ch, name] of [...dataChannels]) {
       if (name !== conn) continue;
       closeChannel(ch, false); // the daemon asked: no conn-closed back
@@ -392,6 +393,8 @@ export function createPtyService(options: PtyServiceOptions): PtyService {
 
   const closeChannel = (channel: Channel, report = true): void => {
     const conn = dataChannels.get(channel);
+    // DC-3b: a closed name is spent for good, so a grant still in flight for it cannot take the terminal from its live viewer.
+    if (conn !== undefined) names.retire(conn);
     if (report && conn !== undefined) sendTo(control, { t: "conn-closed", conn }); // DC-3b: the daemon frees its entry
     for (const t of terminals.values()) {
       if (t.owner === channel) {

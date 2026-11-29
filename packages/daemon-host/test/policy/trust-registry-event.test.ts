@@ -122,6 +122,26 @@ test("a throwing listener is caught on its own: the record stands, the others ru
   assert.equal(reg.isRevoked({ windowId: "w1" }), true);
 });
 
+test("PR review nit 1: a throwing error hook during a nested drain stops nothing: every recorded revoke is still delivered", () => {
+  const reg = new InMemoryTrustRegistry({
+    onListenerError: () => {
+      throw new Error("hook");
+    },
+  });
+  const heard: string[] = [];
+  reg.onRevoked((e) => {
+    heard.push(e.kind === "window" ? e.windowId : e.kind);
+    if (e.kind === "window" && e.windowId === "w1") {
+      reg.set({ windowId: "w2" }, false);
+      reg.set({ windowId: "w3" }, false);
+    }
+    throw new Error("listener");
+  });
+  assert.doesNotThrow(() => reg.set({ windowId: "w1" }, false));
+  assert.deepEqual(heard, ["w1", "w2", "w3"]);
+  assert.ok(["w1", "w2", "w3"].every((windowId) => reg.isRevoked({ windowId })));
+});
+
 test("code review 2 N1: a chain of nested revokes drains iteratively at the outermost dispatch, at a constant stack depth", () => {
   const reg = new InMemoryTrustRegistry();
   const heard: string[] = [];

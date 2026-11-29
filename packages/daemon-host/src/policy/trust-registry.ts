@@ -133,7 +133,11 @@ export class InMemoryTrustRegistry implements TrustRegistry, TrustRevocationSour
         try {
           e.fn(revocation);
         } catch {
-          this.#onListenerError?.();
+          try {
+            this.#onListenerError?.();
+          } catch {
+            /* the error hook must not stop the drain: recorded revokes would go undelivered */
+          }
         }
       }
     } finally {
