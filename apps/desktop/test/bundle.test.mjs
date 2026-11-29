@@ -83,6 +83,13 @@ const MAIN_DAEMON_HOST_INPUTS = [
   "src/main/pty-handover.js",
   "src/main/pty-launch.js",
   "src/main/pty-supervisor.js",
+  // PV-N0c-2: the secret store, its readiness, records and folder, and its answers.
+  "src/main/secret-answers.js",
+  "src/main/secret-files.js",
+  "src/main/secret-readiness.js",
+  "src/main/secret-records.js",
+  "src/main/secret-store-types.js",
+  "src/main/secret-store.js",
   "src/main/settings-scope.js",
   "src/main/trust-model.js",
   "src/main/window-lifecycle.js",

@@ -15,6 +15,7 @@ import { lifetimeEnder, liveInEpoch, windowInEpoch } from "./window-lifetime.js"
 import { createNativeDialog } from "./native-dialog.js";
 import { claimSingleInstance } from "./instance.js";
 import { safeStorageCipher } from "./safe-storage.js";
+import { safeStorageSecretCipher } from "./secret-cipher.js";
 
 const PLATFORM = process.platform as DesktopPlatform;
 const PACKAGED = app.isPackaged;
@@ -109,6 +110,7 @@ function startSeam(dir: string, windows: SeamWindows, nativeDialog: NativeDialog
     createChannel: () => new MessageChannelMain(),
     closePort: (port) => port.close(),
     cipher: safeStorageCipher(safeStorage, PLATFORM),
+    secretCipher: safeStorageSecretCipher(safeStorage, PLATFORM),
     randomBytes: (n) => new Uint8Array(randomBytes(n)),
     hmacSha256: (key, text) => new Uint8Array(createHmac("sha256", key).update(text, "utf8").digest()),
     now: () => performance.now(),
