@@ -13,8 +13,11 @@
 // - `axis:connect`: then the nonce, then the broker (rate limit, identity with the window's epoch, the channel). The renderer end
 //   of the port goes back as `axis:connectResult { nonce, pty }`; `pty` is display only (no daemon code and no authority decision
 //   reads it). A refusal is `{ nonce, error }` with the broker's closed reason; a bad nonce gets nothing.
-// - `axis:projectAction` (until OS-3b) and `axis:terminalPort` (until DC-3b): `{ nonce, error: "not_available" }` for a good
-//   sender and a well-formed request; nothing for anything else.
+// - `axis:projectAction` (OS-3b): after the sender check and the parse, main's project actions (own-project-actions.ts) answer
+//   `{ nonce, outcome }` (and `projectId` on a status), through `reply`, for the window main resolved from the sender (never a
+//   window or a path from the payload). Without them it answers `{ nonce, error: "not_available" }`.
+// - `axis:terminalPort` (until DC-3b): `{ nonce, error: "not_available" }` for a good sender and a well-formed request; nothing
+//   for anything else.
 import { IPC_CHANNELS, IPC_REPLY_CHANNELS, documentOf, parseConnect, parseProjectAction, parseTerminalPort, type WindowRegistry } from "@axis/desktop-main";
 import type { ConnectOutcome } from "@axis/daemon-host/main";
 import { senderOf, type SenderEvent } from "./hardening.js";
@@ -38,7 +41,7 @@ export interface RendererIpcParsers {
 
 export type RendererIpcEvent = SenderEvent & { readonly senderFrame: (NonNullable<SenderEvent["senderFrame"]> & ReplyFrame) | null | undefined };
 
-export type RendererIpcEventName = "connected" | "refused" | "dropped" | "not_available";
+export type RendererIpcEventName = "connected" | "refused" | "dropped" | "not_available" | "project_action";
 
 export interface RendererIpcDeps<P, E extends RendererIpcEvent> {
   readonly ipcMain: { on(channel: string, listener: (event: E, ...args: unknown[]) => void): unknown };
@@ -47,6 +50,8 @@ export interface RendererIpcDeps<P, E extends RendererIpcEvent> {
   readonly closePort: (port: P) => void;
   readonly ptyStatus: () => PtyStatus;
   readonly parsers?: RendererIpcParsers;
+  /** OS-3b: main's project actions; the window id is main's own (from the sender check). */
+  readonly projects?: { act(codeWindowId: number, request: unknown): Promise<unknown> };
   readonly onEvent?: (event: RendererIpcEventName, channel: string, reason?: string) => void;
 }
 
@@ -138,6 +143,28 @@ export function registerRendererIpc<P, E extends RendererIpcEvent>(deps: Rendere
       emit("not_available", channel);
       reply(admitted, replyChannel, { nonce: request.nonce, error: "not_available" });
     });
-  notAvailable(IPC_CHANNELS.projectAction, IPC_REPLY_CHANNELS.projectAction, (p) => parse.projectAction(p));
+  const projects = deps.projects;
+  if (projects === undefined) notAvailable(IPC_CHANNELS.projectAction, IPC_REPLY_CHANNELS.projectAction, (p) => parse.projectAction(p));
+  else
+    deps.ipcMain.on(IPC_CHANNELS.projectAction, (event, ...args) => {
+      const admitted = admit(event, IPC_CHANNELS.projectAction);
+      if (admitted === undefined) return;
+      const request = args.length === 1 ? parse.projectAction(args[0]) : undefined;
+      if (request === undefined) return emit("dropped", IPC_CHANNELS.projectAction, "bad_payload");
+      let answered: Promise<unknown>;
+      try {
+        answered = Promise.resolve(projects.act(admitted.id, request));
+      } catch {
+        answered = Promise.resolve(undefined);
+      }
+      void answered.then(
+        (result) => {
+          if (result === undefined) return emit("dropped", IPC_CHANNELS.projectAction, "refused");
+          emit("project_action", IPC_CHANNELS.projectAction);
+          reply(admitted, IPC_REPLY_CHANNELS.projectAction, result);
+        },
+        () => emit("dropped", IPC_CHANNELS.projectAction, "failed"),
+      );
+    });
   notAvailable(IPC_CHANNELS.terminalPort, IPC_REPLY_CHANNELS.terminalPort, (p) => parse.terminalPort(p));
 }

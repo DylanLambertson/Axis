@@ -36,7 +36,7 @@ function frame(over: Partial<Frame> = {}): Frame {
   return f;
 }
 
-function rig(outcome: (id: number, epoch: number) => ConnectOutcome<string> = () => ({ ok: true, port: "renderer-end", windowId: "w1" }), pty: PtyStatus = "ok") {
+function rig(outcome: (id: number, epoch: number) => ConnectOutcome<string> = () => ({ ok: true, port: "renderer-end", windowId: "w1" }), pty: PtyStatus = "ok", projects?: { act(id: number, request: unknown): Promise<unknown> }) {
   const registry = new WindowRegistry();
   const entry = registry.add(7)!;
   registry.setDocument(entry.id, "4:doc1");
@@ -56,6 +56,7 @@ function rig(outcome: (id: number, epoch: number) => ConnectOutcome<string> = ()
     },
     closePort: (p) => void closedPorts.push(p),
     ptyStatus: () => pty,
+    ...(projects === undefined ? {} : { projects }),
   });
   const send = (channel: string, f: Frame | null, ...args: unknown[]): void => handlers.get(channel)!({ sender: { id: 7, isDestroyed: () => false }, senderFrame: f }, ...args);
   return { registry, id: entry.id, handlers, calls, closedPorts, pruned, order, send };
@@ -274,4 +275,47 @@ test("S3: a refusal and a not_available answer never reach a document other than
     handlers.get(channel)!({ sender: { id: 7, isDestroyed: () => false }, senderFrame: g }, {});
     assert.deepEqual(g.posted, [], `X6: ${channel}`);
   }
+});
+
+// OS-3b: the project channel served by main's project actions. Mutants: P1 the window id taken from the payload (or anything but
+// the sender check); P2 a bad sender or a malformed payload reaching the actions; P3 an answer posted after the sending document
+// ended; P4 an action refusing (undefined) answered anyway.
+test("projectAction (OS-3b): a good sender's request reaches main's project actions with main's own window id; the outcome goes back through reply", async () => {
+  const acts: Array<{ id: number; request: unknown }> = [];
+  let answer: unknown = { nonce: "p1", outcome: "no_folder" };
+  const r = rig(undefined, "ok", { act: async (id, request) => (acts.push({ id, request }), answer) });
+  const f = frame();
+  r.send(IPC_CHANNELS.projectAction, f, { nonce: "p1", action: "status" });
+  await new Promise((res) => setImmediate(res));
+  assert.deepEqual(acts, [{ id: r.id, request: { nonce: "p1", action: "status" } }], "P1: the sender's window");
+  assert.deepEqual(f.posted, [{ channel: IPC_REPLY_CHANNELS.projectAction, message: { nonce: "p1", outcome: "no_folder" } }]);
+  // P2: a bad sender and a malformed payload reach nothing.
+  for (const [, bad, wc, destroyed] of BAD_SENDERS()) {
+    r.handlers.get(IPC_CHANNELS.projectAction)!({ sender: { id: wc ?? 7, isDestroyed: () => destroyed === true }, senderFrame: bad }, { nonce: "p2", action: "add" });
+  }
+  r.send(IPC_CHANNELS.projectAction, frame(), { nonce: "p3", action: "add", path: "/etc" });
+  r.send(IPC_CHANNELS.projectAction, frame(), { nonce: "p4", action: "open" });
+  r.send(IPC_CHANNELS.projectAction, frame(), { nonce: "p5", action: "add" }, "extra");
+  await new Promise((res) => setImmediate(res));
+  assert.equal(acts.length, 1, "P2: nothing else reached the actions");
+  // P4: a refused request (undefined) answers nothing.
+  answer = undefined;
+  const g = frame();
+  r.send(IPC_CHANNELS.projectAction, g, { nonce: "p6", action: "status" });
+  await new Promise((res) => setImmediate(res));
+  assert.deepEqual(g.posted, []);
+});
+
+test("projectAction (OS-3b): an outcome that arrives after the sending document ended is never posted (P3)", async () => {
+  let release: (v: unknown) => void = () => undefined;
+  const r = rig(undefined, "ok", { act: () => new Promise((res) => (release = res)) });
+  const f = frame();
+  r.send(IPC_CHANNELS.projectAction, f, { nonce: "p1", action: "add" });
+  await new Promise((res) => setImmediate(res));
+  r.registry.endEpoch(r.id);
+  r.registry.setDocument(r.id, "4:doc2");
+  f.frameToken = "doc2"; // the same WebFrameMain now holds the new document
+  release({ nonce: "p1", outcome: "added" });
+  await new Promise((res) => setImmediate(res));
+  assert.deepEqual(f.posted, [], "the old document's answer never reaches the new one");
 });

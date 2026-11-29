@@ -11,6 +11,7 @@ export * from "./attest-sign.js";
 export { CONNECT_REFUSALS, ConnectBroker, windowIdOf } from "./connect-broker.js";
 export type { ConnectBrokerOptions, ConnectOutcome, ConnectRefusal } from "./connect-broker.js";
 export * from "./native-queue.js";
+export * from "./own-project-actions.js";
 export * from "./pty-handover.js";
 export * from "./pty-handover-acked.js";
 export * from "./pty-launch.js";
