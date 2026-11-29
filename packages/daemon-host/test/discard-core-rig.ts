@@ -42,7 +42,12 @@ export async function coreRig(dir = newDir(), o: { audit?: (log: AuditLog) => Di
     workspace = journal.createWorkspace({ projectId: "p1", branch: `axis/c${Math.random().toString(36).slice(2, 8)}`, baseRef: "HEAD", baseSha: "c".repeat(40), createdBy: "user" }).value.id;
     journal.transitionWorkspace(workspace, "READY");
   }
-  const store = o.store ?? (await openBackupStore(dir, { lock: lockFor(dir), uid: process.getuid?.(), platform: "linux" }));
+  let store = o.store;
+  if (store === undefined) {
+    // As at startup: the store's sweep first, so the core (which refuses before it) can run.
+    store = await openBackupStore(dir, { lock: lockFor(dir), uid: process.getuid?.(), platform: "linux" });
+    await store.sweep((op) => journal.discardReads.isLive(op));
+  }
   const audit = o.audit?.(log) ?? { append: (e: AuditEventInput) => log.append(e) };
   const core = createDiscardCore({ journal, audit, transact: (fn) => withTransaction(db, fn), store });
   const rows = (): { action: string; outcome: string; payload: Record<string, unknown> }[] =>

@@ -46,10 +46,11 @@ test("a discard: the blobs, then one transaction with the operation, its files a
     r.core.mark(operationId, f, "written");
   }
   assert.equal(r.core.finish(operationId), "done");
-  assert.deepEqual(r.rows()[1]?.payload, { workspaceId: r.workspace, operationId, fileCount: 2, hunkCount: 3, phase: "done", written: 2, lostChangeCount: 0, secretFindingCount: 0 });
+  assert.deepEqual(r.rows()[1]?.payload, { workspaceId: r.workspace, operationId, fileCount: 2, hunkCount: 3, phase: "done", written: 2, lostChangeCount: 0 }, "the finding count on the start row only");
   const text = JSON.stringify(r.db.prepare("SELECT payload, target FROM audit_events").all());
   assert.equal(/PRIVATE-MARKER|sha256:|the original/.test(text), false, "no path, digest or content in any audit row");
-  assert.equal(Buffer.from(await r.core.readBlob(operationId, fileIds[0] as string)).toString(), "the original");
+  const rest = r.core.beginRestore({ workspaceId: r.workspace, sourceOperationId: operationId, fileIds: [fileIds[0] as string] }).operationId;
+  assert.equal(Buffer.from(await r.core.readBlob(r.workspace, rest, fileIds[0] as string)).toString(), "the original");
 });
 
 test("the audit allowlist keeps only section 10.4's keys: a path, a hunk id, content or a digest is never stored", { skip }, async () => {
@@ -80,9 +81,8 @@ test("a sealed audit writer and a throwing one each roll the whole intent back: 
     assert.equal(blobs(dir).length, 0, `${kind}: the refused intent removed its blob`);
     await r.store.close();
     releaseLocks();
-    const again = await coreRig(dir, { workspace: r.workspace });
-    await again.store.sweep((op) => again.journal.discardReads.isLive(op));
-    assert.deepEqual(blobs(dir), [], `${kind}: the next start sweeps it`);
+    await coreRig(dir, { workspace: r.workspace }); // the next start (its sweep included)
+    assert.deepEqual(blobs(dir), [], `${kind}: nothing left after the next start`);
   }
 });
 
@@ -152,7 +152,11 @@ test("a store that cannot read is unavailable, not a lost backup", { skip }, asy
   const { operationId, fileIds } = await base.core.beginDiscard({ workspaceId: base.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("x"), afterDigest: D("y") }] });
   const store = { ...base.store, read: () => Promise.reject(Object.assign(new Error("x"), { name: "StoreRefusal", reason: "unavailable" })) };
   const r = await coreRig(dir, { workspace: base.workspace, store: store as typeof base.store });
-  assert.equal(await reason(r.core.readBlob(operationId, fileIds[0] as string)), "E_UNAVAILABLE");
+  base.core.mark(operationId, fileIds[0] as string, "replacing");
+  base.core.mark(operationId, fileIds[0] as string, "written");
+  base.core.finish(operationId);
+  const rest = base.core.beginRestore({ workspaceId: base.workspace, sourceOperationId: operationId, fileIds: [fileIds[0] as string], acceptUncertain: true }).operationId;
+  assert.equal(await reason(r.core.readBlob(r.workspace, rest, fileIds[0] as string)), "E_UNAVAILABLE");
 });
 
 test("the journal's side of the quota is checked again in the transaction: another call's commit during the blobs counts", { skip }, async () => {
@@ -193,8 +197,13 @@ test("a backup is a real Uint8Array read once: a spoofed tag, a lying subclass a
   }
   const lying = new Lying([104, 105]);
   const a = (await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "l.ts", before: lying, afterDigest: D("y") }] })) as { operationId: string; fileIds: string[] };
-  assert.equal(Buffer.from(await r.core.readBlob(a.operationId, a.fileIds[0] as string)).toString("hex"), "6869", "its real two bytes");
-  r.core.settle(a.operationId, () => "after");
+  r.core.mark(a.operationId, a.fileIds[0] as string, "replacing");
+  r.core.mark(a.operationId, a.fileIds[0] as string, "written");
+  r.core.finish(a.operationId);
+  const ra = r.core.beginRestore({ workspaceId: r.workspace, sourceOperationId: a.operationId, fileIds: [a.fileIds[0] as string], acceptUncertain: true }).operationId;
+  assert.equal(Buffer.from(await r.core.readBlob(r.workspace, ra, a.fileIds[0] as string)).toString("hex"), "6869", "its real two bytes");
+  r.core.mark(ra, a.fileIds[0] as string, "not_applied");
+  r.core.finish(ra);
   let reads = 0;
   const twoFaced = { path: "t.ts", afterDigest: D("y"), get before() {
     reads++;
@@ -202,5 +211,9 @@ test("a backup is a real Uint8Array read once: a spoofed tag, a lying subclass a
   } };
   const b = (await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [twoFaced as never] })) as { operationId: string; fileIds: string[] };
   assert.equal(reads, 1, "read once");
-  assert.equal(Buffer.from(await r.core.readBlob(b.operationId, b.fileIds[0] as string)).toString(), "abc");
+  r.core.mark(b.operationId, b.fileIds[0] as string, "replacing");
+  r.core.mark(b.operationId, b.fileIds[0] as string, "written");
+  r.core.finish(b.operationId);
+  const rb = r.core.beginRestore({ workspaceId: r.workspace, sourceOperationId: b.operationId, fileIds: [b.fileIds[0] as string], acceptUncertain: true }).operationId;
+  assert.equal(Buffer.from(await r.core.readBlob(r.workspace, rb, b.fileIds[0] as string)).toString(), "abc");
 });

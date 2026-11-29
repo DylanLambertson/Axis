@@ -74,78 +74,58 @@ test("both uncertain states need acceptUncertain; an unknown file, a released or
   assert.equal(await reason(() => other.core.beginRestore({ workspaceId: other.workspace, sourceOperationId: d.id, fileIds: [d.files[0] as string] })), "operation_not_found", "another data dir's operation");
 });
 
-test("readBlob checks the journal's digest: a changed blob is backup_missing, a pending release is release_pending", { skip }, async () => {
+/** An open restore holding `fileId` of the discard `d`: what readBlob needs. */
+const holding = (r: CoreRig, d: { id: string }, fileId: string): string => r.core.beginRestore({ workspaceId: r.workspace, sourceOperationId: d.id, fileIds: [fileId], acceptUncertain: true }).operationId;
+
+test("readBlob gives an open restore the bytes of the file it holds, checked against the journal's digest", { skip }, async () => {
   const r = await coreRig();
   const d = await discarded(r, "written");
   const [a, b] = d.files as [string, string];
-  assert.equal(Buffer.from(await r.core.readBlob(d.id, a)).toString(), "A0");
+  const rest = r.core.beginRestore({ workspaceId: r.workspace, sourceOperationId: d.id, fileIds: [a, b] }).operationId;
+  assert.equal(Buffer.from(await r.core.readBlob(r.workspace, rest, a)).toString(), "A0");
   writeFileSync(join(r.dir, STORE_DIR, `${d.id}.${b}.blob`), "tampered");
-  assert.equal(await reason(r.core.readBlob(d.id, b)), "backup_missing");
-  r.journal.discards.releaseIntent(d.id);
-  await r.store.remove(d.id, a); // the release's deletion, interrupted after one file
-  assert.equal(await reason(r.core.readBlob(d.id, a)), "release_pending", "a removed blob under a pending release");
-  assert.equal(await reason(r.core.readBlob(d.id, b)), "release_pending");
-  r.journal.discards.releaseDone(d.id);
-  assert.equal(await reason(r.core.readBlob(d.id, a)), "backup_released");
+  assert.equal(await reason(r.core.readBlob(r.workspace, rest, b)), "backup_missing");
+  writeFileSync(join(r.dir, STORE_DIR, `${d.id}.${b}.blob`), Buffer.alloc(1024 * 1024 + 1));
+  assert.equal(await reason(r.core.readBlob(r.workspace, rest, b)), "backup_missing", "a blob grown past any written one is lost too");
 });
 
-test("a zero-filled blob after an interrupted overwrite reads release_pending, never the zeroes", { skip }, async () => {
+test("readBlob is bound to a restore that holds the file in that workspace: anything else is not_allowed", { skip }, async () => {
   const r = await coreRig();
   const d = await discarded(r, "written");
+  const [a, b] = d.files as [string, string];
+  const rest = holding(r, d, a);
+  assert.equal(await reason(r.core.readBlob(r.workspace, rest, b)), "not_allowed", "a file the restore does not hold");
+  assert.equal(await reason(r.core.readBlob(r.workspace, d.id, a)), "not_allowed", "the discard's own id");
+  assert.equal(await reason(r.core.readBlob("another-workspace", rest, a)), "not_allowed", "another workspace");
+  r.core.mark(rest, a, "not_applied");
+  r.core.finish(rest);
+  assert.equal(await reason(r.core.readBlob(r.workspace, rest, a)), "not_allowed", "an ended restore");
+  const open = await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "o.ts", before: Buffer.from("o"), afterDigest: D("o") }] });
+  assert.equal(await reason(r.core.readBlob(r.workspace, open.operationId, open.fileIds[0] as string)), "not_allowed", "an open discard's pending file");
+});
+
+/** A store whose read lets the restore end and the source's release begin (and maybe finish) before it answers. */
+async function racing(how: "pending" | "done" | "failing"): Promise<string> {
+  const base = await coreRig();
+  const d = await discarded(base, "written");
   const a = d.files[0] as string;
-  r.journal.discards.releaseIntent(d.id);
-  writeFileSync(join(r.dir, STORE_DIR, `${d.id}.${a}.blob`), Buffer.alloc(2)); // overwritten, not yet unlinked
-  assert.equal(await reason(r.core.readBlob(d.id, a)), "release_pending");
-});
-
-test("a release that begins while the blob is being read answers release_pending, not the bytes", { skip }, async () => {
-  const base = await coreRig();
-  const d = await discarded(base, "written");
-  await base.store.close();
-  releaseLocks();
-  const { openBackupStore } = await import("../src/bindings/backup-store.js");
-  const { lockFor } = await import("./backup-store-lock.js");
-  const real = await openBackupStore(base.dir, { lock: lockFor(base.dir), uid: process.getuid?.(), platform: "linux" });
-  let journal: CoreRig["journal"] | undefined;
-  const store = { ...real, read: async (op: string, f: string) => {
-    const bytes = await real.read(op, f);
-    journal?.discards.releaseIntent(op); // the release's intent commits between the read and the answer
+  const rest = holding(base, d, a);
+  let r: CoreRig | undefined;
+  const store = { ...base.store, read: async (op: string, f: string) => {
+    const bytes = how === "failing" ? undefined : await base.store.read(op, f);
+    r?.core.mark(rest, a, "not_applied");
+    r?.core.finish(rest);
+    r?.journal.discards.releaseIntent(op);
+    if (how === "done") r?.journal.discards.releaseDone(op);
+    if (bytes === undefined) throw Object.assign(new Error("x"), { name: "StoreRefusal", reason: "unavailable" });
     return bytes;
   } };
-  const r = await coreRig(base.dir, { workspace: base.workspace, store: store as typeof real });
-  journal = r.journal;
-  assert.equal(await reason(r.core.readBlob(d.id, d.files[0] as string)), "release_pending");
-});
+  r = await coreRig(base.dir, { workspace: base.workspace, store: store as typeof base.store });
+  return reason(r.core.readBlob(base.workspace, rest, a));
+}
 
-test("a release that completes while the blob is being read answers backup_released", { skip }, async () => {
-  const base = await coreRig();
-  const d = await discarded(base, "written");
-  await base.store.close();
-  releaseLocks();
-  const { openBackupStore } = await import("../src/bindings/backup-store.js");
-  const { lockFor } = await import("./backup-store-lock.js");
-  const real = await openBackupStore(base.dir, { lock: lockFor(base.dir), uid: process.getuid?.(), platform: "linux" });
-  let journal: CoreRig["journal"] | undefined;
-  const store = { ...real, read: async (op: string, f: string) => {
-    const bytes = await real.read(op, f);
-    journal?.discards.releaseIntent(op);
-    journal?.discards.releaseDone(op);
-    return bytes;
-  } };
-  const r = await coreRig(base.dir, { workspace: base.workspace, store: store as typeof real });
-  journal = r.journal;
-  assert.equal(await reason(r.core.readBlob(d.id, d.files[0] as string)), "backup_released");
-});
-
-test("a release that begins while a failing read runs answers release_pending, not unavailable", { skip }, async () => {
-  const base = await coreRig();
-  const d = await discarded(base, "written");
-  let journal: CoreRig["journal"] | undefined;
-  const store = { ...base.store, read: async (op: string) => {
-    journal?.discards.releaseIntent(op);
-    throw Object.assign(new Error("x"), { name: "StoreRefusal", reason: "unavailable" });
-  } };
-  const r = await coreRig(base.dir, { workspace: base.workspace, store: store as typeof base.store });
-  journal = r.journal;
-  assert.equal(await reason(r.core.readBlob(d.id, d.files[0] as string)), "release_pending");
+test("a release that begins or completes while the blob is read answers release_pending or backup_released, never the bytes", { skip }, async () => {
+  assert.equal(await racing("pending"), "release_pending");
+  assert.equal(await racing("done"), "backup_released");
+  assert.equal(await racing("failing"), "release_pending", "a failing read is judged after the release state");
 });

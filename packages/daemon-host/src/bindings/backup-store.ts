@@ -223,6 +223,7 @@ async function openVerified(dataDir: string, o: BackupStoreOptions, uid: number,
     if (!lock.held) return new StoreRefusal("lock_lost");
     if (e instanceof StoreRefusal) return e;
     if (e instanceof BrokerError && e.reason === "aborted") return new StoreRefusal("cancelled");
+    if (e instanceof BrokerError && e.reason === "too-large") return new StoreRefusal("too_large"); // a blob past the cap
     return new StoreRefusal("unavailable");
   };
   /** Before every destructive step that does not go through the broker (an unlink): the lock still held. */

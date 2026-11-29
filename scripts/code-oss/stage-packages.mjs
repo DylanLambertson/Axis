@@ -55,6 +55,12 @@ const GENERATED = STAGED_NOTICE;
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024;
 const DEFAULT_FUTURE_SKEW_MS = 5 * 60 * 1000;
 const PACKAGE_DIR_RE = /^[a-z][a-z0-9-]*$/;
+/**
+ * The own shell's optional modules (packages/module-*, OS-7): renderer only, never loaded by Code OSS, so not staged (their
+ * react peer is outside this hook's allowlist on purpose). Only a well-formed module name is left out; any other directory,
+ * a malformed `module-Foo_x` included, goes on to the directory-name check.
+ */
+export const isModulePackageDir = (name) => /^module-[a-z][a-z0-9-]{0,30}$/.test(name);
 const RESERVED_PACKAGE_NAMES = new Set(["vendor"]); // the staged namespace of third-party code
 export const TMP_ROOT = `${STAGE_ROOT}.staging`;
 
@@ -171,6 +177,7 @@ export function stage({ repo, tree, now = Date.now(), maxFutureSkewMs = DEFAULT_
   const names = [];
   for (const e of listDir(packagesDir)) {
     if (!e.dir) continue; // files beside the packages are not staged
+    if (isModulePackageDir(e.name)) continue;
     if (!PACKAGE_DIR_RE.test(e.name)) fail(`packages/${e.name}: not a valid package directory name`);
     if (RESERVED_PACKAGE_NAMES.has(e.name)) fail(`packages/${e.name}: the name is reserved for vendored code`);
     names.push(e.name);

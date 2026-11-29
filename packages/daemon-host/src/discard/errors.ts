@@ -22,32 +22,41 @@ const CODES: Readonly<Record<DiscardReason, "E_CONFLICT" | "E_NOT_FOUND">> = Obj
 export function discardError(reason: DiscardReason): AxisError {
   return new AxisError(CODES[reason], "The discard was refused", { reason });
 }
-export const unavailable = (): AxisError => new AxisError("E_UNAVAILABLE", "The discard backup store is unavailable");
+export const unavailable = (): AxisError => new AxisError("E_UNAVAILABLE", "The discard is unavailable now");
 export const internal = (): AxisError => new AxisError("E_INTERNAL", "The discard could not be recorded");
 
+/** SQLITE_BUSY: the database is held by another writer (a timed-out wait). */
+const SQLITE_BUSY = 5;
+
 /**
- * Any error from the journal, the audit writer or the store, as a closed answer:
- * - a journal refusal with a closed reason keeps that reason (its message is replaced by the fixed one);
- * - a refusal by the schema itself (a constraint or trigger: `detail.sqlite` 19) is `journal_refused`, a caller-visible
- *   conflict;
- * - a store refusal is `E_UNAVAILABLE` (the store's own reasons stay inside, section 9.3);
- * - an unavailable dependency (the audit writer sealed for shutdown) is a bare `E_UNAVAILABLE`;
- * - anything else (a failing audit writer, a defect) is a bare `E_INTERNAL`, never its text.
+ * Any error from the journal, the audit writer or the store, as a closed answer. It never throws and never reads more of
+ * `e` than its own fields (a hostile getter or proxy answers the bare internal error):
+ * - a journal refusal with a known closed reason keeps that reason (its message is replaced by the fixed one);
+ * - a refusal by the schema itself (a constraint or trigger: SQLite's 19, wrapped or raw) is `journal_refused`;
+ * - a busy database (wrapped, it is already `E_UNAVAILABLE`; raw, SQLite's 5), a sealed audit writer, or a store refusal
+ *   is a bare `E_UNAVAILABLE`;
+ * - an invalid argument reaching the journal after the core's own checks is a core defect: a bare `E_INTERNAL`;
+ * - anything else is a bare `E_INTERNAL`, never its text.
  */
 export function closed(e: unknown): AxisError {
-  if (e instanceof AxisError) {
-    const reason = e.detail["reason"];
-    if (typeof reason === "string" && Object.prototype.hasOwnProperty.call(CODES, reason)) return discardError(reason as DiscardReason);
-    if (e.code === "E_INTERNAL" && e.detail["sqlite"] === SQLITE_CONSTRAINT) return discardError("journal_refused");
-    if (e.code === "E_INVALID_ARGUMENT") return new AxisError("E_INVALID_ARGUMENT", "The discard request is not valid");
-    // A bare not-found from the journal is its workspace check (every operation and file refusal carries its reason).
-    if (e.code === "E_NOT_FOUND") return discardError("workspace_not_ready");
-    if (e.code === "E_UNAVAILABLE") return unavailable(); // a sealed audit writer at shutdown, among others
+  try {
+    if (e instanceof AxisError) {
+      const reason = e.detail["reason"];
+      if (typeof reason === "string" && Object.prototype.hasOwnProperty.call(CODES, reason)) return discardError(reason as DiscardReason);
+      const sqlite = e.detail["sqlite"];
+      if (e.code === "E_INTERNAL" && typeof sqlite === "number" && (sqlite & 0xff) === SQLITE_CONSTRAINT) return discardError("journal_refused");
+      if (e.code === "E_NOT_FOUND") return discardError("workspace_not_ready"); // the journal's bare workspace check
+      if (e.code === "E_UNAVAILABLE") return unavailable();
+      return internal();
+    }
+    if (e instanceof Error && e.name === "StoreRefusal") return unavailable();
+    const raw = e as { code?: unknown; errcode?: unknown } | null;
+    if (e instanceof Error && raw?.code === "ERR_SQLITE_ERROR" && typeof raw.errcode === "number") {
+      if ((raw.errcode & 0xff) === SQLITE_CONSTRAINT) return discardError("journal_refused");
+      if ((raw.errcode & 0xff) === SQLITE_BUSY) return unavailable();
+    }
+    return internal();
+  } catch {
     return internal();
   }
-  if (e instanceof Error && e.name === "StoreRefusal") return unavailable();
-  // node:sqlite's own error, outside a transaction wrapper: the same rule by its error code.
-  const raw = e as { code?: unknown; errcode?: unknown } | null;
-  if (e instanceof Error && raw?.code === "ERR_SQLITE_ERROR" && typeof raw.errcode === "number" && (raw.errcode & 0xff) === SQLITE_CONSTRAINT) return discardError("journal_refused");
-  return internal();
 }

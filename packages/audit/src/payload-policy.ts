@@ -7,7 +7,8 @@ export const MAX_PAYLOAD_CHARS = 8192;
 const MAX_FIELD_CHARS = 256;
 
 const POLICY_KEYS = ["tier", "sideEffect", "connectionId", "decision", "reason", "replay", "phase", "code"] as const;
-const DISCARD_AUDIT_KEYS = ["workspaceId", "operationId", "fileCount", "hunkCount", "phase", "written", "possiblyWritten", "notApplied", "uncertain", "lostChangeCount", "secretFindingCount"] as const;
+const DISCARD_COUNT_KEYS = ["fileCount", "hunkCount", "written", "possiblyWritten", "notApplied", "uncertain", "lostChangeCount", "secretFindingCount"] as const;
+const DISCARD_AUDIT_KEYS = ["workspaceId", "operationId", "phase", ...DISCARD_COUNT_KEYS] as const;
 
 /**
  * Keys each action may store (ADR 0003 D5: payloads are not logged by default;
@@ -43,6 +44,16 @@ export const DEFAULT_PAYLOAD_ALLOWLIST: Readonly<Record<string, readonly string[
   "worktree.release_backup": ["workspaceId", "operationId", "phase"],
 };
 
+/**
+ * Keys of an action that hold a COUNT: kept only as a non-negative safe integer, dropped (counted in `_omitted`)
+ * otherwise, so no text can ride in under a count's name.
+ */
+export const PAYLOAD_COUNT_KEYS: Readonly<Record<string, readonly string[]>> = {
+  "worktree.discard_hunks": DISCARD_COUNT_KEYS,
+  "worktree.restore_backup": DISCARD_COUNT_KEYS,
+};
+const isCount = (v: JsonValue): boolean => typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+
 const isScalar = (v: JsonValue): v is string | number | boolean | null =>
   v === null || typeof v === "string" || typeof v === "number" || typeof v === "boolean";
 
@@ -75,11 +86,12 @@ export function applyPayloadPolicy(
   const allowed = Object.hasOwn(allowlist, action) ? allowlist[action] : undefined;
   if (!allowed || typeof payload !== "object" || Array.isArray(payload)) return summary(payload);
   const input = payload as Record<string, JsonValue>;
+  const counts = Object.hasOwn(PAYLOAD_COUNT_KEYS, action) ? PAYLOAD_COUNT_KEYS[action] : undefined;
   const out: Record<string, JsonValue> = {};
   let omitted = 0;
   for (const key of Object.keys(input).sort()) {
     const value = input[key] as JsonValue;
-    if (!allowed.includes(key)) {
+    if (!allowed.includes(key) || (counts?.includes(key) === true && !isCount(value))) {
       omitted++;
     } else if (isScalar(value)) {
       const text = typeof value === "string" ? redactString(value) : value;
