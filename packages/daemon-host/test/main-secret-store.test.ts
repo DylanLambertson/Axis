@@ -14,14 +14,16 @@ function fakeCipher(backend: CipherBackend = "gnome_libsecret", prefix = "v11", 
     prefix,
     available,
     decrypts: 0,
-    status: () => ({ available: c.available, backend: c.backend }),
-    encrypt(plain: string): Uint8Array {
+    status: async () => ({ available: c.available, backend: c.backend as string }),
+    /** The same transform, synchronous: for records a test places by hand. */
+    seal(plain: string): Uint8Array {
       const body = [...plain].map((ch) => (ch.charCodeAt(0) + 1) & 255);
       return Uint8Array.from([...[...c.prefix].map((ch) => ch.charCodeAt(0)), ...body]);
     },
-    decrypt(data: Uint8Array): string {
+    encrypt: async (plain: string): Promise<Uint8Array> => c.seal(plain),
+    decrypt: async (data: Uint8Array): Promise<{ plain: string }> => {
       c.decrypts += 1;
-      return String.fromCharCode(...[...data.slice(3)].map((b) => (b - 1) & 255));
+      return { plain: String.fromCharCode(...[...data.slice(3)].map((b) => (b - 1) & 255)) };
     },
   };
   return c satisfies SecretCipher;
@@ -94,8 +96,22 @@ test("weak or unavailable backends store nothing, with no consent path", async (
   }
 });
 
-test("on Linux the ciphertext must be v11: a session switched to the hardcoded key (v10) writes nothing", async () => {
+test("on Linux a keyring backend whose key is Chromium's fixed one (v10): readiness says none, every put is refused, nothing written", async () => {
+  // The case the anchor fix found: async available, backend gnome_libsecret, yet the encryptor writes v10.
   const { store, files, events } = rig("linux", fakeCipher("gnome_libsecret", "v10"));
+  const info = await store.handle({ type: "secrets.info" });
+  assert.deepEqual(info.ok && info.value, { op: "info", backend: "gnome_libsecret", protection: "none", available: true });
+  assert.equal(err(await store.handle(put("c1", SECRET, meta("gnome_libsecret", "os_protected")))), "refused");
+  assert.equal(err(await store.handle(put("c1", SECRET, meta("gnome_libsecret", "none")))), "refused");
+  assert.equal(files.writes, 0);
+  assert.deepEqual(events, ["secret_refused_weak", "secret_refused_weak"]);
+});
+
+test("every put checks its own ciphertext: a probe under v11 then an encrypt under v10 is refused, nothing written", async () => {
+  const cipher = fakeCipher("gnome_libsecret", "v11");
+  const { store, files, events } = rig("linux", cipher);
+  await store.handle({ type: "secrets.info" }); // readiness settles on the v11 probe
+  cipher.prefix = "v10";
   assert.equal(err(await store.handle(put("c1"))), "refused");
   assert.equal(files.writes, 0);
   assert.deepEqual(events, ["secret_refused_prefix"]);
@@ -181,7 +197,7 @@ test("a record moved to another entry's file, or with a changed frame or form, r
   await store.handle(put("c1"));
   files.store.set(fileOf("c2"), files.store.get("6331.v1") as Uint8Array);
   assert.equal(err(await store.handle({ type: "secrets.get", name: "c2" })), "corrupt", "moved");
-  const frame = (plain: string) => Buffer.from(JSON.stringify({ v: 1, meta: meta(), ct: base64(cipher.encrypt(plain)) }));
+  const frame = (plain: string) => Buffer.from(JSON.stringify({ v: 1, meta: meta(), ct: base64(cipher.seal(plain)) }));
   for (const plain of [`axis.secret/2\nc1\n${SECRET}`, `axis.secret/1\nc1 \n${SECRET}`, `axis.secret/1\nc1\n${SECRET}\n`, `axis.secret/1\nc1\nshort`, "nothing"]) {
     files.store.set("6331.v1", frame(plain));
     assert.equal(err(await store.handle({ type: "secrets.get", name: "c1" })), "corrupt", JSON.stringify(plain));
@@ -241,7 +257,8 @@ test("malformed requests are failed before anything runs", async () => {
 });
 
 /** A store whose reads hang until released; `active` counts reads in flight, `most` the highest it reached. */
-function hangingRig(budget = 20) {
+/** A store whose file reads hang until released, with the cipher's readiness already settled (as after main's first `info`). */
+async function hangingRig(budget = 20) {
   const files = memFiles();
   const gates: Array<() => void> = [];
   const state = { active: 0, most: 0 };
@@ -259,13 +276,14 @@ function hangingRig(budget = 20) {
   const release = () => {
     for (const g of gates.splice(0)) g();
   };
+  await store.handle({ type: "secrets.info" });
   return { store, files, events, gates, state, release };
 }
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
 test("one request per name at a time, at most 2 file operations running and 4 waiting; more answer failed at once", async () => {
-  const { store, events, gates, state, release } = hangingRig(5000);
+  const { store, events, gates, state, release } = await hangingRig(5000);
   const answers = ["a1", "a2", "a3", "a4", "a5", "a6"].map((n) => store.handle({ type: "secrets.get", name: n }));
   await tick();
   assert.equal(gates.length, 2, "two run; four wait");
@@ -281,7 +299,7 @@ test("one request per name at a time, at most 2 file operations running and 4 wa
 });
 
 test("info answers during a full jam, without queueing", async () => {
-  const { store, release } = hangingRig(20);
+  const { store, release } = await hangingRig(20);
   await Promise.all(["h1", "h2"].map((n) => store.handle({ type: "secrets.get", name: n })));
   const waiting = ["w1", "w2", "w3", "w4"].map((n) => store.handle({ type: "secrets.get", name: n }));
   assert.deepEqual(await store.handle({ type: "secrets.info" }), { ok: true, value: { op: "info", backend: "gnome_libsecret", protection: "os_protected", available: true } });
@@ -290,7 +308,7 @@ test("info answers during a full jam, without queueing", async () => {
 });
 
 test("a jam is reported once per episode and again only after a settle", async () => {
-  const { store, events, release } = hangingRig(20);
+  const { store, events, release } = await hangingRig(20);
   await Promise.all(["h1", "h2"].map((n) => store.handle({ type: "secrets.get", name: n })));
   assert.equal(events.filter((e) => e === "secret_jammed").length, 1, "both slots overdue: one event");
   await store.handle({ type: "secrets.get", name: "w1" }); // waits, times out: still the same episode
@@ -305,14 +323,14 @@ test("a jam is reported once per episode and again only after a settle", async (
 });
 
 test("one overdue operation is not a jam", async () => {
-  const { store, events, release } = hangingRig(20);
+  const { store, events, release } = await hangingRig(20);
   await store.handle({ type: "secrets.get", name: "h1" });
   assert.equal(events.includes("secret_jammed"), false);
   release();
 });
 
 test("two hung operations: a third request answers failed at its own deadline, and a fourth runs once they settle", async () => {
-  const { store, release } = hangingRig(30);
+  const { store, release } = await hangingRig(30);
   assert.deepEqual((await Promise.all(["h1", "h2"].map((n) => store.handle({ type: "secrets.get", name: n })))).map(err), ["failed", "failed"]);
   const started = Date.now();
   assert.equal(err(await store.handle({ type: "secrets.get", name: "x1" })), "failed", "waits behind the held slots, then answers at its own deadline");
@@ -323,7 +341,7 @@ test("two hung operations: a third request answers failed at its own deadline, a
 });
 
 test("while two overdue operations hold the slots and four wait, a further request is refused at once", async () => {
-  const { store, events, release } = hangingRig(20);
+  const { store, events, release } = await hangingRig(20);
   await Promise.all(["h1", "h2"].map((n) => store.handle({ type: "secrets.get", name: n })));
   const waiters = ["w1", "w2", "w3", "w4"].map((n) => store.handle({ type: "secrets.get", name: n }));
   assert.equal(err(await store.handle({ type: "secrets.get", name: "x9" })), "failed");

@@ -104,7 +104,7 @@ export class ControlClient {
   readonly #unsubscribe: Unsubscribe[] = [];
   readonly #onConnect: Handlers<{ cid?: string; attestation: Attestation }> = [];
   readonly #onTrustSet: Handlers<Extract<InboundMessage, { type: "trust.set" }>> = [];
-  readonly #onProjects: Handlers<Extract<InboundMessage, { type: "projects.inspect" | "projects.register" | "projects.trust" }>> = [];
+  readonly #onProjects: Handlers<Extract<InboundMessage, { type: "projects.inspect" | "projects.register" | "projects.trust" | "projects.describe" }>> = [];
   readonly #onShutdown: Handlers<void> = [];
   readonly #onWindowGone: Handlers<Extract<InboundMessage, { type: "window.gone" }>> = [];
   readonly #onPtyControl: Handlers<Extract<InboundMessage, { type: "pty-control-confirmed" | "pty-control-close" }>> = [];
@@ -159,8 +159,8 @@ export class ControlClient {
   onWindowGone(handler: (message: Extract<InboundMessage, { type: "window.gone" }>) => void): Unsubscribe {
     return this.#add(this.#onWindowGone, handler);
   }
-  /** `projects.inspect`, `projects.register` and `projects.trust` (main only; see `projects/control.ts`). */
-  onProjects(handler: (message: Extract<InboundMessage, { type: "projects.inspect" | "projects.register" | "projects.trust" }>) => void): Unsubscribe {
+  /** `projects.inspect`, `projects.register`, `projects.trust` and `projects.describe` (main only; see `projects/control.ts`). */
+  onProjects(handler: (message: Extract<InboundMessage, { type: "projects.inspect" | "projects.register" | "projects.trust" | "projects.describe" }>) => void): Unsubscribe {
     return this.#add(this.#onProjects, handler);
   }
   onShutdown(handler: () => void): Unsubscribe {
@@ -410,6 +410,7 @@ export class ControlClient {
       case "projects.inspect":
       case "projects.register":
       case "projects.trust":
+      case "projects.describe":
         return this.#emit(this.#onProjects, m);
       case "shutdown":
         return this.#emit(this.#onShutdown, undefined);
