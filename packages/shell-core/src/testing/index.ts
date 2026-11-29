@@ -1,0 +1,5 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+// `@axis/shell-core/testing` (OS-5b): the fake daemon client and its recorded scenarios, for tests and development builds.
+// Never imported by the package root, so the production renderer cannot reach it (apps/desktop/test/bundle.test.mjs).
+export { AxisFakeDaemonClient, type IAxisFakeCall, type IAxisFakeOptions } from './axisFakeDaemon.js';
+export { AXIS_FAKE_SCENARIOS, DEMO_SCENARIO, EMPTY_SCENARIO, type AxisFakeReply, type AxisFakeScenario } from './axisFakeScenarios.js';

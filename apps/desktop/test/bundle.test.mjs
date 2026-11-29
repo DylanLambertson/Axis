@@ -19,6 +19,15 @@ test("dist/app holds main, preload, the page, its stylesheet and script, and the
   }
 });
 
+test("the renderer bundle carries no test or development code: nothing of @axis/shell-core/testing (the fake daemon, OS-5b)", () => {
+  const inputs = Object.keys(meta.renderer.inputs);
+  assert.ok(inputs.some((i) => i.includes("packages/shell-core/dist/src/")), "shell-core is bundled, so the check is not vacuous");
+  assert.ok(existsSync(join(appDir, "..", "..", "packages", "shell-core", "dist", "src", "testing", "axisFakeDaemon.js")), "the fake is built");
+  assert.deepEqual(inputs.filter((i) => /shell-core\/(dist\/)?(src\/)?testing\//.test(i)), []);
+  const js = readFileSync(join(out, "renderer", "renderer.js"), "utf8");
+  assert.doesNotMatch(js, /billing-service|AxisFakeDaemonClient/, "no recorded scenario or fake class text");
+});
+
 test("the renderer bundle runs in strict mode: its first statement is the directive, so a plain function's this is undefined", () => {
   const js = readFileSync(join(out, "renderer", "renderer.js"), "utf8");
   assert.ok(js.startsWith('"use strict";'), js.slice(0, 40));
