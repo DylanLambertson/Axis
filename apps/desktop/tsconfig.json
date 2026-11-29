@@ -12,6 +12,7 @@
   "references": [
     { "path": "../../packages/daemon-host" },
     { "path": "../../packages/desktop-main" },
+    { "path": "../../packages/module-files" },
     { "path": "../../packages/pty-process" },
     { "path": "../../packages/shell-core" },
     { "path": "../../packages/shell-sdk" },

@@ -3,9 +3,9 @@
 // schemas in packages/protocol/src/files.ts. A reply that is not exactly the contract shape is dropped whole
 // (`invalid_reply`); a value is never echoed. Only two fields pass free text on, both through the text readers R3 pins:
 // an entry's `displayName` (cleaned for display) and a read's `text` (shown only in a <pre> as one text node). A symlink's
-// target is never on the wire and never read here; a protected path's rule labels are checked and NOT passed on (the
-// module shows only that the path is protected). A reply carries no echo of the request, so nothing in it can claim to be
-// the answer to another target or path: each answer belongs to the one call that asked.
+// target is never on the wire and never read here; a protected path's rule labels are checked and NOT passed on (only the
+// flag reaches a caller; the read-only files module does not show it). A reply carries no echo of the request, so nothing
+// in it can claim to be the answer to another target or path: each answer belongs to the one call that asked.
 
 import { cleanDisplayText } from '../workspaces/displayText.js';
 import { AxisDaemonCallError } from './axisDaemonClient.js';

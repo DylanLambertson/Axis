@@ -11,6 +11,10 @@ import { grantWriterProblems, grantWriterProgram } from "./plugin-grant-writer-r
 import { importSpecifiers, unsafeForms } from "../../scripts/code-oss/stage-ast.mjs";
 
 import { packagesDir, PROVIDERS_IMPORTERS, RENDERER_PACKAGES, sourceFiles, violation } from "./imports-rules.mjs";
+import { manifestProblems } from "./package-json-rules.mjs";
+
+const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+const REACT_PIN = JSON.parse(readFileSync(join(repoRoot, "apps/desktop/package.json"), "utf8")).dependencies.react;
 
 // Re-exported for the tests that have always imported them from here.
 export { PROVIDERS_IMPORTERS, RENDERER_PACKAGES, sourceFiles, violation };
@@ -52,15 +56,11 @@ for (const pkg of packages) {
     assert.deepEqual(bad, []);
   });
 
-  test(`${pkg}: package.json declares only zod and @axis/* dependencies`, () => {
+  test(`${pkg}: package.json declares only zod and @axis/* dependencies (a module: also react, as a pinned peer)`, () => {
     const json = JSON.parse(readFileSync(join(packagesDir, pkg, "package.json"), "utf8"));
     assert.equal(json.type, "module");
     assert.equal(json.private, true);
-    for (const field of ["dependencies", "optionalDependencies", "peerDependencies"]) {
-      for (const name of Object.keys(json[field] ?? {})) {
-        assert.ok(name === "zod" || name.startsWith("@axis/"), `${field}.${name}`);
-      }
-    }
+    assert.deepEqual(manifestProblems(pkg, json, REACT_PIN), []);
     if (json.dependencies?.zod !== undefined) assert.equal(json.dependencies.zod, "4.6.6");
   });
 }
