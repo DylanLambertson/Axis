@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-// OS-3b: the folder picker as an UNBOUNDED choice on the shared native queue (own-shell-project-actions.md §4). Mutants: Q1 a
-// lifetime timer on the picker (the slot freed while the picker is still drawn); Q2 a confirmation drawn alongside an open picker;
+// OS-3b: the folder picker as an UNBOUNDED choice on the shared native queue (own-shell-project-actions.md §4). Mutants: Q1 the
+// 60 s bound on the picker, or no cap on its hold (a hung picker wedges every confirmation); Q2 a confirmation drawn alongside an open picker;
 // Q3 the slot freed at a window's lifetime end while the picker is still up; Q4 `done` answered twice; Q5 a bounded choice
 // losing its 60 s bound.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { NativeQueue, type NativeTimers } from "../src/main/native-queue.js";
+import { NativeQueue, PICKER_HOLD_MAX_MS, type NativeTimers } from "../src/main/native-queue.js";
 
 function manualTimers() {
   const due: Array<{ fn: () => void; ms: number; cleared: boolean }> = [];
@@ -41,8 +41,8 @@ test("an open picker holds the slot with no time bound: no confirmation is drawn
   r.confirm("a");
   await turn();
   assert.deepEqual(r.drawn, ["picker"]);
-  assert.equal(r.t.due.length, 0, "Q1: no lifetime timer for the picker");
-  r.t.fire();
+  assert.deepEqual(r.t.due.map((d) => d.ms), [PICKER_HOLD_MAX_MS], "Q1: only the 10-minute cap, never the 60 s bound");
+  assert.equal(PICKER_HOLD_MAX_MS, 600_000);
   await turn();
   assert.deepEqual(r.drawn, ["picker"], "Q2: nothing drawn alongside it");
   r.close(1);
@@ -76,4 +76,18 @@ test("a bounded choice keeps its 60 s bound (Q5)", async () => {
   assert.equal(r.t.due.length, 1);
   r.t.fire();
   assert.deepEqual(done, [{ refused: "expired" }]);
+});
+
+test("a picker that never returns is answered expired at the cap and frees the slot; its late result is dropped (Q1)", async () => {
+  const r = rig();
+  r.picker();
+  r.confirm("d", "w2");
+  await turn();
+  r.t.fire(); // the 10-minute cap
+  assert.deepEqual(r.done, [{ refused: "expired" }]);
+  await turn();
+  assert.deepEqual(r.drawn, ["picker", "confirm"], "the waiting confirmation is no longer wedged");
+  r.close(1);
+  await turn();
+  assert.deepEqual(r.done, [{ refused: "expired" }], "the late pick is never applied");
 });

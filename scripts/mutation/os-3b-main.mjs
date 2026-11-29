@@ -38,7 +38,11 @@ const M = [
   ["pa", "trust inspects nothing (no gitDirId re-derived)", "const i = await inspect(d.path);", "const i = await inspect(\"/\");"],
   ["pa", "no bound-id check before the trust dialog", "if (i.registered?.projectId !== bound || lifeOf(id) !== at)", "if (lifeOf(id) !== at)"],
   ["pa", "the grant does not echo the inspected gitDirId", "commonDir: i.commonDir, gitDirId: i.gitDirId, trusted: true }", "commonDir: i.commonDir, trusted: true }"],
-  ["pa", "the trust dialog without the daemon's name", "`Project (as Axis recorded it): \"${clean(d.name)}\"`, ", ""],
+  ["pa", "the trust dialog without the daemon's name", "`Project (as Axis recorded it): ${quoted(d.name, clean)}`, ", ""],
+  ["pa", "a daemon word can close its quote", ".replace(/\"/g, \"'\")", ""],
+  ["pa", "a path sanitised before it is shortened (its tail cut)", "clean(toDisplayPath(typeof p === \"string\" ? p : \"\", 180))", "toDisplayPath(clean(p), 240)"],
+  ["pa", "the add dialog's folder shown raw", "`Folder: ${shownPath(folder, clean)}`", "`Folder: ${folder}`"],
+  ["pa", "trust worded as if pushes need nothing more", " Pushes and task starts still ask you to confirm each one.", ""],
   ["pa", "a trust Cancel does not cool trust down", "if (c.index !== 1) {\n            coolDown(id, \"trust\");", "if (c.index !== 1) {"],
   ["pa", "the cooldown keyed by project (cycling ids dodges it)", "const until = cooldown.get(id)?.get(action);", "const until = cooldown.get(id)?.get(action + String(bindings.get(id)));"],
   // answers and limits
@@ -46,7 +50,8 @@ const M = [
   ["pa", "no bound on windows waiting", "busy.size >= MAX_WINDOWS_WAITING || ", ""],
   ["pa", "a lifetime end keeps the binding", "windowEnded(id) {\n            bindings.delete(id);", "windowEnded(id) {"],
   // the queue
-  ["q", "the picker gets a lifetime timer", "if (entry.choice?.unbounded !== true)\n                this.#openTimer =", "this.#openTimer ="],
+  ["q", "the picker gets the 60 s bound", "entry.choice?.unbounded === true ? PICKER_HOLD_MAX_MS : left", "left"],
+  ["q", "the picker's hold is not capped", "entry.choice?.unbounded === true ? PICKER_HOLD_MAX_MS : left", "entry.choice?.unbounded === true ? 2 ** 31 - 1 : left"],
   ["q", "a lifetime end frees the picker's slot", "if (open.choice?.unbounded === true) {", "if (false) {"],
   ["q", "a closed picker's result answered again", "if (entry.answered !== true)\n            this.#answer(entry, confirmed, reason);", "this.#answer(entry, confirmed, reason);"],
   // drawing and the channel

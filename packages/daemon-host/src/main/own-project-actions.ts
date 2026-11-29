@@ -86,24 +86,32 @@ export interface OwnProjectActions {
   dispose(): void;
 }
 
+/** Another process's words, sanitised and with no double quote left to close the quote main puts around them. */
+const quoted = (t: unknown, clean: (t: unknown) => string): string => `"${clean(t).replace(/"/g, "'")}"`;
+/**
+ * A path as shown: shortened FIRST, keeping its tail (so two long paths that differ only at the end never look alike) and with
+ * every unsafe character escaped, then sanitised (which no longer cuts it: 180 is under the sanitiser's 192).
+ */
+const shownPath = (p: unknown, clean: (t: unknown) => string): string => clean(toDisplayPath(typeof p === "string" ? p : "", 180));
 const remoteLine = (i: Inspected, clean: (t: unknown) => string): string => {
   if (!i.remoteKnown) return "Remote: unknown";
   if (i.remote === null) return "Remote: none";
   const more = i.remotes > 1 ? ` and ${i.remotes - 1} more` : "";
-  return `Remote (as configured in the repository, not verified): "${clean(i.remote.name)} ${clean(i.remote.url)}"${more}`;
+  return `Remote (as configured in the repository, not verified): ${quoted(i.remote.name, clean)} ${quoted(i.remote.url, clean)}${more}`;
 };
-const SENTENCE = "Trusting lets CLI runs, commits and pushes run in its workspaces. Only trust code you know.";
+/** What trust grants, by tier: tier-2 work runs without asking again; a tier-4 action still asks for its own confirmation. */
+const SENTENCE = "Trusting lets runs, commits and worktree changes happen in its workspaces without asking again. Pushes and task starts still ask you to confirm each one. Only trust code you know.";
 
 /** §4 step 4. Buttons: Cancel (0) · Add read-only (1) · Add and trust to run (2). */
 export function ownAddDialog(folder: string, i: Inspected, clean: (t: unknown) => string): ProjectDialog {
-  return { message: "Add this repository to Axis?", detail: [`Folder: ${toDisplayPath(folder, 240)}`, remoteLine(i, clean), SENTENCE].join("\n"), buttons: ["Cancel", "Add read-only", "Add and trust to run"] };
+  return { message: "Add this repository to Axis?", detail: [`Folder: ${shownPath(folder, clean)}`, remoteLine(i, clean), SENTENCE].join("\n"), buttons: ["Cancel", "Add read-only", "Add and trust to run"] };
 }
 
 /** §4 trust step 3: the daemon's name and path (labelled), the remote, main's sentence. Cancel (0) · Trust to run (1). */
 export function ownTrustDialog(d: Described, i: Inspected, clean: (t: unknown) => string): ProjectDialog {
   return {
     message: "Trust this repository to run?",
-    detail: [`Project (as Axis recorded it): "${clean(d.name)}"`, `Folder: ${toDisplayPath(clean(d.path), 240)}`, remoteLine(i, clean), SENTENCE].join("\n"),
+    detail: [`Project (as Axis recorded it): ${quoted(d.name, clean)}`, `Folder: ${shownPath(d.path, clean)}`, remoteLine(i, clean), SENTENCE].join("\n"),
     buttons: ["Cancel", "Trust to run"],
   };
 }

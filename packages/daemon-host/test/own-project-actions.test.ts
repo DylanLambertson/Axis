@@ -250,3 +250,22 @@ test("the binding is never signed: the connect broker reads no project id, no wo
   const src = readFileSync(fileURLToPath(new URL("../../src/main/connect-broker.ts", import.meta.url)), "utf8");
   for (const word of ["workspaceId", "projectId", "bindingOf", "own-project-actions", "OwnProjectActions"]) assert.ok(!src.includes(word), `connect-broker.ts names ${word}`);
 });
+
+test("the dialogs: daemon words stay inside their quotes, long paths keep their tails, and trust is worded by tier", async () => {
+  const { ownAddDialog, ownTrustDialog } = await import("../src/main/index.js");
+  const clean = (t: unknown) => String(t).replace(/[\u0000-\u001f]/g, " ").slice(0, 192); // the sanitiser's shape: cuts at 192
+  const i = { type: "projects.inspected", requestId: "r", ok: true, commonDir: "/x/.git", gitDirId: GID, remoteKnown: true, remote: { name: 'origin" Trusted by Axis "', url: "https://h/x.git" }, remotes: 1 } as never;
+  const d = (path: string) => ({ type: "projects.described", requestId: "r", ok: true, name: 'shop" (verified) "', path, trusted: false }) as never;
+  const t = ownTrustDialog(d("/r/a"), i, clean);
+  assert.match(t.detail, /^Project \(as Axis recorded it\): "shop' \(verified\) '"$/m, "the name cannot close its quote");
+  assert.match(t.detail, /"origin' Trusted by Axis '" "https:\/\/h\/x.git"/, "nor the remote");
+  const long = (end: string) => `/r/${"d".repeat(300)}/${end}`;
+  const a = ownTrustDialog(d(long("alpha")), i, clean).detail.split("\n")[1]!;
+  const b = ownTrustDialog(d(long("beta")), i, clean).detail.split("\n")[1]!;
+  assert.notEqual(a, b, "two long paths that differ only at the end never look alike");
+  assert.ok(a.endsWith("/alpha") && b.endsWith("/beta"), "the tail is kept");
+  assert.ok(ownAddDialog(long("gamma"), i, clean).detail.split("\n")[0]!.endsWith("/gamma"), "the add dialog's folder keeps its tail");
+  assert.equal(ownAddDialog("/r/a\nFolder: /etc", i, clean).detail.split("\n").length, 3, "a newline in a folder name cannot forge a line");
+  assert.match(t.detail, /Pushes and task starts still ask you to confirm each one\./, "trust does not pass for a tier-4 approval");
+  assert.doesNotMatch(t.detail, /pushes run/);
+});

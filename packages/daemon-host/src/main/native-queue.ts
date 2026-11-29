@@ -42,9 +42,11 @@ export interface ChoiceRequest {
   readonly done: (result: { readonly index: number } | { readonly refused: NativeRefusal }) => void;
   /**
    * OS-3b, the own shell's folder picker (own-shell-project-actions.md §4): a dialog main cannot close (Electron's open dialog
-   * takes no signal). It has no lifetime bound, and it HOLDS the queue's single slot until `show` settles, so no confirmation is
-   * ever drawn alongside it. When its window closes or its lifetime ends, `done` is answered `no_window` at once (its result is
-   * then never applied), but the slot is freed only when the picker itself returns (RR-114).
+   * takes no signal). It HOLDS the queue's single slot until `show` settles, so no confirmation is drawn alongside it, with no
+   * 60 s bound (a slow browse is not cut off). When its window closes or its lifetime ends, `done` is answered `no_window` at
+   * once (its result is then never applied), and the slot stays held. The hold is capped at `PICKER_HOLD_MAX_MS`: a picker that
+   * never returns (hung, or left behind by a destroyed window) cannot wedge every confirmation, approvals included; at the cap it
+   * is answered `expired` and the slot is freed, and a result arriving later is dropped (RR-114).
    */
   readonly unbounded?: true;
 }
@@ -81,6 +83,8 @@ interface Entry {
 }
 
 export const DEFAULT_NATIVE_TTL_MS = 60_000;
+/** The cap on an unbounded choice's hold of the slot (the folder picker): 10 minutes. */
+export const PICKER_HOLD_MAX_MS = 600_000;
 export const DEFAULT_NATIVE_WAITING = 16;
 
 export class NativeQueue {
@@ -200,7 +204,7 @@ export class NativeQueue {
       this.#openAbort = abort;
       const timers = this.#o.timers ?? realTimers;
       const left = Math.max(0, this.#ttl - (this.#o.now() - entry.at));
-      if (entry.choice?.unbounded !== true) this.#openTimer = timers.set(() => this.#close(entry, false, "expired"), left);
+      this.#openTimer = timers.set(() => this.#close(entry, false, "expired"), entry.choice?.unbounded === true ? PICKER_HOLD_MAX_MS : left);
       let shown: Promise<boolean | number>;
       try {
         const window = codeWindowId;
