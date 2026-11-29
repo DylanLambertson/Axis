@@ -155,7 +155,7 @@ test("no bundle reaches node-pty yet", () => {
 });
 
 /** Every emitted JavaScript file of the app bundle. */
-function bundleTexts() {
+function bundleTexts(root = out) {
   const files = [];
   const walk = (d) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
@@ -163,7 +163,7 @@ function bundleTexts() {
       else if (/\.(c|m)?js$/.test(e.name)) files.push(join(d, e.name));
     }
   };
-  walk(out);
+  walk(root);
   return files;
 }
 /** The specifier as a string in the emitted text (quoted, or split in two); a path in a comment is not a load. */
@@ -175,8 +175,18 @@ test("the node-pty scan catches a dynamic require and a split specifier (it is n
   assert.equal(nodePtyMention("// ../../packages/pty-process/dist/src/node-pty.js"), false, "a source path comment");
   assert.equal(nodePtyMention("require('node-pty/lib/index.js')"), true);
   assert.ok(bundleTexts().length > 3, "the scan reads the emitted files");
-  // The renderer is an ES module with code splitting: its dynamic-import chunks are scanned too.
-  assert.ok(bundleTexts().some((f) => /[\\/]renderer[\\/]chunks[\\/][^\\/]+\.js$/.test(f)), "the scan reaches renderer/chunks/*.js");
+  // The renderer is an ES module with code splitting (D2): a dynamic-import chunk under renderer/chunks/ is walked and caught
+  // too (none is emitted today, so a planted one proves the walk).
+  const planted = mkdtempSync(join(tmpdir(), "axis-bundle-chunks-"));
+  try {
+    mkdirSync(join(planted, "renderer", "chunks"), { recursive: true });
+    writeFileSync(join(planted, "renderer", "chunks", "module-abc123.js"), 'export const x = () => import("node-pty");');
+    const found = bundleTexts(planted);
+    assert.deepEqual(found.map((f) => f.slice(planted.length)), ["/renderer/chunks/module-abc123.js"]);
+    assert.equal(nodePtyMention(readFileSync(found[0], "utf8")), true);
+  } finally {
+    rmSync(planted, { recursive: true, force: true });
+  }
 });
 
 test("the forked files reach only their guard, and load their entry bundle by import()", () => {
