@@ -7,6 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { protocolRegistry, type ContractRegistry } from "@axis/daemon";
 import { nodeBrokerFs, type BrokerFile, type BrokerFs } from "../src/bindings/files-fs.js";
 import { RULES } from "../src/index.js";
@@ -92,7 +93,7 @@ test("one project holds at most 8 calls and the daemon at most 32: the 9th and t
 });
 
 test("no composer, messaging or CLI code reaches the files service or names the contract", () => {
-  const src = new URL("../../src/", import.meta.url).pathname;
+  const src = fileURLToPath(new URL("../../src/", import.meta.url)); // decoded: a checkout path may hold a space
   const files = (dir: string): string[] => readdirSync(dir).flatMap((n) => (statSync(join(dir, n)).isDirectory() ? files(join(dir, n)) : n.endsWith(".ts") ? [join(dir, n)] : []));
   const callers = [...files(join(src, "composer")), ...files(join(src, "messages")), ...files(join(src, "runs")), ...readdirSync(join(src, "bindings")).filter((n) => /^agent/.test(n)).map((n) => join(src, "bindings", n))];
   assert.ok(callers.length > 10);

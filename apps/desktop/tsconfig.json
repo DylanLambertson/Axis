@@ -4,7 +4,9 @@
     "rootDir": ".",
     "outDir": "dist/tsc",
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
-    "jsx": "react-jsx"
+    "jsx": "react-jsx",
+    // The app's tests reach `@axis/daemon-host/testing/secrets-conformance` only under this condition; the bundle never names it.
+    "customConditions": ["test"]
   },
   "include": ["main", "preload", "renderer", "test", "daemon", "pty"],
   "references": [

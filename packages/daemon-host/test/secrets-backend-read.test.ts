@@ -127,7 +127,7 @@ test("a late answer after a timeout is ignored and counted; its id is never reus
 });
 
 test("at most 8 secrets requests are outstanding; a ninth fails at once and is never sent", async () => {
-  const r = rig({ budgetMs: { meta: 60_000 }, maxOutstanding: 64 }, 2_000);
+  const r = rig({ budgetMs: { meta: 60_000 }, maxOutstanding: 64, maxRunning: 64, maxQueued: 64 }, 2_000);
   r.main.workMs = (op) => (op === "meta" ? Infinity : 0);
   const held = Array.from({ length: MAX_SECRETS_OUTSTANDING }, (_, i) => r.backend.meta(`c${i}`));
   for (const p of held) p.catch(() => undefined);
