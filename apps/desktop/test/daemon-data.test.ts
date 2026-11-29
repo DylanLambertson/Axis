@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // OS-8: the renderer's daemon data under races (renderer/data/useDaemon.ts, `driveDaemonData`): a load that settles after
 // a status change never publishes, no rows cross a connection, and nothing is asked after the driver is disposed. Driven
-// with the fake daemon and real latency; every published value is recorded with the client's status at that moment.
+// with the fake daemon and real latency; every published value is recorded with the client's status at that moment. The
+// tests wait on conditions (a call sent, a value published), never on a fixed time alone, so a loaded host only slows them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -24,103 +25,127 @@ function drive(latencyMs: number, pollMs = 60_000) {
   const stop = driveDaemonData(fake, (data) => seen.push({ at: performance.now(), data, client: fake.status }), pollMs);
   return { fake, seen, stop, end: () => (stop(), fake.dispose()) };
 }
+
+/** Waits until `ok()` holds, failing after `ms` (a bound for a stuck driver, not a timing assumption). */
+async function until(ok: () => boolean, what: string, ms = 15_000): Promise<void> {
+  const deadline = performance.now() + ms;
+  while (!ok()) {
+    if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await sleep(2);
+  }
+}
+
+/** Runs `body` with a driver and always disposes it, so a failed assertion never leaves a poll running. */
+async function withDriver(latencyMs: number, pollMs: number, body: (d: ReturnType<typeof drive>) => Promise<void>): Promise<void> {
+  const d = drive(latencyMs, pollMs);
+  try {
+    await body(d);
+  } finally {
+    d.end();
+  }
+}
+const after = (seen: readonly Seen[], at: number) => seen.filter((s) => s.at >= at);
+const SETTLE_MS = 60; // longer than a cancelled load takes to settle, so a late publish would have happened
 const names = (d: IDaemonData) => d.snapshot?.projects.map((p) => p.name) ?? [];
 
-test("down during the first load: the late reply never puts a usable status back while the client is down", async () => {
-  epoch = 1;
-  const { fake, seen, end } = drive(15);
-  await sleep(40);
-  fake.setStatus({ kind: "down" });
-  const downAt = performance.now();
-  await sleep(400);
-  end();
-  assert.ok(seen.some((s) => s.at >= downAt), "something was published after the change");
-  assert.deepEqual(seen.filter((s) => s.at >= downAt && isUsable(s.data.status)), []);
-  assert.equal(seen.at(-1)!.data.status.kind, "down");
-});
+const T = { timeout: 30_000 };
 
-test("down during a later poll, rows already shown: the old rows never come back under a usable status", async () => {
-  epoch = 1;
-  const { fake, seen, end } = drive(10, 50);
-  while (seen.length < 1) await sleep(5);
-  await sleep(70);
-  fake.setStatus({ kind: "down" });
-  const downAt = performance.now();
-  await sleep(250);
-  end();
-  assert.deepEqual(seen.filter((s) => s.at >= downAt && (isUsable(s.data.status) || names(s.data).length > 0)), []);
-});
+test("down during the first load: the late reply never puts a usable status back while the client is down", T, () =>
+  withDriver(15, 60_000, async ({ fake, seen }) => {
+    epoch = 1;
+    await until(() => fake.calls.length >= 1, "the first call");
+    assert.equal(seen.length, 0, "the first load is still in flight");
+    fake.setStatus({ kind: "down" });
+    const downAt = performance.now();
+    await until(() => after(seen, downAt).some((s) => s.data.snapshot !== undefined), "the down read");
+    await sleep(SETTLE_MS);
+    assert.deepEqual(after(seen, downAt).filter((s) => isUsable(s.data.status)), []);
+    assert.equal(seen.at(-1)!.data.status.kind, "down");
+  }));
 
-test("ready, down, ready during one poll: a fresh home after the reconnect holds only rows read after it", async () => {
-  epoch = 1;
-  const { fake, seen, end } = drive(15);
-  await sleep(20);
-  fake.setStatus({ kind: "down" });
-  epoch = 2;
-  fake.setStatus({ kind: "ready" });
-  const reconnectAt = performance.now();
-  await sleep(400);
-  end();
-  const shown = seen.filter((s) => s.at >= reconnectAt && s.data.snapshot !== undefined);
-  assert.ok(shown.length > 0, "the new connection was read");
-  for (const s of shown) assert.deepEqual(names(s.data), ["billing-epoch-2"]);
-  assert.equal(seen.at(-1)!.data.snapshot?.staleError, undefined);
-});
+test("down during a later poll, rows already shown: the old rows never come back under a usable status", T, () =>
+  withDriver(10, 30, async ({ fake, seen }) => {
+    epoch = 1;
+    await until(() => names(seen.at(-1)?.data ?? { status: { kind: "down" }, snapshot: undefined }).length > 0, "the first rows");
+    const firstLoad = fake.calls.length;
+    await until(() => fake.calls.length > firstLoad, "the second poll's first call");
+    fake.setStatus({ kind: "down" });
+    const downAt = performance.now();
+    await until(() => after(seen, downAt).some((s) => s.data.snapshot !== undefined), "the down read");
+    await sleep(SETTLE_MS);
+    assert.deepEqual(after(seen, downAt).filter((s) => isUsable(s.data.status) || names(s.data).length > 0), []);
+  }));
 
-test("a reconnect whose first read fails does not bring back the previous connection's rows, stale or not", async () => {
-  epoch = 1;
-  const { fake, seen, end } = drive(2);
-  await sleep(150);
-  assert.deepEqual(names(seen.at(-1)!.data), ["billing-epoch-1"]);
-  fake.setStatus({ kind: "down" });
-  epoch = 2;
-  fake.setFailure("axis.projects/1 list", "E_TIMEOUT");
-  fake.setStatus({ kind: "ready" });
-  await sleep(150);
-  end();
-  const last = seen.at(-1)!.data;
-  assert.equal(last.snapshot?.staleError, "E_TIMEOUT");
-  assert.deepEqual(names(last), []);
-});
+test("ready, down, ready during one poll: a fresh home after the reconnect holds only rows read after it", T, () =>
+  withDriver(15, 60_000, async ({ fake, seen }) => {
+    epoch = 1;
+    await until(() => fake.calls.length >= 1, "the first call");
+    fake.setStatus({ kind: "down" });
+    epoch = 2;
+    fake.setStatus({ kind: "ready" });
+    const reconnectAt = performance.now();
+    await until(() => after(seen, reconnectAt).some((s) => s.data.snapshot !== undefined && s.data.snapshot.staleError === undefined), "a fresh read of the new connection");
+    await sleep(SETTLE_MS);
+    for (const s of after(seen, reconnectAt).filter((x) => x.data.snapshot !== undefined)) assert.deepEqual(names(s.data), ["billing-epoch-2"]);
+  }));
 
-test("disposing during a load publishes nothing afterwards and asks the daemon nothing more", async () => {
+test("a reconnect whose first read fails does not bring back the previous connection's rows, stale or not", T, () =>
+  withDriver(2, 60_000, async ({ fake, seen }) => {
+    epoch = 1;
+    await until(() => names(seen.at(-1)?.data ?? { status: { kind: "down" }, snapshot: undefined }).includes("billing-epoch-1"), "the first rows");
+    fake.setStatus({ kind: "down" });
+    epoch = 2;
+    fake.setFailure("axis.projects/1 list", "E_TIMEOUT");
+    fake.setStatus({ kind: "ready" });
+    const at = performance.now();
+    await until(() => after(seen, at).some((s) => s.data.snapshot?.staleError === "E_TIMEOUT"), "the failed read");
+    const last = seen.at(-1)!.data;
+    assert.equal(last.snapshot?.staleError, "E_TIMEOUT");
+    assert.deepEqual(names(last), []);
+  }));
+
+test("disposing during a load publishes nothing afterwards and asks the daemon nothing more", T, async () => {
   epoch = 1;
   const { fake, seen, stop } = drive(10);
-  await sleep(15);
-  const published = seen.length;
-  stop();
-  const calls = fake.calls.length;
-  await sleep(300);
-  assert.equal(seen.length, published, "nothing published after dispose");
-  assert.equal(fake.calls.length, calls, "no call after dispose");
-  fake.dispose();
+  try {
+    await until(() => fake.calls.length >= 1, "the first call");
+    const published = seen.length;
+    stop();
+    const calls = fake.calls.length;
+    await sleep(SETTLE_MS * 3);
+    assert.equal(seen.length, published, "nothing published after dispose");
+    assert.equal(fake.calls.length, calls, "no call after dispose");
+  } finally {
+    stop();
+    fake.dispose();
+  }
 });
 
-test("a status change cancels the old generation's load: it asks nothing more, only the new load reads", async () => {
+test("a status change cancels the old generation's load: it asks nothing more, only the new load reads", T, async () => {
   epoch = 1;
-  const whole = drive(0);
-  while (whole.seen.length < 1) await sleep(2);
-  const perLoad = whole.fake.calls.length;
-  whole.end();
+  let perLoad = 0;
+  await withDriver(0, 60_000, async ({ fake, seen }) => {
+    await until(() => seen.some((s) => s.data.snapshot !== undefined), "one whole load");
+    perLoad = fake.calls.length;
+  });
   assert.ok(perLoad >= 6, `${perLoad} calls in one load`);
-  const { fake, seen, end } = drive(15);
-  await sleep(20); // the second call of the first load is in flight
-  fake.setStatus({ kind: "ready" });
-  const atChange = fake.calls.length;
-  const published = seen.length;
-  while (seen.length === published || seen.at(-1)!.data.snapshot === undefined) await sleep(5);
-  const used = fake.calls.length - atChange;
-  end();
-  assert.equal(used, perLoad, `the calls after the change are one new load (${perLoad}), not the rest of the old one too (${used})`);
+  await withDriver(15, 60_000, async ({ fake, seen }) => {
+    await until(() => fake.calls.length >= 2, "the second call of the first load");
+    fake.setStatus({ kind: "ready" });
+    const atChange = fake.calls.length;
+    const at = performance.now();
+    await until(() => after(seen, at).some((s) => s.data.snapshot !== undefined), "the new load");
+    const used = fake.calls.length - atChange;
+    assert.equal(used, perLoad, `the calls after the change are one new load (${perLoad}), not the rest of the old one too (${used})`);
+  });
 });
 
-test("a status change publishes the new status at once with no snapshot", async () => {
-  epoch = 1;
-  const { fake, seen, end } = drive(2);
-  await sleep(100);
-  fake.setStatus({ kind: "degraded" } as AxisDaemonStatus);
-  const now = seen.at(-1)!;
-  assert.equal(now.data.status.kind, "degraded");
-  assert.equal(now.data.snapshot, undefined);
-  end();
-});
+test("a status change publishes the new status at once with no snapshot", T, () =>
+  withDriver(2, 60_000, async ({ fake, seen }) => {
+    epoch = 1;
+    await until(() => seen.some((s) => s.data.snapshot !== undefined), "the first read");
+    fake.setStatus({ kind: "degraded" } as AxisDaemonStatus);
+    const now = seen.at(-1)!;
+    assert.equal(now.data.status.kind, "degraded");
+    assert.equal(now.data.snapshot, undefined);
+  }));
