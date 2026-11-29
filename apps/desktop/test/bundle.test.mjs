@@ -49,9 +49,11 @@ test("the page has a strict CSP: nothing by default, scripts and styles from the
 
 // OS-3.1: main reaches the daemon host only through its narrow `./main` subpath. The budget is on the code esbuild emits for main's
 // inputs (the metafile's bytesInOutput), not the file size, which also holds a path comment per module and so grows with the
-// checkout's depth. Measured at 1,122,574 bytes when this was set (zod is about 751 KB of it, needed for the control messages); the
-// budget leaves about 5% headroom and fails when exceeded.
-export const MAIN_BUNDLE_BUDGET = 1_180_000;
+// checkout's depth. Measured at 1,122,574 bytes when this was first set (zod is about 751 KB of it, needed for the control messages);
+// the budget leaves about 5% headroom and fails when exceeded. OS-3.2b: measured at 1,181,150 bytes (zod 814,051; @axis/protocol
+// 183,343; @axis/daemon-host 81,720; main's own code 54,980, of which the smoke probes, loaded only in an unpackaged smoke run, are
+// about 7.9 KB), so the budget is raised to keep the same headroom.
+export const MAIN_BUNDLE_BUDGET = 1_240_000;
 const MAIN_DAEMON_HOST_INPUTS = [
   "src/control/messages.js",
   "src/control/secrets-messages.js",

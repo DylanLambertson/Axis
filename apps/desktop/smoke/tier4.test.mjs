@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { appDir } from "../scripts/bundle.mjs";
 
@@ -42,6 +42,15 @@ function run(variant) {
   }
 }
 
+/** The keyring cases run only inside an isolated session, never against the developer's own bus or keyring files. */
+function isolated() {
+  const bus = process.env.DBUS_SESSION_BUS_ADDRESS ?? "";
+  assert.ok(bus !== "" && !bus.includes("/run/user/"), "refusing: run only inside an isolated dbus-run-session, never on the user's own session bus");
+  assert.equal(process.env.XDG_CURRENT_DESKTOP, "GNOME", "needs XDG_CURRENT_DESKTOP=GNOME (without it Electron picks basic_text)");
+  const data = process.env.XDG_DATA_HOME ?? "";
+  assert.ok(data !== "" && !data.startsWith(join(userInfo().homedir, ".local")), "refusing: XDG_DATA_HOME must be a throwaway directory, never under the user's real ~/.local");
+}
+
 const common = (r) => {
   assert.ok(r.start, `no probe report\n${r.out}`);
   console.log(`tier4 backend: ${r.start.backend}`);
@@ -59,6 +68,7 @@ const common = (r) => {
 
 test("E2: a reload ends the dialog's lifetime: aborted, refused, and the switch never turned on", { skip }, () => {
   assert.ok(process.env.DISPLAY || process.env.WAYLAND_DISPLAY, "no display: run under xvfb-run");
+  isolated();
   const r = run("reload");
   common(r);
   assert.ok(r.end, `no final report\n${r.out}`);
@@ -68,6 +78,7 @@ test("E2: a reload ends the dialog's lifetime: aborted, refused, and the switch 
 
 test("E1: closing the window cancels its dialog, and main quits cleanly", { skip }, () => {
   assert.ok(process.env.DISPLAY || process.env.WAYLAND_DISPLAY, "no display: run under xvfb-run");
+  isolated();
   const r = run("close");
   common(r);
   assert.equal(r.code, 0, `main quit cleanly\n${r.out}`);
