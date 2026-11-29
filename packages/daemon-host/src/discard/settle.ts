@@ -1,0 +1,124 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+// Startup and live settlement of the discard journal (DC-4c; docs/design/discard-hunks.md sections 9.1, 9.4 and 10.1). The
+// startup order:
+//   1. the backup store's sweep, which must end `done` (orphan blobs and temporary files gone); anything else leaves the
+//      discard methods unavailable and `ready()` false;
+//   2. every pending release completed from its recorded intent (deletion, then finalisation), no approval asked;
+//   3. every open operation settled: a pending file is `not_applied`, a replacing one `uncertain` with what its bytes were
+//      consistent with when observed, and the operation `reconciled` with its audit row.
+// A second start is a no-op. `ready()` is DC-4f's predicate: the sweep done, the store live (its lock held), and the
+// startup settlement complete.
+import type { Journal } from "@axis/journal";
+import type { BackupStore } from "../bindings/backup-store.js";
+import type { DiscardCore } from "./core.js";
+import { closed, discardError, unavailable } from "./errors.js";
+import type { DiscardRelease } from "./release.js";
+
+/**
+ * What a workspace file holds now: the content digest of its current bytes, or null when it is absent. The contract
+ * (DC-4e implements it): read through DC-1a's anchored walk of the workspace, never following a link in any component,
+ * at the journal-private path, bounded by `signal`. A port that throws or does not answer in time makes the file
+ * `uncertain` with `neither`: settlement never infers a write from a failed observation.
+ */
+export type ObservePort = (workspaceId: string, path: string, signal: AbortSignal) => Promise<string | null>;
+
+export interface DiscardSettlementDeps {
+  readonly journal: Pick<Journal, "discardReads">;
+  readonly store: Pick<BackupStore, "sweep" | "sweepState" | "live">;
+  readonly core: Pick<DiscardCore, "settle">;
+  readonly release: Pick<DiscardRelease, "completePending">;
+  readonly observe: ObservePort;
+  /** How long one observation may take before the file counts as `neither` (default 5000 ms). */
+  readonly observeTimeoutMs?: number;
+}
+
+export function createDiscardSettlement(deps: DiscardSettlementDeps) {
+  const { journal } = deps;
+  const timeout = deps.observeTimeoutMs ?? 5_000;
+  let settled = false;
+  let starting: Promise<void> | undefined;
+
+  /** One observation, bounded: a throw, a timeout or an odd answer is `neither`. */
+  const observeOne = async (workspaceId: string, path: string, before: string, after: string): Promise<"after" | "before" | "neither"> => {
+    const ac = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const late = new Promise<"late">((r) => {
+        timer = setTimeout(() => (ac.abort(), r("late")), timeout) as unknown as NodeJS.Timeout;
+      });
+      const got = await Promise.race([deps.observe(workspaceId, path, ac.signal), late]);
+      return got === after ? "after" : got === before ? "before" : "neither";
+    } catch {
+      return "neither";
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+
+  /** Settles one open operation: observations for its replacing files first (async), then one transaction. */
+  const settleOpen = async (operationId: string): Promise<void> => {
+    const d = journal.discardReads.detail(operationId);
+    if (d === undefined || d.operation.state !== "open") return;
+    const seen = new Map<string, "after" | "before" | "neither">();
+    for (const f of journal.discardReads.privateFiles(operationId)) {
+      if (f.state === "replacing") seen.set(f.fileId, await observeOne(d.operation.workspaceId, f.path, f.beforeDigest, f.afterDigest));
+    }
+    deps.core.settle(operationId, (fileId) => seen.get(fileId) ?? "neither");
+  };
+
+  /** Every unresolved operation matching `want`, oldest first, paging past the ones settled meanwhile. */
+  const each = async (want: (u: { release: string; state: string }) => boolean, fn: (id: string) => Promise<void>): Promise<void> => {
+    let after = 0;
+    for (;;) {
+      const page = journal.discardReads.unresolved({ afterSeq: after });
+      if (page.length === 0) return;
+      for (const u of page) if (want(u)) await fn(u.operationId);
+      after = page[page.length - 1]?.seq ?? after;
+    }
+  };
+
+  const run = async (signal: AbortSignal | undefined): Promise<void> => {
+    if (deps.store.sweepState() !== "done") {
+      await deps.store.sweep((op) => journal.discardReads.isLive(op), signal).catch(() => Promise.reject(unavailable()));
+    }
+    if (deps.store.sweepState() !== "done") throw unavailable();
+    await each((u) => u.release === "pending", (id) => deps.release.completePending(id));
+    await each((u) => u.state === "open", settleOpen);
+    settled = true;
+  };
+
+  return {
+    /** The startup settlement, in order; a second call (or a concurrent one) is the same settlement, then a no-op. */
+    async start(signal?: AbortSignal): Promise<void> {
+      if (settled) return;
+      starting ??= run(signal).catch((e: unknown) => {
+        starting = undefined; // a failed start may be retried (the sweep's own rule decides whether it can run again)
+        throw closed(e);
+      });
+      return starting;
+    },
+    /** DC-4f's predicate for serving the discard methods. */
+    ready(): boolean {
+      return settled && deps.store.sweepState() === "done" && deps.store.live();
+    },
+    /**
+     * Live settlement before admitting a discard, restore or release in `workspaceId` (section 10.1): its unresolved
+     * operation, if any, is busy while its call still runs in this process, and is otherwise settled now, as at startup.
+     */
+    async settleWorkspace(workspaceId: string, running: (operationId: string) => boolean): Promise<void> {
+      try {
+        if (!settled) throw unavailable();
+        // The newest operation: an unresolved one blocks every later operation of its workspace, and a release starts only
+        // when nothing else is unresolved, so the workspace's one unresolved operation is always its newest.
+        const latest = journal.discardReads.list(workspaceId, { limit: 1 }).items[0];
+        if (latest === undefined || (latest.state !== "open" && latest.release !== "pending")) return;
+        if (running(latest.operationId)) throw discardError("operation_busy");
+        if (latest.release === "pending") await deps.release.completePending(latest.operationId);
+        else await settleOpen(latest.operationId);
+      } catch (e) {
+        throw closed(e);
+      }
+    },
+  };
+}
+export type DiscardSettlement = ReturnType<typeof createDiscardSettlement>;

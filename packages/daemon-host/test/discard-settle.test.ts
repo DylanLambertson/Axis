@@ -1,0 +1,144 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+// Startup and live settlement of the discard journal (DC-4c; docs/design/discard-hunks.md sections 9.1, 9.4 and 10.1): the
+// sweep, then pending releases, then open operations; ready() only after all of it with the store live; a second start a
+// no-op; a failing or slow observation never reads as a write. Linux only.
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { AxisError, withTransaction } from "@axis/audit";
+import { STORE_DIR } from "../src/bindings/backup-store.js";
+import { createDiscardRelease } from "../src/discard/release.js";
+import { createDiscardSettlement, type ObservePort } from "../src/discard/settle.js";
+import { cleanup, coreRig, D, newDir, type CoreRig } from "./discard-core-rig.js";
+import { releaseLocks } from "./backup-store-lock.js";
+
+const skip = process.platform === "linux" ? false : "the backup store needs /proc/self/fd (Linux)";
+after(() => {
+  releaseLocks();
+  cleanup();
+});
+const reason = async (p: Promise<unknown>): Promise<string> => {
+  try {
+    await p;
+    return "ok";
+  } catch (e) {
+    assert.ok(e instanceof AxisError, String(e));
+    return String(e.detail["reason"] ?? e.code);
+  }
+};
+const blobs = (dir: string): string[] => readdirSync(join(dir, STORE_DIR)).filter((n) => n.endsWith(".blob"));
+const settlement = (r: CoreRig, observe: ObservePort, o: { observeTimeoutMs?: number } = {}): ReturnType<typeof createDiscardSettlement> => {
+  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store: r.store });
+  return createDiscardSettlement({ journal: r.journal, store: r.store, core: r.core, release, observe, ...o });
+};
+
+/** A data dir left by a "crash": an orphan blob, a discard whose release is pending, and an open discard mid-write. */
+async function crashed(): Promise<{ dir: string; workspace: string; pending: string; open: string; files: readonly string[] }> {
+  const dir = newDir();
+  const a = await coreRig(dir);
+  const p = await a.core.beginDiscard({ workspaceId: a.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "p", before: Buffer.from("p"), afterDigest: D("p2") }] });
+  a.core.settle(p.operationId, () => "after");
+  a.journal.discards.releaseIntent(p.operationId);
+  const b = await coreRig(dir, { store: a.store });
+  const o = await b.core.beginDiscard({ workspaceId: b.workspace, hunkCount: 1, secretFindingCount: 0, files: ["x", "y", "z"].map((n) => ({ path: `src/${n}`, before: Buffer.from(`${n}-before`), afterDigest: D(`${n}-after`) })) });
+  b.core.mark(o.operationId, o.fileIds[0] as string, "replacing");
+  b.core.mark(o.operationId, o.fileIds[1] as string, "replacing");
+  await a.store.put("ORPHAN" + "o".repeat(16), "f".repeat(22), Buffer.from("orphan"));
+  await a.store.close();
+  releaseLocks();
+  return { dir, workspace: b.workspace, pending: p.operationId, open: o.operationId, files: o.fileIds };
+}
+
+test("startup: the sweep, then the pending release, then the open operation; ready() only after; a second start changes nothing", { skip }, async () => {
+  const c = await crashed();
+  const r = await coreRig(c.dir, { workspace: c.workspace });
+  const seen: string[] = [];
+  const s = settlement(r, async (_w, path) => (seen.push(path), path === "src/x" ? D("x-after") : D("y-before")));
+  assert.equal(s.ready(), false);
+  await s.start();
+  assert.equal(s.ready(), true);
+  assert.equal(r.store.sweepState(), "done");
+  assert.ok(!blobs(c.dir).some((n) => n.startsWith("ORPHAN")), "the orphan swept");
+  assert.equal(r.journal.discardReads.detail(c.pending)?.operation.release, "done", "the pending release completed");
+  const d = r.journal.discardReads.detail(c.open);
+  assert.equal(d?.operation.state, "reconciled");
+  const byId = new Map(d?.files.map((f) => [f.fileId, f]));
+  assert.deepEqual([byId.get(c.files[0] as string)?.consistentWith, byId.get(c.files[1] as string)?.consistentWith, byId.get(c.files[2] as string)?.state], ["after", "before", "not_applied"]);
+  assert.deepEqual(seen.sort(), ["src/x", "src/y"], "only replacing files are observed");
+  const rows = r.rows().length;
+  await s.start();
+  assert.equal(r.rows().length, rows, "a second start writes nothing");
+  await r.store.close();
+  assert.equal(s.ready(), false, "a closed store is not ready");
+});
+
+test("a restart after a restart is a no-op: settled state and audit rows are those of the first", { skip }, async () => {
+  const c = await crashed();
+  const first = await coreRig(c.dir, { workspace: c.workspace });
+  await settlement(first, async () => null).start();
+  const rows = first.rows().length;
+  await first.store.close();
+  releaseLocks();
+  const second = await coreRig(c.dir, { workspace: c.workspace });
+  const s2 = settlement(second, async () => {
+    throw new Error("not called: nothing is left to observe");
+  });
+  await s2.start();
+  assert.equal(s2.ready(), true);
+  assert.equal(second.rows().length, rows);
+});
+
+test("a failing or slow observation makes the file uncertain as neither, never written", { skip }, async () => {
+  for (const port of ["throws", "slow"] as const) {
+    const c = await crashed();
+    const r = await coreRig(c.dir, { workspace: c.workspace });
+    const s = settlement(r, port === "throws" ? async () => Promise.reject(new Error("EIO")) : () => new Promise(() => undefined), { observeTimeoutMs: 50 });
+    await s.start();
+    const files = r.journal.discardReads.detail(c.open)?.files ?? [];
+    const replaced = files.filter((f) => f.fileId === c.files[0] || f.fileId === c.files[1]);
+    assert.deepEqual(replaced.map((f) => [f.state, f.consistentWith]), [["uncertain", "neither"], ["uncertain", "neither"]].slice(0, replaced.length), port);
+    await r.store.close();
+    releaseLocks();
+  }
+});
+
+test("a sweep that cannot end done leaves the methods unavailable and ready() false", { skip }, async () => {
+  const c = await crashed();
+  const r = await coreRig(c.dir, { workspace: c.workspace });
+  const s = createDiscardSettlement({
+    journal: r.journal, core: r.core, observe: async () => null,
+    release: createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store: r.store }),
+    store: { sweep: () => Promise.reject(Object.assign(new Error("x"), { name: "StoreRefusal" })), sweepState: () => "failed", live: () => true },
+  });
+  assert.equal(await reason(s.start()), "E_UNAVAILABLE");
+  assert.equal(s.ready(), false);
+  assert.equal(r.journal.discardReads.detail(c.open)?.operation.state, "open", "nothing settled before the sweep");
+  assert.equal(await reason(s.settleWorkspace(c.workspace, () => false)), "E_UNAVAILABLE");
+});
+
+test("live settlement: a running call is busy; an ended one is settled now, as at startup", { skip }, async () => {
+  const r = await coreRig();
+  const s = settlement(r, async () => null);
+  await s.start();
+  const o = await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("a"), afterDigest: D("b") }] });
+  assert.equal(await reason(s.settleWorkspace(r.workspace, (id) => id === o.operationId)), "operation_busy");
+  assert.equal(r.journal.discardReads.detail(o.operationId)?.operation.state, "open");
+  await s.settleWorkspace(r.workspace, () => false);
+  assert.equal(r.journal.discardReads.detail(o.operationId)?.operation.state, "reconciled");
+  await s.settleWorkspace(r.workspace, () => false); // nothing unresolved: a no-op
+});
+
+test("a sweep that returns without ending done, or a settlement that fails, leaves ready() false and nothing settled first", { skip }, async () => {
+  const c = await crashed();
+  const r = await coreRig(c.dir, { workspace: c.workspace });
+  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store: r.store });
+  const cancelled = createDiscardSettlement({ journal: r.journal, core: r.core, observe: async () => null, release, store: { sweep: async () => ({ removed: 0 }), sweepState: () => "cancelled", live: () => true } });
+  assert.equal(await reason(cancelled.start()), "E_UNAVAILABLE");
+  assert.equal(r.journal.discardReads.detail(c.open)?.operation.state, "open", "nothing settled when the sweep did not end done");
+  assert.equal(r.journal.discardReads.detail(c.pending)?.operation.release, "pending");
+  const failing = createDiscardSettlement({ journal: r.journal, core: r.core, observe: async () => null, store: r.store, release: { completePending: () => Promise.reject(new Error("EIO")) } });
+  assert.equal(await reason(failing.start()), "E_INTERNAL");
+  assert.equal(r.store.sweepState(), "done");
+  assert.equal(failing.ready(), false, "the sweep done and the store live, but the settlement did not complete");
+});
