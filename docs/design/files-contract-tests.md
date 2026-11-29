@@ -36,6 +36,12 @@ Real files throughout, with the swap seams `@axis/broker` already has for interl
     of repository B; separately, its `.git` is retargeted to B. Both are refused before any successful reply. An unchanged
     workspace of an untrusted but bound project stays readable;
   - `.git` retargeted (replaced by a gitdir file or a symlink, or another `commondir`) is refused;
+  - B's linked worktree at the workspace path with its `.git` naming A's admin path, while A's `worktrees` is a link to
+    B's: refused (the link is never followed, and the admin descriptor's path and `dev:ino` must be A's);
+  - a plain directory whose `.git` borrows another workspace's admin directory: refused by the `gitdir` back-pointer;
+  - an oversized `commondir` (over 4 KiB of trailing blanks) is refused, whatever trimming would leave;
+  - one project holds at most 8 of the 32 call slots, the 33rd call opens nothing, and an aborted call refuses
+    `E_UNAVAILABLE` while still settling what it opened;
   - an untrusted, unchanged, bound project is readable, and its trust row is not touched;
   - a legacy unbound row is refused;
   - a workspace root reached through a symlinked parent at registration, then that root or parent replaced;
@@ -145,7 +151,9 @@ Real files throughout, with the swap seams `@axis/broker` already has for interl
   - admission tied to the trust flag (the untrusted-unchanged test fails);
   - a cursor key truncated to fit, or one refusal for both cursor mismatches;
   - the 510-byte key and 768-character cursor caps restored (the macOS case fails);
-  - workspace admission without the membership comparison (the cross-project fixture fails);
+  - workspace admission without the membership comparison (the cross-project fixture fails); `worktrees` opened by a
+    following lookup together with the admin path check removed (the linked-`worktrees` fixture fails); the back-pointer
+    check removed (the borrowed-admin fixture fails);
   - a broker call that resolves by path instead of through the anchor (the swap-and-restore fixture fails on Linux), once
     for each fallback: the followed symlink's target, the open's parent and name, and the after-open checks;
   - descriptor cleanup removed on each exit path; a close before settlement; the slot released before settlement; a late
