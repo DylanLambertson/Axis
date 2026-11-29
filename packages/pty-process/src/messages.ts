@@ -113,6 +113,11 @@ export const controlRequest = z.discriminatedUnion("t", [
   z.object({ t: z.literal("grant"), conn: id }).merge(term).strict(),
   /** DC-3a: ends every data connection's access to one terminal for good (its grant, its owner, and any later grant). */
   z.object({ t: z.literal("revoke") }).merge(term).strict(),
+  /**
+   * DC-3b (terminal-data-broker.md section 5): retires one data connection name for good, whether or not its port has arrived: a
+   * later `pty-data` under it is refused, every grant naming it is cleared, and its served channel, if any, is closed.
+   */
+  z.object({ t: z.literal("drop-conn"), conn: id }).strict(),
   exec,
   hook,
   push,
@@ -144,6 +149,24 @@ export const controlReply = z.discriminatedUnion("t", [
   z.object({ t: z.literal("input-refused"), term: id }).strict(),
 ]);
 export type ControlReply = z.infer<typeof controlReply>;
+
+/** At most this many names in one `conns` report (the service's default lifetime name budget). */
+export const MAX_REPORTED_CONNS = 65536;
+export const CONN_REFUSALS = ["reused", "retired", "exhausted"] as const;
+
+/**
+ * DC-3b (terminal-data-broker.md sections 2 and 5.1): pty process to daemon, on the control channel, a separate union so the spawn
+ * client's handling is unchanged. One answer for every `pty-data` hand-over (served, or refused and closed); a served channel that
+ * closed on its own; and, first on every new control channel, the names of the open data channels, so a report lost with an old
+ * channel is reconciled.
+ */
+export const connReply = z.discriminatedUnion("t", [
+  z.object({ t: z.literal("conn-served"), conn: id }).strict(),
+  z.object({ t: z.literal("conn-refused"), conn: id, code: z.enum(CONN_REFUSALS) }).strict(),
+  z.object({ t: z.literal("conn-closed"), conn: id }).strict(),
+  z.object({ t: z.literal("conns"), live: z.array(id).max(MAX_REPORTED_CONNS) }).strict(),
+]);
+export type ConnReply = z.infer<typeof connReply>;
 
 /**
  * Pty process to daemon for `exec` and `scratch-*` (a separate union so the spawn client's handling is unchanged). Exec output

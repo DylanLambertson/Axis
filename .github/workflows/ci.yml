@@ -412,6 +412,8 @@ jobs:
         run: node scripts/mutation/os-3b.mjs "$PWD"
       - name: The project actions, main side (OS-3b)
         run: node scripts/mutation/os-3b-main.mjs "$PWD"
+      - name: No tasks dialog for a call the handler will refuse
+        run: node scripts/mutation/tasks-confirm.mjs "$PWD"
 
   workflow-lint:
     name: Workflow lint
