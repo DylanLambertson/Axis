@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 import { constants, realpath as realpathCb } from "node:fs";
-import { link as linkP, lstat as lstatP, open as openP, readlink, rename as renameP, unlink as unlinkP } from "node:fs/promises";
+import { link as linkP, lstat as lstatP, open as openP, opendir, readlink, rename as renameP, unlink as unlinkP } from "node:fs/promises";
 
 export type FileKind = "file" | "dir" | "symlink" | "other";
 export interface FileStat {
@@ -31,6 +31,24 @@ export interface BrokerFile {
   close(): Promise<void>;
 }
 
+/** One entry of a directory, as the kernel returned its name (raw bytes on POSIX: a name need not be UTF-8). */
+export interface DirEntryName {
+  readonly raw: Buffer;
+}
+
+/** An open directory (DC-1a). Enumeration and child metadata go through the descriptor where the platform allows (Linux). */
+export interface BrokerDir {
+  stat(): Promise<FileStat>;
+  fdPath(): Promise<string | undefined>;
+  /** The names, in the kernel's order, through the descriptor on Linux. The caller bounds how many it takes. */
+  names(): AsyncIterable<DirEntryName>;
+  /** `/proc/self/fd/<fd>` of this handle on Linux: the base of a one-name, kernel-resolved lookup in this directory. */
+  childBase(): string | undefined;
+  /** `lstat` of a child, never following it: through the descriptor on Linux, by path elsewhere. */
+  lstatChild(raw: Buffer): Promise<FileStat>;
+  close(): Promise<void>;
+}
+
 /** The file system as the containment code sees it. Tests wrap it to interleave a swap between check and use. */
 export interface BrokerFs {
   realpath(path: string): Promise<string>;
@@ -41,6 +59,10 @@ export interface BrokerFs {
   /** A new name for an existing file; fails `EEXIST` when `to` exists (the atomic no-clobber create). */
   link?(existing: string, to: string): Promise<void>;
   unlink?(path: string): Promise<void>;
+  /** The text of a symlink, never followed (DC-1a's walk reads a link one name at a time). */
+  readlink?(path: string): Promise<string>;
+  /** Opens a directory `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` (DC-1a). A file system without it cannot list (`fs-error`). */
+  openDir?(path: string): Promise<BrokerDir>;
 }
 
 type Stats = { dev: bigint; ino: bigint; mode: bigint; nlink: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean };
@@ -52,6 +74,7 @@ function toStat(s: Stats): FileStat {
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const NONBLOCK = constants.O_NONBLOCK ?? 0;
+const DIRECTORY = constants.O_DIRECTORY ?? 0;
 
 function flagsFor(mode: OpenMode): number {
   switch (mode) {
@@ -74,6 +97,39 @@ export const nodeBrokerFs: BrokerFs = {
   rename: (from, to) => renameP(from, to),
   link: (existing, to) => linkP(existing, to),
   unlink: (p) => unlinkP(p),
+  readlink: (p) => readlink(p),
+  async openDir(p) {
+    const fh = await openP(p, constants.O_RDONLY | DIRECTORY | NOFOLLOW);
+    const linux = process.platform === "linux";
+    const base = (): string => (linux ? `/proc/self/fd/${fh.fd}` : p);
+    const child = (raw: Buffer): Buffer => Buffer.concat([Buffer.from(`${base()}/`), raw]);
+    return {
+      async stat() {
+        return toStat((await fh.stat({ bigint: true })) as unknown as Stats);
+      },
+      childBase: () => (linux ? `/proc/self/fd/${fh.fd}` : undefined),
+      async fdPath() {
+        if (!linux) return undefined;
+        try {
+          return await readlink(`/proc/self/fd/${fh.fd}`);
+        } catch {
+          return undefined;
+        }
+      },
+      async *names() {
+        const dir = await opendir(base(), { encoding: "buffer", bufferSize: 64 } as unknown as Parameters<typeof opendir>[1]);
+        try {
+          for await (const d of dir) yield { raw: (d as unknown as { name: Buffer }).name };
+        } finally {
+          await dir.close().catch(() => undefined);
+        }
+      },
+      async lstatChild(raw) {
+        return toStat((await lstatP(child(raw), { bigint: true })) as unknown as Stats);
+      },
+      close: () => fh.close(),
+    };
+  },
   async lstat(p) {
     return toStat((await lstatP(p, { bigint: true })) as unknown as Stats);
   },
