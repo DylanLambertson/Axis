@@ -146,6 +146,9 @@ export function scanPortReach(file, text) {
       if (key.name === "axis") flag(n, "the preload's axis global");
       else if (key.computed) flag(n, "a computed key on the global object");
     }
+    // A computed key on the page's other objects: `document["default" + "View"]` would reach the global by a name built at
+    // run time. A member read on them by name stays allowed.
+    if (key?.computed === true && (PAGE_OBJECTS.has(nameOf(unwrap(n.expression)) ?? "") || keyOf(unwrap(n.expression))?.name === "ownerDocument")) flag(n, "a computed key on document, navigator, location or ownerDocument");
     if (free(n, "axis")) flag(n, "the preload's axis global, bare");
     if (ts.isCallExpression(n)) {
       const callee = unwrap(n.expression);

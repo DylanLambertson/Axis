@@ -77,11 +77,32 @@ test("daemon calls: the allow-list match is exact: a prefix, a longer name, anot
   assert.throws(() => scanDaemonCalls(API, "", CORE, { allowed: Object.freeze(["axis.agents"]) }), /frozen list of exact/, "a pair without a method");
 });
 
+/** The files among `files` that import or re-export the bridge (any relative specifier resolving to it, with or without .js). */
+function bridgeImporters(files, text = read) {
+  const target = PORT_MODULES[0].replace(/\.ts$/, "");
+  return files.filter((f) => {
+    const dir = f.split("/").slice(0, -1).join("/");
+    return [...text(f).matchAll(/\b(?:import|export)\b[^;"']*?["']([^"']+)["']|import\(\s*["']([^"']+)["']/g)].some((m) => {
+      const spec = m[1] ?? m[2];
+      if (!spec.startsWith(".")) return false;
+      const parts = [];
+      for (const s of `${dir}/${spec}`.split("/")) {
+        if (s === "..") parts.pop();
+        else if (s !== ".") parts.push(s);
+      }
+      return parts.join("/").replace(/\.(js|ts)$/, "") === target;
+    });
+  });
+}
+
 test("R1 and R4: no file but the one bridge reaches the preload global or a message port; none reaches the network or a navigation", () => {
   assert.deepEqual([...PORT_MODULES], ["apps/desktop/renderer/data/bridge.ts"], "exactly one bridge file: the connect path extends it, with review");
   assert.ok(FILES.includes(PORT_MODULES[0]), "the bridge file exists and is walked");
   assert.notDeepEqual(scanPortReach(PORT_MODULES[0], read(PORT_MODULES[0])), [], "the bridge does reach the preload (so its exemption is not vacuous)");
   assert.deepEqual(scanSinks(PORT_MODULES[0], read(PORT_MODULES[0])), [], "the bridge is still held to R2");
+  assert.deepEqual(bridgeImporters(FILES), ["apps/desktop/renderer/main.tsx"], "only the renderer entry imports the bridge: any other importer could send main a bare request");
+  assert.deepEqual(bridgeImporters(["apps/desktop/renderer/App.tsx"], () => 'import { preloadProjectClient } from "./data/bridge.js";\n'), ["apps/desktop/renderer/App.tsx"], "the importer check sees an import");
+  assert.deepEqual(bridgeImporters(["apps/desktop/renderer/home/HomeScreen.tsx"], () => 'export * from "../data/bridge";\n'), ["apps/desktop/renderer/home/HomeScreen.tsx"], "and a re-export");
   assert.deepEqual(FILES.filter((f) => !PORT_MODULES.includes(f)).flatMap((f) => scanPortReach(f, read(f))), []);
 });
 

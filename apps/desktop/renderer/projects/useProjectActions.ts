@@ -7,8 +7,8 @@
 // project id (one of the last snapshot's projects), then `trust` or `untrust`, sent only when `open` answered `opened`.
 // Main checks the binding again before any dialog; the renderer's part is the order.
 
-import { useCallback, useState } from "react";
-import { ownProjectSentence, type AxisOwnProjectClient, type AxisOwnProjectOutcome, type IAxisSnapshot } from "@axis/shell-core";
+import { useMemo, useRef, useState } from "react";
+import { ownProjectSentence, type AxisOwnProjectClient, type AxisOwnProjectResult, type IAxisSnapshot } from "@axis/shell-core";
 
 export type ProjectAsk = "add" | "trust" | "untrust";
 
@@ -16,7 +16,7 @@ export type ProjectAsk = "add" | "trust" | "untrust";
 export const knownProjects = (snapshot: IAxisSnapshot | undefined): ReadonlySet<string> => new Set((snapshot?.projects ?? []).map((p) => p.id));
 
 /** Runs one ask and answers the outcome the user hears. */
-export async function runProjectAction(client: AxisOwnProjectClient, ask: ProjectAsk, projectId: string | undefined, known: ReadonlySet<string>): Promise<AxisOwnProjectOutcome> {
+export async function runProjectAction(client: AxisOwnProjectClient, ask: ProjectAsk, projectId: string | undefined, known: ReadonlySet<string>): Promise<AxisOwnProjectResult> {
   if (ask === "add") return (await client.run("add")).outcome;
   if (projectId === undefined) return "refused";
   const opened = await client.run("open", projectId, known);
@@ -26,26 +26,72 @@ export async function runProjectAction(client: AxisOwnProjectClient, ask: Projec
 
 export interface IProjectActions {
   readonly busy: boolean;
-  /** The last outcome's sentence, shown and announced; undefined before the first. */
+  /** The last outcome's sentence, shown and announced; undefined before the first, at each new start and after a route change. */
   readonly message: string | undefined;
   run(ask: ProjectAsk, projectId?: string): void;
 }
 
-/** The actions, or undefined when there is no bridge (the production page before main serves it, a test) . */
-export function useProjectActions(client: AxisOwnProjectClient | undefined, snapshot: IAxisSnapshot | undefined, reload: () => void): IProjectActions | undefined {
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | undefined>(undefined);
-  const run = useCallback(
-    (ask: ProjectAsk, projectId?: string) => {
-      if (client === undefined || busy) return;
-      setBusy(true);
-      void runProjectAction(client, ask, projectId, knownProjects(snapshot)).then((outcome) => {
-        setMessage(ownProjectSentence(outcome));
-        setBusy(false);
-        reload();
-      });
-    },
-    [client, busy, snapshot, reload],
+/**
+ * The actions' state, outside React so it is tested as is: one action at a time (a second click while one runs does
+ * nothing), the message cleared at the start of each (so the same outcome twice is announced twice), the closed sentence
+ * when it ends, then a reload of the snapshot. A failure anywhere ends as `unavailable`, never a stuck busy state.
+ */
+export class ProjectActions implements IProjectActions {
+  private running = false;
+  private text: string | undefined;
+
+  constructor(
+    private readonly client: AxisOwnProjectClient,
+    private readonly snapshot: () => IAxisSnapshot | undefined,
+    private readonly reload: () => void,
+    private readonly changed: () => void,
+  ) {}
+
+  get busy(): boolean {
+    return this.running;
+  }
+
+  get message(): string | undefined {
+    return this.text;
+  }
+
+  run(ask: ProjectAsk, projectId?: string): void {
+    void this.ask(ask, projectId);
+  }
+
+  /** The same as `run`, answering when it has ended (for tests). */
+  async ask(ask: ProjectAsk, projectId?: string): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    this.text = undefined;
+    this.changed();
+    let outcome: AxisOwnProjectResult;
+    try {
+      outcome = await runProjectAction(this.client, ask, projectId, knownProjects(this.snapshot()));
+    } catch {
+      outcome = "unavailable";
+    }
+    this.text = ownProjectSentence(outcome);
+    this.running = false;
+    this.changed();
+    this.reload();
+  }
+
+  /** Forgets the last message (the route changed). */
+  clear(): void {
+    if (this.text === undefined) return;
+    this.text = undefined;
+    this.changed();
+  }
+}
+
+/** The actions for the screens, or undefined when there is no bridge (the production page before main serves it, a test). */
+export function useProjectActions(client: AxisOwnProjectClient | undefined, snapshot: IAxisSnapshot | undefined, reload: () => void): ProjectActions | undefined {
+  const [, setVersion] = useState(0);
+  const latest = useRef({ snapshot, reload });
+  latest.current = { snapshot, reload };
+  return useMemo(
+    () => (client === undefined ? undefined : new ProjectActions(client, () => latest.current.snapshot, () => latest.current.reload(), () => setVersion((v) => v + 1))),
+    [client],
   );
-  return client === undefined ? undefined : { busy, message, run };
 }

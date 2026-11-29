@@ -4,7 +4,7 @@
 
 import assert from 'node:assert';
 import { suite, test } from 'node:test';
-import { AXIS_OWN_PROJECT_NONCE, AXIS_OWN_PROJECT_OUTCOMES, AxisOwnProjectClient, ownProjectRequest, ownProjectSentence, readOwnProjectAnswer, type IAxisProjectTimers } from '../../src/projects/axisOwnProjectActions.js';
+import { AXIS_OWN_PROJECT_NONCE, AXIS_OWN_PROJECT_OUTCOMES, AXIS_OWN_PROJECT_TIMEOUT_MS, AxisOwnProjectClient, ownProjectRequest, ownProjectSentence, readOwnProjectAnswer, type IAxisProjectTimers } from '../../src/projects/axisOwnProjectActions.js';
 import { AxisFakeProjectBridge } from '../../src/testing/axisFakeProjectBridge.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../testing.js';
 
@@ -66,21 +66,38 @@ suite('Axis own project actions (OS-9)', () => {
 		client.dispose();
 	});
 
-	test('no answer within the bound is unavailable, and a late answer then settles nothing', async () => {
+	test('each action waits past main\'s own worst case; no answer then is no_answer (never "nothing changed"), and a late answer settles nothing', async () => {
+		assert.deepStrictEqual({ ...AXIS_OWN_PROJECT_TIMEOUT_MS }, { add: 720_000, trust: 150_000, untrust: 60_000, open: 60_000, status: 60_000 });
+		assert.ok(AXIS_OWN_PROJECT_TIMEOUT_MS.add > 10 * 60_000 + 90_000, 'past the picker cap and the add steps');
+		assert.ok(AXIS_OWN_PROJECT_TIMEOUT_MS.trust > 105_000, 'past describe, inspect, the dialog and the grant');
 		const timers = fakeTimers();
 		const { sent, answer, bridge } = handBridge();
-		const client = new AxisOwnProjectClient(bridge, bytes, timers, 90_000);
+		const client = new AxisOwnProjectClient(bridge, bytes, timers);
 		const pending = client.run('add');
-		timers.advance(89_999);
-		assert.strictEqual(client.busy, true);
+		timers.advance(AXIS_OWN_PROJECT_TIMEOUT_MS.add - 1);
+		assert.strictEqual(client.busy, true, 'a long browse in the picker is still waited for');
 		timers.advance(1);
-		assert.deepStrictEqual(await pending, { outcome: 'unavailable' });
+		assert.deepStrictEqual(await pending, { outcome: 'no_answer' });
+		assert.doesNotMatch(ownProjectSentence('no_answer'), /Nothing changed/);
 		answer({ nonce: (sent[0] as { nonce: string }).nonce, outcome: 'added' });
 		assert.strictEqual(client.busy, false);
+		const trust = client.run('trust');
+		timers.advance(AXIS_OWN_PROJECT_TIMEOUT_MS.trust);
+		assert.deepStrictEqual(await trust, { outcome: 'no_answer' }, 'trust has its own bound');
 		const second = client.run('status');
-		assert.strictEqual(sent.length, 2, 'the next action goes out');
+		assert.strictEqual(sent.length, 3, 'the next action goes out');
 		client.dispose();
 		assert.deepStrictEqual(await second, { outcome: 'unavailable' }, 'dispose settles what waits');
+		assert.deepStrictEqual(await client.run('add'), { outcome: 'unavailable' }, 'and refuses what comes after');
+		assert.strictEqual(sent.length, 3, 'nothing is sent after dispose');
+	});
+
+	test('a send that throws answers unavailable at once, without waiting for the bound', async () => {
+		const timers = fakeTimers();
+		const client = new AxisOwnProjectClient({ send: () => { throw new Error('preload gone'); }, onAnswer: () => () => {} }, bytes, timers);
+		assert.deepStrictEqual(await client.run('trust'), { outcome: 'unavailable' });
+		assert.strictEqual(client.busy, false);
+		client.dispose();
 	});
 
 	test('answers are read strictly: closed outcomes, closed keys, own data only, a project id only on the two status outcomes', () => {
@@ -96,6 +113,7 @@ suite('Axis own project actions (OS-9)', () => {
 			{ nonce: NONCE, get outcome() { runs++; return 'trusted'; } },
 			new Proxy({}, { ownKeys() { runs++; throw new Error('trap'); } }),
 			{ nonce: NONCE, outcome: 'trusted', [Symbol('s')]: 1 },
+			Object.assign(Object.create({ extra: 1 }), { nonce: NONCE, outcome: 'trusted' }),
 		];
 		for (const [i, b] of bad.entries()) {
 			assert.strictEqual(readOwnProjectAnswer(b), undefined, `bad answer ${i}`);

@@ -196,3 +196,17 @@ test("reload reads again now, and a reload during a load reads again right after
     fake.dispose();
   }
 });
+
+test("a reload after dispose reads nothing", T, async () => {
+  epoch = 1;
+  const fake = new AxisFakeDaemonClient(scenario, { latencyMs: 0 });
+  const driver = driveDaemonData(fake, () => {}, 60_000);
+  await until(() => fake.calls.length > 0, "the first read");
+  await sleep(SETTLE_MS);
+  driver();
+  const calls = fake.calls.length;
+  driver.reload();
+  await sleep(SETTLE_MS);
+  assert.equal(fake.calls.length, calls);
+  fake.dispose();
+});

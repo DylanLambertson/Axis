@@ -43,7 +43,7 @@ test("the renderer bundle carries no test or development code: nothing of @axis/
   assert.ok(existsSync(join(appDir, "..", "..", "packages", "shell-core", "dist", "src", "testing", "axisFakeDaemon.js")), "the fake is built");
   assert.deepEqual(inputs.filter((i) => /shell-core\/(dist\/)?(src\/)?testing\//.test(i)), []);
   const js = readFileSync(join(out, "renderer", "renderer.js"), "utf8");
-  assert.doesNotMatch(js, /billing-service|AxisFakeDaemonClient/, "no recorded scenario or fake class text");
+  assert.doesNotMatch(js, /billing-service|AxisFakeDaemonClient|AxisFakeProjectBridge/, "no recorded scenario or fake class text");
 });
 
 test("the renderer bundle runs in strict mode: its first statement is the directive, so a plain function's this is undefined", () => {

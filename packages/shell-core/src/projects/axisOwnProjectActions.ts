@@ -20,8 +20,19 @@ export type AxisOwnProjectOutcome = (typeof AXIS_OWN_PROJECT_OUTCOMES)[number];
 /** The outcomes that carry the bound project's id. */
 const WITH_PROJECT: readonly AxisOwnProjectOutcome[] = ['status_trusted', 'status_read_only'];
 
-/** Main's dialogs live at most 60 s and its host requests 15 s each: past this the renderer stops waiting (`unavailable`). */
-export const AXIS_OWN_PROJECT_TIMEOUT_MS = 90_000;
+/**
+ * How long the renderer waits for main's answer, per action, above main's own worst case (own-shell-project-actions.md §4):
+ * `add` holds the folder picker up to 10 minutes, then inspects (15 s), asks (60 s) and registers (15 s); `trust` describes,
+ * inspects, asks and grants (15 + 15 + 60 + 15 s); the others make one host request (15 s). Past it the renderer says it has
+ * no answer yet (`no_answer`), never that nothing changed, and the caller reads the projects again.
+ */
+export const AXIS_OWN_PROJECT_TIMEOUT_MS: Readonly<Record<AxisOwnProjectAction, number>> = Object.freeze({
+	add: 12 * 60_000,
+	trust: 150_000,
+	untrust: 60_000,
+	open: 60_000,
+	status: 60_000,
+});
 /** The request nonce: 16 random bytes, base64url (22 characters; main's `REQUEST_NONCE` accepts it). */
 export const AXIS_OWN_PROJECT_NONCE = /^[A-Za-z0-9_-]{22}$/;
 
@@ -29,8 +40,11 @@ export type AxisOwnProjectRequest =
 	| { readonly nonce: string; readonly action: Exclude<AxisOwnProjectAction, 'open'> }
 	| { readonly nonce: string; readonly action: 'open'; readonly projectId: string };
 
+/** What the renderer itself may answer: main's outcomes, and `no_answer` when main did not answer in time. */
+export type AxisOwnProjectResult = AxisOwnProjectOutcome | 'no_answer';
+
 export interface IAxisOwnProjectAnswer {
-	readonly outcome: AxisOwnProjectOutcome;
+	readonly outcome: AxisOwnProjectResult;
 	/** Only on `status_trusted` and `status_read_only`. */
 	readonly projectId?: string;
 }
@@ -102,8 +116,9 @@ export function readOwnProjectAnswer(value: unknown): { readonly nonce: string; 
 }
 
 /** The sentence the polite status region announces for an outcome: from this closed table only. */
-export function ownProjectSentence(outcome: AxisOwnProjectOutcome): string {
+export function ownProjectSentence(outcome: AxisOwnProjectResult): string {
 	switch (outcome) {
+		case 'no_answer': return localize('axis.ownProject.noAnswer', "No answer from {0} yet. The project list is read again; it shows what is true.", BRAND.productName);
 		case 'added': return localize('axis.ownProject.added', "Added the repository. It is trusted to run.");
 		case 'added_read_only': return localize('axis.ownProject.addedReadOnly', "Added the repository read only.");
 		case 'trusted': return localize('axis.ownProject.trusted', "The repository is trusted to run.");
@@ -146,12 +161,13 @@ function base64url(bytes: Uint8Array): string {
 export class AxisOwnProjectClient {
 	private pending: { readonly nonce: string; readonly settle: (a: IAxisOwnProjectAnswer) => void } | undefined;
 	private readonly off: () => void;
+	private disposed = false;
 
 	constructor(
 		private readonly bridge: IAxisProjectBridge,
 		private readonly randomBytes: (n: number) => Uint8Array,
 		private readonly timers: IAxisProjectTimers = { setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: h => clearTimeout(h as ReturnType<typeof setTimeout>) },
-		private readonly timeoutMs = AXIS_OWN_PROJECT_TIMEOUT_MS,
+		private readonly timeoutMs: Readonly<Record<AxisOwnProjectAction, number>> = AXIS_OWN_PROJECT_TIMEOUT_MS,
 	) {
 		this.off = bridge.onAnswer(data => this.onAnswer(data));
 	}
@@ -167,6 +183,9 @@ export class AxisOwnProjectClient {
 	run(action: Exclude<AxisOwnProjectAction, 'open'>): Promise<IAxisOwnProjectAnswer>;
 	run(action: 'open', projectId: string, known: ReadonlySet<string>): Promise<IAxisOwnProjectAnswer>;
 	run(action: AxisOwnProjectAction, projectId?: string, known?: ReadonlySet<string>): Promise<IAxisOwnProjectAnswer> {
+		if (this.disposed) {
+			return Promise.resolve(Object.freeze({ outcome: 'unavailable' as const }));
+		}
 		if (this.pending !== undefined) {
 			return Promise.resolve(Object.freeze({ outcome: 'busy' as const }));
 		}
@@ -180,7 +199,7 @@ export class AxisOwnProjectClient {
 			return Promise.resolve(Object.freeze({ outcome: 'refused' as const }));
 		}
 		return new Promise(resolve => {
-			const timer = this.timers.setTimeout(() => settle(Object.freeze({ outcome: 'unavailable' as const })), this.timeoutMs);
+			const timer = this.timers.setTimeout(() => settle(Object.freeze({ outcome: 'no_answer' as const })), this.timeoutMs[action]);
 			const settle = (answer: IAxisOwnProjectAnswer) => {
 				if (this.pending?.nonce !== request.nonce) {
 					return;
@@ -199,6 +218,7 @@ export class AxisOwnProjectClient {
 	}
 
 	dispose(): void {
+		this.disposed = true;
 		this.off();
 		this.pending?.settle(Object.freeze({ outcome: 'unavailable' as const }));
 	}

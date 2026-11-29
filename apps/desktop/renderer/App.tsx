@@ -61,6 +61,8 @@ export function App(props: AppProps) {
   );
 
   const actions = useProjectActions(props.projects, snapshot, daemon.reload);
+  // A new page announces its own title: the last outcome's sentence is forgotten when the route changes.
+  useEffect(() => actions?.clear(), [route, actions]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;

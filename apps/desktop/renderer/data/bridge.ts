@@ -5,7 +5,9 @@
 // own, and whose channel is the project result channel. What it passes on is read strictly by @axis/shell-core's client
 // (readOwnProjectAnswer); nothing here reads or shows its text. The connect path (OS-3.2b) extends this file; it does not
 // add a second one.
-import type { AxisOwnProjectRequest, IAxisProjectBridge } from "@axis/shell-core";
+// Only the renderer entry (main.tsx) imports this file (pinned in test/packages/renderer-boundary.test.mjs): any other
+// importer could send main a bare request.
+import { AxisOwnProjectClient, type AxisOwnProjectRequest, type IAxisProjectBridge } from "@axis/shell-core";
 
 /** The channel the preload re-posts main's project answers on (apps/desktop/preload/preload.ts). */
 export const PROJECT_RESULT_CHANNEL = "axis:projectActionResult";
@@ -47,4 +49,10 @@ export function preloadProjectBridge(): IAxisProjectBridge | undefined {
       return () => window.removeEventListener("message", onMessage);
     },
   });
+}
+
+/** The project actions' client over the preload, each nonce 16 random bytes; undefined without a preload. */
+export function preloadProjectClient(): AxisOwnProjectClient | undefined {
+  const bridge = preloadProjectBridge();
+  return bridge === undefined ? undefined : new AxisOwnProjectClient(bridge, (n) => crypto.getRandomValues(new Uint8Array(n)));
 }

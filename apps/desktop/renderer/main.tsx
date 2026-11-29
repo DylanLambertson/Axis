@@ -3,10 +3,9 @@
 // handling and mounts the frame.
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { AxisOwnProjectClient } from "@axis/shell-core";
 import { CommandRegistry, cssVariables, windowTitle, type ThemeKind } from "@axis/ui";
 import { App } from "./App.js";
-import { preloadProjectBridge } from "./data/bridge.js";
+import { preloadProjectClient } from "./data/bridge.js";
 import { installKeyboard, platformOf } from "./frame/keyboard.js";
 
 function applyTokens(theme: ThemeKind): void {
@@ -23,8 +22,7 @@ const platform = platformOf(navigator);
 const commands = new CommandRegistry(platform);
 installKeyboard(window, commands, platform);
 // The project actions go to main through the one bridge; each request's nonce is 16 random bytes.
-const bridge = preloadProjectBridge();
-const projects = bridge === undefined ? undefined : new AxisOwnProjectClient(bridge, (n) => crypto.getRandomValues(new Uint8Array(n)));
+const projects = preloadProjectClient();
 
 /** Marks the page once React has committed the frame (the smoke test waits for it). */
 function Root() {

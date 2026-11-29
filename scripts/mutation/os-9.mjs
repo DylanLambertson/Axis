@@ -15,17 +15,21 @@ const F = {
   c: `${C}/src/projects/axisOwnProjectActions.js`,
   b: `${A}/renderer/data/bridge.js`,
   u: `${A}/renderer/projects/useProjectActions.js`,
+  s: `${A}/renderer/frame/Screens.js`,
   h: `${A}/renderer/home/HomeScreen.js`,
   d: `${A}/renderer/data/useDaemon.js`,
   r: `${root}/scripts/lint/renderer-rules.mjs`,
+  a: `${root}/apps/desktop/renderer/App.tsx`,
 };
 const T = {
   c: [`${C}/test/projects/axisOwnProjectActions.test.js`],
   b: [`${A}/test/project-actions.test.js`],
   u: [`${A}/test/project-actions.test.js`],
+  s: [`${A}/test/project-actions.test.js`],
   h: [`${A}/test/project-actions.test.js`],
   d: [`${A}/test/daemon-data.test.js`],
-  r: ["test/packages/renderer-boundary.test.mjs"],
+  r: ["test/packages/renderer-boundary.test.mjs", "test/packages/renderer-boundary-evasions.test.mjs"],
+  a: ["test/packages/renderer-boundary.test.mjs"],
 };
 const M = [
   ["c", "C1 a second action sent while one waits", "        if (this.pending !== undefined) {", "        if (false) {"],
@@ -43,7 +47,19 @@ const M = [
   ["h", "H1 the row button live while busy or stale", "disabled: actions.busy || stale,", "disabled: false,"],
   ["h", "H2 the row button's ask inverted", 'project.trusted ? "Stop trusting" : "Trust to run…"', 'project.trusted ? "Trust to run…" : "Stop trusting"'],
   ["d", "D1 a throwing load stops the polling", "        catch {\n            snapshot = undefined;\n        }", "        catch (e) {\n            throw e;\n        }"],
+  ["d", "D3 a reload after dispose loads", "        if (!live)\n            return;\n        if (loading) {", "        if (loading) {"],
   ["d", "D2 a reload during a load is dropped", "            again = true;\n", ""],
+  ["c", "C9 a run after dispose is sent", "        if (this.disposed) {", "        if (false) {"],
+  ["c", "C10 one bound for every action", "this.timeoutMs[action]", "this.timeoutMs.status"],
+  ["c", "C11 a timeout claims nothing changed", "settle(Object.freeze({ outcome: 'no_answer' }))", "settle(Object.freeze({ outcome: 'unavailable' }))"],
+  ["c", "C12 add's bound shorter than the picker cap", "    add: 12 * 60_000,", "    add: 90_000,"],
+  ["u", "U2 open may name any id", "knownProjects(this.snapshot())", "{ has: () => true }"],
+  ["u", "U3 no reload after an outcome", "        this.reload();", ""],
+  ["u", "U4 a second click while one runs", "        if (this.running)\n", "        if (false)\n"],
+  ["u", "U5 a failure leaves it stuck", '            outcome = "unavailable";', "            throw new Error(\"stuck\");"],
+  ["s", "S1 Add project live while busy", "    if (actions.busy)", "    if (false)"],
+  ["r", "R2 a computed key on document allowed", 'flag(n, "a computed key on document, navigator, location or ownerDocument");', "void 0;"],
+  ["a", "A1 another file imports the bridge", 'import { useProjectActions } from "./projects/useProjectActions.js";', 'import { useProjectActions } from "./projects/useProjectActions.js";\nimport "./data/bridge.js";'],
   ["r", "R1 a second bridge file", 'export const PORT_MODULES = Object.freeze(["apps/desktop/renderer/data/bridge.ts"]);', 'export const PORT_MODULES = Object.freeze(["apps/desktop/renderer/data/bridge.ts", "apps/desktop/renderer/App.tsx"]);'],
 ];
 runMutants({ root, files: F, tests: T, mutants: M });

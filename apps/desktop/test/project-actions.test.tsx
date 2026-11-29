@@ -10,7 +10,7 @@ import { AxisFakeDaemonClient, AxisFakeProjectBridge, DEMO_SCENARIO } from "@axi
 import { PROJECT_RESULT_CHANNEL, preloadProjectBridge } from "../renderer/data/bridge.js";
 import { RouteScreen } from "../renderer/frame/Screens.js";
 import { HomeScreen } from "../renderer/home/HomeScreen.js";
-import { knownProjects, runProjectAction, type IProjectActions } from "../renderer/projects/useProjectActions.js";
+import { ProjectActions, knownProjects, runProjectAction, type IProjectActions } from "../renderer/projects/useProjectActions.js";
 
 const bytes = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 
@@ -136,4 +136,50 @@ test("the row buttons follow the daemon's flag, name their project, and are off 
   assert.match(renderToStaticMarkup(<RouteScreen route="home" screen={{ ...empty, readOnly: true }} actions={actions(false)} />), /Projects cannot be added while the service is read only/);
   const ready = screenStateOf({ status: { kind: "degraded" }, snapshot, secureStorage: "unknown" });
   assert.doesNotMatch(renderToStaticMarkup(<RouteScreen route="home" screen={ready} snapshot={snapshot} actions={actions(false)} />), /axis-home__trust/, "no trust buttons while the service is read only");
+});
+
+test("the actions' controller: open gets only the last snapshot's ids, every outcome is followed by a reload, one at a time, never stuck", async () => {
+  const snapshot = await demoSnapshot();
+  const docs = snapshot.projects.find((p) => !p.trusted)!;
+  const bridge = new AxisFakeProjectBridge({}, 0);
+  const client = new AxisOwnProjectClient(bridge, bytes);
+  let reloads = 0;
+  let current: IAxisSnapshot | undefined = snapshot;
+  const actions = new ProjectActions(client, () => current, () => void reloads++, () => {});
+  await actions.ask("trust", docs.id);
+  assert.equal(actions.message, "The repository is trusted to run.");
+  assert.equal(reloads, 1, "the rows are read again after the answer");
+  current = { ...snapshot, projects: [] };
+  await actions.ask("trust", docs.id);
+  assert.equal(actions.message, ownProjectSentence("refused"), "an id no longer in the snapshot is refused");
+  assert.equal(bridge.requests.filter((r) => r.action === "open").length, 1, "and nothing was sent for it");
+  assert.equal(reloads, 2);
+  current = snapshot;
+  const slow = new AxisFakeProjectBridge({}, 30);
+  const c2 = new AxisOwnProjectClient(slow, bytes);
+  const a2 = new ProjectActions(c2, () => current, () => {}, () => {});
+  const first = a2.ask("add");
+  assert.equal(a2.busy, true);
+  assert.equal(a2.message, undefined, "the message is cleared at the start");
+  await a2.ask("add");
+  assert.equal(slow.requests.length, 1, "a second click while one runs sends nothing");
+  assert.equal(a2.busy, true, "and leaves the first one running: the buttons stay off");
+  assert.equal(a2.message, undefined, "no outcome is shown for the ignored click");
+  await first;
+  assert.equal(a2.busy, false);
+  a2.clear();
+  assert.equal(a2.message, undefined, "cleared on a route change");
+  const broken = new ProjectActions({ run: () => Promise.reject(new Error("x")) } as unknown as AxisOwnProjectClient, () => current, () => {}, () => {});
+  await broken.ask("add");
+  assert.equal(broken.busy, false, "a failure ends, it does not leave the buttons off");
+  assert.equal(broken.message, ownProjectSentence("unavailable"));
+  client.dispose();
+  c2.dispose();
+});
+
+test("Add project is off while an action runs", async () => {
+  const snapshot = await demoSnapshot();
+  const empty = screenStateOf({ status: { kind: "ready" }, snapshot: { ...snapshot, projects: [], entries: [], notRegistered: true }, secureStorage: "unknown" });
+  const busy: IProjectActions = { busy: true, message: undefined, run: () => {} };
+  assert.match(renderToStaticMarkup(<RouteScreen route="home" screen={empty} actions={busy} />), /disabled=""[^>]*>Add project<\/button>[\s\S]*Another project action is in progress\./);
 });

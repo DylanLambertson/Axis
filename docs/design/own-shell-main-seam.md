@@ -280,3 +280,4 @@ The contract is agreed with the N0c work before slice 3.3 is coded, and it depen
 | Stripping the smoke hooks from packaged builds | Done in OS-3.2b (smoke-only bundle) |
 | Monaco's Trusted Types policy for its workers | OS-18 |
 | The openExternal rate limit and loopback flagging | after OS-3 |
+| The real-main click smoke for Add, Trust to run and Stop trusting through `main/projects-probe.ts`'s scripted dialog port (OS-9 clicks them against the development bundle's fake main only: the production page has no daemon client before the connect path, so its home never shows the buttons) | OS-3.2b |
