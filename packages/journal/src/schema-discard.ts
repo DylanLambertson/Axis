@@ -15,8 +15,11 @@ import { SQL_RULES } from "./schema-pages.js";
  *   restore of that discard, and it goes back only to the state it was reserved from.
  * - `discard_sequence`: the journal sequence of operations and observations (`observedAt`), never reused after pruning.
  * - Every state change is checked by triggers built from the transition tables of `discard-states.ts`. INSERT OR REPLACE
- *   is refused by the insert triggers (an existing id, sequence, file or path) and, for a new id meeting the partial
- *   unique index, by the foreign keys of the replaced row's files: `openDatabase` always enforces foreign keys.
+ *   is refused by the insert triggers, before any conflict resolution: an existing id, sequence, file or path, or an
+ *   unresolved operation of the workspace (so the partial unique index, kept as the second line, is never resolved by
+ *   deleting a row, with or without foreign keys).
+ * - A reservation ends only with its restore's own outcome for that file: `restored` when the restore wrote it,
+ *   `restore_uncertain` when it possibly wrote it or was settled uncertain, back to its origin when not applied.
  * - Bounds: 200 files per operation, 16 MiB per operation, 1 MiB per file, 10,000 operations per workspace.
  */
 
@@ -38,6 +41,8 @@ export const DISCARD_LIMITS = Object.freeze({
   pathChars: 4096,
 });
 const L = DISCARD_LIMITS;
+/** The reserving restore's own state for the file a source row names (OLD side of an update). */
+const OWN_STATE = "(SELECT own.state FROM discard_operation_files own WHERE own.operation_id = OLD.reserved_by AND own.file_id = OLD.file_id)";
 /**
  * 1 when the operation row `o` may be deleted by history pruning (section 9.4): terminal, without bytes (released, or a
  * restore that never held any), and no restore of it left. Pruning deletes a discard's restores first, then the discard.
@@ -84,7 +89,8 @@ export const DISCARD_MIGRATION: Migration = {
 
     CREATE TRIGGER discard_operation_new BEFORE INSERT ON discard_operations
       WHEN NEW.state <> 'open' OR NEW.release <> 'none' OR NEW.lost_change_count <> 0
-        OR EXISTS (SELECT 1 FROM discard_operations WHERE id = NEW.id OR seq = NEW.seq)
+        OR EXISTS (SELECT 1 FROM discard_operations WHERE id = NEW.id OR seq = NEW.seq
+                     OR (workspace_id = NEW.workspace_id AND (state = 'open' OR release = 'pending')))
         OR (SELECT count(*) FROM discard_operations WHERE workspace_id = NEW.workspace_id) >= ${L.operationsPerWorkspace}
         OR (NEW.kind = 'restore' AND NOT EXISTS (SELECT 1 FROM discard_operations s
               WHERE s.id = NEW.source_operation_id AND s.kind = 'discard' AND s.workspace_id = NEW.workspace_id AND s.release = 'none'))
@@ -156,6 +162,10 @@ export const DISCARD_MIGRATION: Migration = {
               WHERE o.id = NEW.operation_id AND o.kind = 'discard' AND o.state <> 'open' AND o.release = 'none'
                 AND r.kind = 'restore' AND r.state = 'open' AND r.source_operation_id = o.id))
         OR (OLD.state = 'reserved' AND NOT EXISTS (SELECT 1 FROM discard_operations r WHERE r.id = OLD.reserved_by AND r.state = 'open'))
+        OR (OLD.state = 'reserved' AND NEW.state <> 'reserved' AND NOT (
+              (NEW.state = 'restored' AND ${OWN_STATE} = 'written')
+           OR (NEW.state = 'restore_uncertain' AND ${OWN_STATE} IN ('possibly_written', 'uncertain'))
+           OR (NEW.state = OLD.reserved_from AND ${OWN_STATE} = 'not_applied')))
       ${abort("the file state change is not allowed")}
     CREATE TRIGGER discard_file_reservation BEFORE UPDATE OF reserved_from, reserved_by ON discard_operation_files
       WHEN NOT ((NEW.state = 'reserved' AND OLD.state <> 'reserved') OR (OLD.state = 'reserved' AND NEW.state <> 'reserved'))

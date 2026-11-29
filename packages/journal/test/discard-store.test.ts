@@ -73,7 +73,7 @@ test("one unresolved operation per workspace: a second intent refuses operation_
   journal.discards.begin(op(w));
 });
 
-test("a restore reserves its source's files and resolves each: restored, restore_uncertain, or back to where it was", () => {
+test("a restore reserves its source's files and its own outcomes resolve each: restored, restore_uncertain, or back", () => {
   const { journal, workspace } = rig();
   const w = workspace();
   const [a, b, c, n] = [file(), file(), file(), file()];
@@ -89,13 +89,16 @@ test("a restore reserves its source's files and resolves each: restored, restore
   journal.discards.reserve(r.id, [a.fileId, b.fileId, c.fileId]);
   assert.equal(reasonOf(() => journal.discards.reserve(r.id, [a.fileId])), "operation_busy", "already reserved");
   assert.equal(reasonOf(() => journal.discards.releaseIntent(d.id)), "operation_busy", "a source with reserved files is not released");
-  journal.discards.resolveReservation(r.id, a.fileId, "restored");
-  journal.discards.resolveReservation(r.id, b.fileId, "restore_uncertain");
-  journal.discards.resolveReservation(r.id, c.fileId, "back");
+  // The restore's own outcome per file ends each reservation, at its final transaction.
+  journal.discards.markFile(r.id, a.fileId, "replacing");
+  journal.discards.markFile(r.id, a.fileId, "written");
+  journal.discards.markFile(r.id, b.fileId, "replacing");
+  journal.discards.markFile(r.id, b.fileId, "possibly_written");
+  journal.discards.markFile(r.id, c.fileId, "not_applied");
+  journal.discards.markFile(r.id, n.fileId, "not_applied");
+  assert.equal(journal.discards.finish(r.id), "partial");
   const files = new Map(journal.discardReads.detail(d.id)?.files.map((f) => [f.fileId, f.state]));
   assert.deepEqual([files.get(a.fileId), files.get(b.fileId), files.get(c.fileId), files.get(n.fileId)], ["restored", "restore_uncertain", "uncertain", "not_applied"]);
-  assert.equal(reasonOf(() => journal.discards.resolveReservation(r.id, a.fileId, "back")), "operation_not_found", "a resolved reservation is gone");
-  journal.discards.settle(r.id, () => "after");
   const again = op(w, { kind: "restore", sourceOperationId: d.id, files: [file({ fileId: a.fileId })] });
   journal.discards.begin(again);
   assert.equal(reasonOf(() => journal.discards.reserve(again.id, [a.fileId])), "already_restored");

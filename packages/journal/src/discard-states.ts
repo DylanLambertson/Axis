@@ -42,7 +42,9 @@ export const OPERATION_TRANSITIONS: Table<OperationState> = Object.freeze({
  *   state it was reserved from when the restore did not touch it (`RESERVED_RETURN`).
  * - `restored` is terminal: a second restore of the file refuses `already_restored`. `restore_uncertain` may be reserved
  *   again (section 10.2: restorable with `acceptUncertain`, which the service checks, as for `uncertain`).
- * - An `uncertain` file last observed as `neither` is never restorable (section 10.2): the schema refuses its reservation.
+ * - An `uncertain` or `restore_uncertain` file last observed as `neither` is never restorable (section 10.2): the schema
+ *   refuses its reservation. A `restore_uncertain` file carries the restore's own observation, which may be absent (the
+ *   restore possibly wrote it and was never settled), so `consistentWith` may be null for it.
  */
 export const FILE_TRANSITIONS: Table<FileState> = Object.freeze({
   pending: Object.freeze(["replacing", "not_applied"] as const),

@@ -44,7 +44,7 @@ test("a restore ends holding no reservation: its own outcome per file decides re
       r.journal.discards.settle(rop.id, () => "after"); // b uncertain, c not applied
     }
     assert.deepEqual([stateOf(r, d.id, a), stateOf(r, d.id, b), stateOf(r, d.id, c)], ["restored", "restore_uncertain", "written"], end);
-    assert.equal(reasonOf(() => r.journal.discards.resolveReservation(rop.id, b, "back")), "operation_not_found", `${end}: nothing is held after the end`);
+    assert.equal(Number((r.db.prepare("SELECT count(*) AS n FROM discard_operation_files WHERE reserved_by = ?").get(rop.id) as { n: number }).n), 0, `${end}: nothing is held after the end`);
     assert.equal(r.journal.discards.releaseIntent(d.id), "pending", `${end}: the source is free to release`);
   }
 });
@@ -57,16 +57,16 @@ test("restore_uncertain may be reserved again; restored, and uncertain last seen
   const r1 = op(w, { kind: "restore", sourceOperationId: d.id, files: [file({ fileId: a }), file({ fileId: b })] });
   r.journal.discards.begin(r1);
   r.journal.discards.reserve(r1.id, [a, b]);
-  r.journal.discards.resolveReservation(r1.id, a, "restored");
-  r.journal.discards.resolveReservation(r1.id, b, "restore_uncertain");
-  r.journal.discards.settle(r1.id, () => "after");
+  for (const f of [a, b]) r.journal.discards.markFile(r1.id, f, "replacing");
+  r.journal.discards.markFile(r1.id, a, "written");
+  r.journal.discards.markFile(r1.id, b, "possibly_written");
+  r.journal.discards.finish(r1.id);
   const r2 = op(w, { kind: "restore", sourceOperationId: d.id, files: [file({ fileId: a }), file({ fileId: b })] });
   r.journal.discards.begin(r2);
   assert.equal(reasonOf(() => r.journal.discards.reserve(r2.id, [a])), "already_restored");
   r.journal.discards.reserve(r2.id, [b]);
-  r.journal.discards.resolveReservation(r2.id, b, "back");
+  r.journal.discards.settle(r2.id, () => "after"); // its own file of b never left pending: not applied
   assert.equal(stateOf(r, d.id, b), "restore_uncertain", "back to where it was");
-  r.journal.discards.settle(r2.id, () => "after");
   const n = discardOf(r, w, 1, "neither");
   const r3 = op(w, { kind: "restore", sourceOperationId: n.id, files: [file({ fileId: n.files[0] as string })] });
   r.journal.discards.begin(r3);
@@ -85,8 +85,7 @@ test("the schema refuses a restore of a released source, a restore ending with a
   r.journal.discards.reserve(rop.id, [f]);
   assert.equal(raw(r.db, "UPDATE discard_operation_files SET state = 'not_applied' WHERE operation_id = ?", rop.id), "ok");
   assert.equal(raw(r.db, "UPDATE discard_operations SET state = 'reconciled' WHERE id = ?", rop.id), "refused", "never terminal while holding a reservation");
-  r.journal.discards.resolveReservation(rop.id, f, "back");
-  r.journal.discards.finish(rop.id);
+  r.journal.discards.finish(rop.id); // its own file not applied: the reservation goes back
   r.journal.discards.releaseIntent(d.id);
   r.journal.discards.releaseDone(d.id);
   assert.equal(reasonOf(() => r.journal.discards.begin(op(w, { kind: "restore", sourceOperationId: d.id }))), "backup_released");
@@ -214,4 +213,39 @@ test("raw SQL cannot settle a file uncertain without an observation, nor replace
   const values = cols.map((c) => (c === "id" ? newId() : c === "seq" ? 777 : row[c] ?? null));
   assert.equal(raw(r.db, `INSERT OR REPLACE INTO discard_operations (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...values), "refused", "the open operation's files keep it (foreign keys are always on)");
   assert.equal(r.journal.discardReads.detail(o.id)?.operation.state, "open");
+});
+
+test("a reservation ends only with the restore's own outcome: raw SQL cannot end it early or as anything else", () => {
+  const r = rig();
+  const w = r.workspace();
+  const d = discardOf(r, w, 1);
+  const f = d.files[0] as string;
+  const rop = op(w, { kind: "restore", sourceOperationId: d.id, files: [file({ fileId: f })] });
+  r.journal.discards.begin(rop);
+  r.journal.discards.reserve(rop.id, [f]);
+  const end = (to: string): string => raw(r.db, "UPDATE discard_operation_files SET state = ?, reserved_from = NULL, reserved_by = NULL WHERE operation_id = ? AND file_id = ?", to, d.id, f);
+  for (const to of ["restored", "restore_uncertain", "written"]) assert.equal(end(to), "refused", `${to} while the restore's own file is pending`);
+  r.journal.discards.markFile(rop.id, f, "replacing");
+  for (const to of ["restored", "restore_uncertain", "written"]) assert.equal(end(to), "refused", `${to} while replacing`);
+  r.journal.discards.markFile(rop.id, f, "written");
+  assert.equal(end("written"), "refused", "back is refused once the restore wrote it");
+  assert.equal(end("restore_uncertain"), "refused", "and uncertain too");
+  r.journal.discards.finish(rop.id);
+  assert.equal(stateOf(r, d.id, f), "restored");
+});
+
+test("the insert guard refuses replacing an open workspace's operation even with foreign keys off or before its files", () => {
+  const r = rig();
+  const w = r.workspace();
+  const OPS = "INSERT INTO discard_operations (id, workspace_id, kind, source_operation_id, seq, state, release, secret_in_backup, file_count, hunk_count, bytes, lost_change_count, created_at, updated_at) VALUES (?, ?, 'discard', NULL, ?, 'open', 'none', 0, 1, 1, 0, 0, ?, ?)";
+  const bare = newId();
+  assert.equal(raw(r.db, OPS, bare, w, 600, T, T), "ok", "an open operation with no files yet (raw only)");
+  assert.equal(raw(r.db, OPS.replace("INSERT", "INSERT OR REPLACE"), newId(), w, 601, T, T), "refused");
+  r.db.exec("PRAGMA foreign_keys = OFF");
+  try {
+    assert.equal(raw(r.db, OPS.replace("INSERT", "INSERT OR REPLACE"), newId(), w, 602, T, T), "refused");
+  } finally {
+    r.db.exec("PRAGMA foreign_keys = ON");
+  }
+  assert.ok(r.db.prepare("SELECT 1 FROM discard_operations WHERE id = ?").get(bare) !== undefined, "the open operation is kept");
 });

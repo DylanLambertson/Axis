@@ -92,6 +92,8 @@ export class DiscardRecords {
         if (s === undefined) throw notFound();
         if (s.release !== "none") throw conflict("backup_released");
       }
+      // The partial unique index and the insert trigger refuse a second unresolved operation; this answers it closed.
+      if (this.#db.prepare("SELECT 1 FROM discard_operations WHERE workspace_id = ? AND (state = 'open' OR release = 'pending')").get(op.workspaceId) !== undefined) throw conflict("operation_busy");
       const count = Number((this.#db.prepare("SELECT count(*) AS n FROM discard_operations WHERE workspace_id = ?").get(op.workspaceId) as { n: number }).n);
       if (count >= DISCARD_LIMITS.operationsPerWorkspace) throw conflict("backup_quota");
       const seq = this.#next();
@@ -184,7 +186,8 @@ export class DiscardRecords {
   }
 
   /**
-   * A restore ends holding no reservation (section 10.1): each source file it still reserves takes the outcome of the
+   * A restore ends holding no reservation (section 10.1), and only here: a reservation lasts the restore's whole life, so
+   * no call ends one early. Each source file it reserves takes the outcome of the
    * restore's own file of that id: `written` is `restored`, `not_applied` goes back to where it was, anything else
    * (possibly written, uncertain) is `restore_uncertain`. A discard holds none, so this is a no-op for it.
    */
@@ -240,21 +243,6 @@ export class DiscardRecords {
         if (from === "reserved" || !allowed(FILE_TRANSITIONS, from, "reserved")) throw conflict("operation_busy");
         this.#db.prepare("UPDATE discard_operation_files SET state = 'reserved', reserved_from = ?, reserved_by = ? WHERE operation_id = ? AND file_id = ? AND state = ?").run(from, restore, row.source, file, from);
       }
-    });
-  }
-
-  /**
-   * The end of one reservation while its restore is open: `restored` or `restore_uncertain`, or `back` to the state it was
-   * reserved from. Whatever a restore still holds when it ends is resolved by its final or settling transaction.
-   */
-  resolveReservation(restoreId: string, fileId: string, outcome: "restored" | "restore_uncertain" | "back"): void {
-    const restore = checkId(restoreId);
-    const file = checkId(fileId);
-    if (outcome !== "restored" && outcome !== "restore_uncertain" && outcome !== "back") throw invalid();
-    withTransaction(this.#db, () => {
-      const row = this.#db.prepare("SELECT f.operation_id AS op FROM discard_operation_files f JOIN discard_operations r ON r.id = f.reserved_by AND r.state = 'open' WHERE f.reserved_by = ? AND f.file_id = ? AND f.state = 'reserved'").get(restore, file) as { op: string } | undefined;
-      if (row === undefined) throw notFound();
-      this.#resolve(restore, row.op, file, outcome);
     });
   }
 

@@ -59,7 +59,7 @@ test("the tables refuse a bypassing writer: a new operation not open, a terminal
   assert.equal(raw(db, "DELETE FROM discard_operation_files WHERE operation_id = ?", o.id), "refused");
   assert.equal(raw(db, "UPDATE discard_sequence SET n = 0"), "refused", "the sequence never goes back");
   journal.discards.releaseIntent(o.id);
-  assert.throws(() => db.prepare(OPS).run(newId(), w, "discard", null, 93, "open", "none", 0, T, T), /UNIQUE constraint failed: discard_operations\.workspace_id/, "a pending release is unresolved for the index too");
+  assert.throws(() => db.prepare(OPS).run(newId(), w, "discard", null, 93, "open", "none", 0, T, T), /a new operation is new, open and unreleased/, "a pending release is unresolved for the insert guard");
   assert.equal(raw(db, "UPDATE discard_operations SET release = 'none' WHERE id = ?", o.id), "refused");
   journal.discards.releaseDone(o.id);
   assert.equal(raw(db, "UPDATE discard_operations SET bytes = 5 WHERE id = ?", o.id), "refused");
@@ -96,7 +96,16 @@ test("one unresolved operation per workspace holds against a second connection: 
   const late = raw(bdb, OPS, newId(), w, "discard", null, 99, "open", "none", 0, T, T);
   bdb.exec("ROLLBACK");
   assert.notEqual(late, "ok", "a write from a stale snapshot is refused (by SQLite's snapshot rule, before the index is reached)");
-  assert.throws(() => bdb.prepare(OPS).run(newId(), w, "discard", null, 100, "open", "none", 0, T, T), /UNIQUE constraint failed: discard_operations\.workspace_id/, "a fresh insert meets the partial unique index");
+  assert.throws(() => bdb.prepare(OPS).run(newId(), w, "discard", null, 100, "open", "none", 0, T, T), /a new operation is new, open and unreleased/, "a fresh insert meets the insert guard first");
+  // The second line: with the insert guard gone, the partial unique index alone refuses it (and a pending release too).
+  bdb.exec("DROP TRIGGER discard_operation_new");
+  assert.throws(() => bdb.prepare(OPS).run(newId(), w, "discard", null, 101, "open", "none", 0, T, T), /UNIQUE constraint failed: discard_operations\.workspace_id/, "the partial unique index");
+  const w3 = a.workspace();
+  const released = op(w3);
+  a.journal.discards.begin(released);
+  a.journal.discards.settle(released.id, () => "after");
+  a.journal.discards.releaseIntent(released.id);
+  assert.throws(() => bdb.prepare(OPS).run(newId(), w3, "discard", null, 102, "open", "none", 0, T, T), /UNIQUE constraint failed: discard_operations\.workspace_id/, "the index holds a pending release unresolved too");
   assert.equal(reasonOf(() => b.discards.begin(op(w))), "operation_busy", "the other connection's store answers operation_busy");
   assert.equal(one(a.db, "SELECT count(*) FROM discard_operations WHERE workspace_id = ? AND (state = 'open' OR release = 'pending')", w), 1);
   b.discards.begin(op(a.workspace()));
