@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // axis.integrations/1 through the real daemon pipeline and the served policy rows (net-read-slice.md §6, §7): the user's desktop
-// is answered; a worker, a plugin and a web client are refused by policy before the handler; the deferred methods are not
-// served; an unknown project is not_found; read goes through the project trust gate before anything is revealed; and the daemon
+// is answered; a worker, a plugin and a web client are refused by policy before the handler; disconnect is served with a
+// required idempotency key and hands the service the request's own key mark; the deferred methods are not served; an unknown project is not_found; read goes through the project trust gate before anything is revealed; and the daemon
 // entry passes no integrations option.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -26,15 +26,16 @@ const verifier: IdentityVerifier = {
   },
 };
 
-interface Calls { list: number; status: number; read: number; admits: number }
+interface Calls { list: number; status: number; read: number; admits: number; disconnect: number }
 
 async function setup(t: TestContext, over: { gate?: ProjectTrustGate; service?: Partial<IntegrationsService> } = {}): Promise<{ connect: (att?: string) => Promise<Client>; calls: Calls }> {
-  const calls: Calls = { list: 0, status: 0, read: 0, admits: 0 };
+  const calls: Calls = { list: 0, status: 0, read: 0, admits: 0, disconnect: 0 };
   const integration = { id: "github", label: "GitHub", origins: ["https://api.github.com"], operations: [{ operation: "pulls_list", write: false }], declaredScopes: [], grantedScopes: [], state: "available" as const };
   const service: IntegrationsService = {
     list: async () => (calls.list++, [integration]),
     status: async () => (calls.status++, integration),
     read: async () => (calls.read++, { status: 200, result: { items: [] } }),
+    disconnect: async () => (calls.disconnect++, { integration, changed: true }),
     ...over.service,
   };
   const gate: ProjectTrustGate = over.gate ?? { admit: async () => (calls.admits++, Promise.reject(new AxisError("E_POLICY_DENIED", "The project is not trusted", { reason: "untrusted" }))) };
@@ -60,6 +61,8 @@ async function setup(t: TestContext, over: { gate?: ProjectTrustGate; service?: 
 }
 
 const READ = { projectId: "p1", integrationId: "github", operation: "pulls_list" };
+const DISC = { projectId: "p1", integrationId: "github" };
+const KEY = "00000000-0000-4000-8000-0000000000d1";
 
 test("the user's desktop gets list and status; an unknown project is not_found and reaches no service call", async (t) => {
   const { connect, calls } = await setup(t);
@@ -72,7 +75,7 @@ test("the user's desktop gets list and status; an unknown project is not_found a
     const r = await user.call(C, m, p);
     assert.deepEqual([r.error?.code, r.error?.details], ["E_NOT_FOUND", { reason: "not_found" }], m);
   }
-  assert.deepEqual(calls, { list: 1, status: 1, read: 0, admits: 0 });
+  assert.deepEqual(calls, { list: 1, status: 1, read: 0, admits: 0, disconnect: 0 });
 });
 
 test("a worker and a web client are refused by policy before the handler, for every served method", async (t) => {
@@ -83,14 +86,28 @@ test("a worker and a web client are refused by policy before the handler, for ev
     for (const [m, p] of [["list", { projectId: "p1" }], ["status", { projectId: "p1", integrationId: "github" }], ["read", READ]] as const) {
       assert.equal((await c.call(C, m, p)).error?.code, "E_POLICY_DENIED", `${att} ${m}`);
     }
+    assert.equal((await c.call(C, "disconnect", DISC, KEY)).error?.code, "E_POLICY_DENIED", `${att} disconnect`);
   }
-  assert.deepEqual(calls, { list: 0, status: 0, read: 0, admits: 0 });
+  assert.deepEqual(calls, { list: 0, status: 0, read: 0, admits: 0, disconnect: 0 });
 });
 
-test("connect, disconnect and write are not served: E_METHOD_NOT_FOUND", async (t) => {
+test("disconnect is served to the user's desktop with a required key; the service gets the request's own mark; an unknown project is not_found", async (t) => {
+  let marked = 0;
+  const { connect, calls } = await setup(t, { service: { disconnect: async (_p, _i, marks) => (marks.effectPossible(), marked++, { integration: { id: "github", label: "GitHub", origins: ["https://api.github.com"], operations: [], declaredScopes: [], grantedScopes: [], state: "available" }, changed: true }) } });
+  const user = await connect();
+  const ok = await user.call(C, "disconnect", DISC, KEY);
+  assert.equal(ok.ok, true, JSON.stringify(ok.error));
+  assert.deepEqual([(ok.result as { changed: boolean }).changed, marked], [true, 1]);
+  assert.equal((await user.call(C, "disconnect", DISC)).error?.code, "E_INVALID_ARGUMENT", "the key is required");
+  const unknown = await user.call(C, "disconnect", { ...DISC, projectId: "p2" }, "00000000-0000-4000-8000-0000000000d2");
+  assert.deepEqual([unknown.error?.code, unknown.error?.details], ["E_NOT_FOUND", { reason: "not_found" }]);
+  assert.equal(calls.disconnect, 0, "the fake's own counter: the override above answered");
+});
+
+test("connect and write are not served: E_METHOD_NOT_FOUND", async (t) => {
   const { connect } = await setup(t);
   const user = await connect();
-  for (const [m, p] of [["connect", { projectId: "p1", integrationId: "github" }], ["disconnect", { projectId: "p1", integrationId: "github" }], ["write", READ]] as const) {
+  for (const [m, p] of [["connect", { projectId: "p1", integrationId: "github" }], ["write", READ]] as const) {
     assert.equal((await user.call(C, m, p)).error?.code, "E_METHOD_NOT_FOUND", m);
   }
 });
