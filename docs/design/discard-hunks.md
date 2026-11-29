@@ -18,7 +18,7 @@ Decisions recorded with the master session (2026-11-28):
 - tier 4 (native, request-bound confirmation) for `releaseBackup`, which destroys an undo;
 - the undo and the recovery reads are in scope, and all the methods are served only together;
 - a selected cut hunk needs the REV-1 acknowledgement;
-- a scanner finding does not refuse (section 9.2).
+- a scanner finding does not refuse (section 9.2); and, on 2026-11-29, the store is blob files and no worker (section 9).
 
 ## 0. Prerequisite DC-4a: a durable swap
 
@@ -60,7 +60,7 @@ discardHunks { id, head, selection: [ { fileId, versionId, hunkIds, acknowledged
 restoreBackup { id, operationId, fileIds, acceptUncertain?: true }                                 (write, tier 2, project)
   -> { operationId (the restore's), restored: [fileId], lostChange: [fileId] }
 releaseBackup { id, operationId, approval? }                                         (destructive, tier 4, native confirm)
-  -> { released: true, compacted: boolean }
+  -> { released: true }
 discardOperations { id, cursor? }                                                                  (read, tier 0)
   -> { operations: [ Summary ], nextCursor? }
 discardOperation { id, operationId }                                                               (read, tier 0)
@@ -199,13 +199,16 @@ All of it is RR-103.
 
 ### 9.1 A separate store, published before the journal
 
-The backup BYTES live in `discard-backups.db`, a SQLite file in the daemon data directory, not in the journal and audit
-database. Its settings: mode 0600, WAL, `synchronous=FULL`, `fullfsync` on macOS, `secure_delete=ON`,
-`auto_vacuum=INCREMENTAL`. So the journal and audit database (its anchor, WAL and startup checks) holds only small rows.
-Cross-file atomicity is not claimed (WAL transactions across files are not atomic as a set). Instead, a publication order:
+The backup BYTES live in blob files in `<dataDir>/discard-backups/`, never in the journal and audit database. No single
+transactional store is claimed, and none was relied on: the publication order below spans the two stores.
+- **The directory** is created 0700 and verified at every start (the daemon's user, mode 0700, a real directory, never a
+  link); anything else refuses the store with a closed reason, and DC-4's methods answer `E_UNAVAILABLE`.
+- **One file per blob,** `<operationId>.<fileId>.blob`, 0600. Both ids are journal-minted base64url, each checked against
+  its exact, case-exact pattern before any path is built (no separator, `.`, `..` or NUL).
+- **Written durably with DC-4a's primitives** (an `O_EXCL | O_NOFOLLOW` temporary file, write, `fsync`, rename, directory
+  `fsync`): a refused or failed write leaves no blob and no temporary file.
 
-1. For each selected file, its before bytes are committed in the backup store: one transaction per file, keyed by
-   `operationId` and `fileId`, with their digest. Then they are read back and compared.
+1. For each selected file, its before bytes are written to their blob file, as above, read back, and their digest compared.
 2. Only then, ONE journal transaction holds:
    - `discard_operations` (`operationId`, workspace, kind, state, sequence, `sourceOperationId` for a restore);
    - `discard_operation_files` (`fileId`, journal-private path, before and after digests, state);
@@ -215,17 +218,18 @@ The invariant: **a journal row without its blob never exists**, because step 2 r
 Restore still checks each blob's digest against the journal: missing or mismatched refuses `backup_missing`, nothing
 written.
 
-**Orphans** (a crash between 1 and 2):
-- the startup sweep deletes blobs whose `operationId` has no journal row, in batches of 200 per transaction, at most one
-  quota's worth per workspace, resumable; a second restart is a no-op;
-- the quota counts the store's actual bytes, so an orphan counts until it is swept.
+**Orphans** (a crash between 1 and 2) and **crash leftovers** (a temporary file left before a rename, RR-103):
+- the startup sweep lists the directory in batches of 200, cancellable and resumable, and deletes only exact-pattern blob
+  names with no journal row and exact-pattern temporary files: never a link, a directory or any other name. A second
+  restart is a no-op;
+- the quota counts the actual on-disk size of the blob files, so an orphan counts until it is swept.
 
 ### 9.2 What the store holds, and who can read it
 
 The backup is **plaintext**: user file content, not encrypted. A secret in a discarded hunk is already on the user's disk
 in the worktree; the backup adds a second, longer-lived copy in a store the user does not see. So:
 - the store is readable by the same OS user only (0600);
-- only the daemon's backup worker reads it, and no method returns backup bytes except as a restored file;
+- only the daemon's backup store module reads it, and no method returns backup bytes except as a restored file;
 - plugin, web, composer, CLI and messaging callers never reach it;
 - it is excluded from every daemon export, diagnostic and support bundle;
 - no log line, audit row or error carries a store path, a blob, or a blob digest;
@@ -247,27 +251,29 @@ what it recognises.
 
 ### 9.3 Responsiveness, capacity, failure
 
-- **One owner, off the event loop.** The backup store is owned by a worker thread and is the only writer to that file; the
-  main thread sends requests and awaits replies. No insert, fsync, checkpoint or vacuum runs on the daemon's event loop or
-  on the audit database's handle, so the audit path never waits on the store.
-- **No timeout race.** A call waits for its worker request to settle. Cancellation is honoured before the first blob
-  write. After that, the call finishes or refuses with its accounting, and keeps its mutex and slot until the worker has
+- **Off the event loop.** Every read, write, `fsync`, rename and unlink of the store is a `node:fs/promises` call, which
+  Node runs on libuv's thread pool, never on the daemon's event loop. No store call touches the audit database's handle, so
+  the audit path never waits on the store. There is no worker thread.
+- **A bounded share of the pool** (4 threads by default, shared by all the daemon's file work): the store runs at most 2
+  of its file operations at once, through its own semaphore, so a 200-file backup cannot starve the rest (tested below).
+- **No timeout race.** A call waits for its store operations to settle. Cancellation is honoured before the first blob
+  write. After that, the call finishes or refuses with its accounting, and keeps its mutex and slot until the store has
   settled.
 - **Daemon-wide admission:** at most 32 MiB of backup bytes in flight or queued, across all workspaces. A call over it
   refuses `E_UNAVAILABLE` at once, nothing written.
-- **Per operation**, at most 16 MiB of before bytes (each file at most 1 MiB, one transaction per file). **Per
+- **Per operation**, at most 16 MiB of before bytes (each file at most 1 MiB, one blob file per file). **Per
   workspace**, at most 256 MiB stored and 1,000 retained operations with bytes, refused `backup_quota` before effects.
-- **The store failing:** a full disk, a failed checkpoint or a worker crash refuses with nothing written (`E_UNAVAILABLE`)
+- **The store failing:** a full disk, an I/O error or a refused directory refuses with no blob and no temporary file left (`E_UNAVAILABLE`)
   as long as the journal intent was not yet committed. After it, the operation follows section 5's states. The journal and
   audit database is unaffected.
 - **Tests:**
   - an interval heartbeat and an unrelated cancellation request during a maximum (16 MiB, 200-file) backup: main-thread
-    lag under 50 ms, and the cancellation answered;
-  - a slow store, a full store, and a checkpoint-failing store;
-  - the 32 MiB admission boundary;
-  - bounded startup work.
+    lag under 50 ms, and the cancellation answered. The host and the margin are stated with the result;
+  - the 2-operation bound, by counting concurrent calls;
+  - a slow store, a full store, an I/O-failing store and a refused directory (a symlink, another owner, a wrong mode);
+  - the 32 MiB admission boundary, and bounded, cancellable startup work.
 
-  Removing the worker isolation or the admission bound fails them.
+  Doing the store's work synchronously, removing the bound, or removing the admission bound fails them.
 
 ### 9.4 Release, retention and erasure
 
@@ -285,23 +291,20 @@ what it recognises.
        approval. The same request key then answers from the pipeline (stored reply, or `outcome-unknown`).
      - A NEW release call for that operation still needs its own native approval, because the method is tier 4. It deletes
        nothing more, and answers `released: true` once settled.
-  2. **Deletion (backup store, worker, one transaction):** the operation's blobs are deleted with `secure_delete=ON`, and
-     in the same transaction the store's own `compaction_due` row is set. Deleting what is already gone is a no-op, so this
-     step can be repeated.
-  3. **Compaction (worker):** `wal_checkpoint(TRUNCATE)`, then an `incremental_vacuum` of the freed pages, never a full
-     `VACUUM`. Success clears `compaction_due`. A failure leaves it set, a durable obligation in the store that does not
-     depend on any later journal write. The worker retries it at startup and after every release.
-  4. **Finalisation (journal, one transaction):** `release` becomes `done` with `released: true`, the tombstone keeps the
-     operation and file rows without bytes, the quotas are refunded, and the outcome audit row is written (with
-     `compacted`).
+  2. **Deletion (backup store):** each blob file is overwritten once in place, synced and unlinked, then the directory is
+     synced. A blob already gone is a no-op, so the step repeats; a failure is a closed reason and `release` stays `pending`.
+  3. **Finalisation (journal, one transaction):** `release` becomes `done` with `released: true`, the tombstone keeps the
+     operation and file rows without bytes, the quotas are refunded, and the outcome audit row is written.
 - **An interrupted release** (a kill, or a failed journal or audit write, between any two steps) is settled at startup and
-  before any conflicting live admission, by repeating steps 2 to 4 from the recorded intent. A second settlement is a no-op.
+  before any conflicting live admission, by repeating steps 2 and 3 from the recorded intent. A second settlement is a no-op.
   The user's confirmation was given at step 1, so completing the release is the truthful outcome. The recovery reads show
-  `release: pending` until step 4 and never advertise an undo for it.
+  `release: pending` until step 3 and never advertise an undo for it.
+- **Overwrite-then-unlink is best effort, and said so.** On copy-on-write and journaling file systems, flash storage, and
+  file-system snapshots, the old blocks can outlive the overwrite. RR-113 records what remains.
 - **The blob invariant, qualified:** for an operation whose `release` is neither `pending` nor `done`, every journal file
   row has its blob. Once `release` is `pending`, a missing blob is expected and never reported as `backup_missing`.
 - **Accounting and history bounds.**
-  - Bytes leave the 256 MiB quota, and the operation leaves the 1,000 retained-with-bytes count, at step 4.
+  - Bytes leave the 256 MiB quota, and the operation leaves the 1,000 retained-with-bytes count, at step 3.
   - Separately, ALL operations of a workspace (with or without bytes: discards, restores, tombstones) are bounded at
     10,000.
   - History is pruned in units: a discard together with all its restores. A unit is prunable only when the discard is
@@ -311,8 +314,6 @@ what it recognises.
     pruned.
   - When the bound is reached and no unit is prunable, a new discard or restore refuses `backup_quota` (the UI offers to
     release backups).
-- **Not erased:** copies kept outside SQLite's control, such as SSD wear levelling, file-system snapshots, and backups of
-  the data directory. RR-113.
 
 ## 10. Live admission, restore, release, idempotency, audit, errors
 
@@ -373,7 +374,7 @@ challenge; the retry carries `approval`.
 - **Audit:** NEW actions, with no path, no hunk id and no content:
   - `worktree.discard_hunks` and `worktree.restore_backup`: `workspaceId`, `operationId`, `fileCount`, `hunkCount`, a
     `phase` (`start`, `done`, `partial` or `reconciled`), the counts per state, `lostChangeCount`, `secretFindingCount`;
-  - `worktree.release_backup`: `workspaceId`, `operationId`, `compacted`;
+  - `worktree.release_backup`: `workspaceId`, `operationId`;
   - `history_pruned` for pruned tombstones.
 - **Errors:** handler codes only, with a closed reason enum from `@axis/protocol`. Messages are fixed.
 
@@ -414,11 +415,13 @@ Real repositories through the composed daemon.
   - the responsiveness, capacity and failure tests of 9.3;
   - the scanner: a finding gives `secretInBackup`, a failure gives `backup_refused`;
   - no log, audit row, error or bundle carries a store path or a blob;
-  - release: `secure_delete` (a marker gone from the store file after release), `compacted`, and the history bound;
-  - an interrupted release: kills and journal or audit failures before and after the deletion, the checkpoint and the
-    finalisation. After each, read the history, retry the release, and restart TWICE. The state is truthful every time:
-    `release: pending` until settled, never an undo advertised for deleted bytes, the outcome audit written exactly once,
-    and `compaction_due` retried until it clears;
+  - release: the blob files gone after release (a marker no longer readable at its path, the overwrite seen on a kept
+    descriptor), and the history bound;
+  - an interrupted release: kills and journal or audit failures before and after the deletion and the finalisation.
+    After each, read the history, retry the release, and restart TWICE. The state is truthful every time: `release:
+    pending` until settled, never an undo advertised for deleted bytes, and the outcome audit written exactly once;
+  - a crash-point matrix like DC-4a's (a kill after each step of a backup and of a release): no journal row lacks its blob,
+    orphans and leftovers are swept, the state is truthful;
   - history pruning: a source referenced by a retained restore is not pruned alone; a full history with nothing prunable
     refuses `backup_quota`.
 - **Live admission:**
@@ -472,7 +475,7 @@ Real repositories through the composed daemon.
 (the DC-3c pattern):
 - DC-1a's anchor and workspace admission;
 - DC-4a;
-- the backup store worker;
+- the backup store (the verified directory and its startup sweep);
 - `restoreBackup`, `releaseBackup` with its tier-4 approval, `discardOperations` and `discardOperation`.
 
 The PRs, in order: DC-1a's code; DC-4a; the backup store, journal, live settlement, reconciliation, restore, release and
@@ -493,5 +496,5 @@ number is rechecked when the code registers it.
   audit and the undo bound it.
 - **RR-113:** backups are plaintext user content, secrets included when the scanner flags them or not:
   - they are kept until a tier-4 release or workspace removal, and readable by the same OS user;
-  - after release, copies outside SQLite's control (SSD wear levelling, file-system snapshots, data-directory backups)
-    remain.
+  - after release, the overwrite-then-unlink is best effort: copies kept by copy-on-write or journaling file systems,
+    flash wear levelling, file-system snapshots and data-directory backups remain.
