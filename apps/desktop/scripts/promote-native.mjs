@@ -12,7 +12,7 @@
 //   PR's own code), at a commit that is on REPO's main (compared by the API: reviewed and merged);
 // - at that commit, the manifest equals the current one (all but its linux-x64 entry) and the lock's node-pty and node-addon-api
 //   entries equal the current ones, so the run built exactly the inputs this promotion names;
-// - the build step's log carries each record line exactly once, its image and tools are the manifest's, and the artifact holds
+// - the build job's log carries each record line exactly once, its image and tools are the manifest's, and the artifact holds
 //   exactly build.log and artifact/pty.node, read as regular files with no link on the path, equal to the hashes it printed;
 // - at least two runs, at DISTINCT commits, give the IDENTICAL pty.node sha256: two runners, two reviewed commits, the same
 //   inputs, the same bytes.
@@ -76,7 +76,7 @@ export function readRegular(base, rel) {
   }
 }
 
-/** The one line of the build step's log carrying `marker`: exactly one, or refused. */
+/** The one line of the build job's log carrying `marker`: exactly one, or refused. */
 function marker(log, runId, re) {
   const hits = log.split("\n").filter((l) => l.startsWith(`${JOB}\t`)).map((l) => re.exec(l)).filter(Boolean);
   if (hits.length !== 1) refuse(`run ${runId}: its log must carry the build's record exactly once`);
@@ -85,26 +85,29 @@ function marker(log, runId, re) {
 
 const withoutLinux = (m) => ({ ...m, native: { ...m.native, "linux-x64": null } });
 const lockEntries = (lock) => [lock?.packages?.["node_modules/node-pty"], lock?.packages?.["node_modules/node-addon-api"]];
-const raw = async (gh, path, ref) => gh(["api", "-H", "Accept: application/vnd.github.raw+json", `repos/${REPO}/contents/${path}?ref=${ref}`]);
+// Every API call names the host too (never gh's configured default).
+const api = (gh, ...rest) => gh(["api", "--hostname", "github.com", ...rest]);
+const raw = async (gh, path, ref) => api(gh, "-H", "Accept: application/vnd.github.raw+json", `repos/${REPO}/contents/${path}?ref=${ref}`);
 
 /** One run: its record from the API, the inputs at its commit, its own printed record, and its artifact, each checked. */
 async function oneRun({ gh, runId, workDir, manifest, lock }) {
   if (!RUN_ID.test(runId)) refuse(`run ${runId}: not a run id`);
-  const run = JSON.parse(await gh(["api", `repos/${REPO}/actions/runs/${runId}`]));
+  const run = JSON.parse(await api(gh, `repos/${REPO}/actions/runs/${runId}`));
   if (String(run.id) !== runId || run.path !== WORKFLOW_PATH || run.name !== WORKFLOW || run.head_repository?.full_name !== REPO || run.event !== "push" || run.head_branch !== "main" || run.status !== "completed" || run.conclusion !== "success" || !Number.isInteger(run.run_attempt)) {
     refuse(`run ${runId}: not a successful push to main of ${WORKFLOW_PATH} in ${REPO}`);
   }
   // The shape check also keeps the commit from being anything but a hash inside the API paths below.
   if (!SHA40.test(run.head_sha ?? "")) refuse(`run ${runId}: not a commit hash`);
   const commit = run.head_sha;
-  // On REPO's main (reviewed and merged): main...commit is "identical" or "behind", never "ahead" or "diverged".
-  const status = JSON.parse(await gh(["api", `repos/${REPO}/compare/main...${commit}`])).status;
+  // On REPO's main branch (reviewed and merged; refs/heads/ so a tag named main cannot stand in): main...commit is "identical"
+  // or "behind", never "ahead" or "diverged".
+  const status = JSON.parse(await api(gh, `repos/${REPO}/compare/refs/heads/main...${commit}`)).status;
   if (status !== "identical" && status !== "behind") refuse(`run ${runId}: ${commit} is not on ${REPO}'s main`);
   // The run built exactly these inputs.
   if (!isDeepStrictEqual(withoutLinux(JSON.parse(await raw(gh, MANIFEST_PATH, commit))), withoutLinux(manifest))) refuse(`run ${runId}: the manifest at ${commit} is not the one promoted`);
   if (!isDeepStrictEqual(lockEntries(JSON.parse(await raw(gh, "package-lock.json", commit))), lockEntries(lock))) refuse(`run ${runId}: the lock at ${commit} is not the one promoted`);
   const blob = async (path) => {
-    const sha = JSON.parse(await gh(["api", `repos/${REPO}/contents/${path}?ref=${commit}`])).sha;
+    const sha = JSON.parse(await api(gh, `repos/${REPO}/contents/${path}?ref=${commit}`)).sha;
     if (!/^[0-9a-f]{40}$/.test(sha ?? "")) refuse(`run ${runId}: no blob for ${path}`);
     return sha;
   };
@@ -146,7 +149,7 @@ export function promotedText(text, hash) {
 }
 
 /** Prepare the promotion: the attestation and the manifest change, and the owner's upload command. Uploads nothing. */
-export async function prepare({ manifestPath, lockPath, attestationsDir, runIds, workDir, gh }) {
+export async function prepare({ manifestPath, lockPath, attestationsDir, runIds, workDir, gh, rename = renameSync }) {
   if (runIds.length < 2) refuse("promotion: at least two runs");
   if (new Set(runIds).size !== runIds.length) refuse("promotion: the same run twice");
   const manifest = readManifest(manifestPath);
@@ -181,16 +184,22 @@ export async function prepare({ manifestPath, lockPath, attestationsDir, runIds,
   if (sha256(readRegular(workDir, asset)) !== attestation.archive.sha256) refuse("promotion: the asset copy changed");
   // The manifest's text is re-read and re-checked right before the write; the attestation goes first (wx), the manifest by a
   // rename of a sibling temp file, and a failure removes the attestation again, so a retry starts clean.
-  const next = promotedText(readFileSync(manifestPath, "utf8"), hash);
+  // ...and must still be the manifest and lock the runs were verified against.
+  const text = readFileSync(manifestPath, "utf8");
+  if (!isDeepStrictEqual(withoutLinux(JSON.parse(text)), withoutLinux(manifest))) refuse("promotion: the manifest changed while the runs were checked");
+  if (!isDeepStrictEqual(lockEntries(JSON.parse(readFileSync(lockPath, "utf8"))), lockEntries(lock))) refuse("promotion: the lock changed while the runs were checked");
+  const next = promotedText(text, hash);
   mkdirSync(attestationsDir, { recursive: true });
   const attestationPath = join(attestationsDir, `linux-x64-${hash}.json`);
   writeFileSync(attestationPath, `${JSON.stringify(attestation, null, 2)}\n`, { flag: "wx" });
   const tmp = join(dirname(manifestPath), `.node-pty.manifest.${process.pid}.tmp`);
+  let wrote = false;
   try {
     writeFileSync(tmp, next, { flag: "wx" });
-    renameSync(tmp, manifestPath);
+    wrote = true;
+    rename(tmp, manifestPath);
   } catch (e) {
-    rmSync(tmp, { force: true });
+    if (wrote) rmSync(tmp, { force: true }); // only a temp file this call wrote; never one that was already there
     unlinkSync(attestationPath);
     throw e;
   }
@@ -251,6 +260,6 @@ if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.
     console.log(`promotion prepared: ${out.attestationPath}`);
     console.log("THE REPOSITORY OWNER runs (an outward action; this script never does):");
     for (const c of out.command) console.log(`  ${c}`);
-    console.log(`then: node apps/desktop/scripts/promote-native.mjs --verify-asset ${out.attestationPath} --out <new dir>`);
+    console.log(`then: node apps/desktop/scripts/promote-native.mjs --verify-asset '${out.attestationPath}' --out <new dir>`);
   }
 }

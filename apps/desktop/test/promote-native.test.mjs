@@ -3,7 +3,7 @@
 // API, the run log, the artifact download and the release download do. Mutants: scripts/mutation/os-3p-promote.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,11 +39,14 @@ function rig(t, over = {}) {
   const log = { "1001": "log one", "1002": "log two" };
   const runs = { "1001": runOf("1001", C1), "1002": runOf("1002", C2), ...over.runs };
   const calls = [];
-  const gh = async (args) => {
-    calls.push(args);
+  const gh = async (all) => {
+    calls.push(all);
+    // Every API call names the host.
+    if (all[0] === "api") assert.deepEqual(all.slice(1, 3), ["--hostname", "github.com"]);
+    const args = all[0] === "api" ? ["api", ...all.slice(3)] : all;
     const [a0, a1] = args;
     if (a0 === "api" && args.length === 2 && a1.startsWith(`repos/${REPO}/actions/runs/`)) return JSON.stringify(runs[a1.split("/").pop()]);
-    if (a0 === "api" && args.length === 2 && a1.startsWith(`repos/${REPO}/compare/main...`)) {
+    if (a0 === "api" && args.length === 2 && a1.startsWith(`repos/${REPO}/compare/refs/heads/main...`)) {
       const c = a1.split("...")[1];
       return JSON.stringify({ status: (over.onMain ?? { [C1]: "identical", [C2]: "behind" })[c] ?? "ahead" });
     }
@@ -78,12 +81,12 @@ function rig(t, over = {}) {
   };
   const workDir = join(root, "work");
   const attestationsDir = join(root, "attestations");
-  const go = (runIds = ["1001", "1002"], dir = workDir) => prepare({ manifestPath, lockPath, attestationsDir, runIds, workDir: dir, gh });
+  const go = (runIds = ["1001", "1002"], dir = workDir, extra = {}) => prepare({ manifestPath, lockPath, attestationsDir, runIds, workDir: dir, gh, ...extra });
   const unchanged = (what) => {
     assert.equal(readFileSync(manifestPath, "utf8"), readFileSync(MANIFEST, "utf8"), `${what}: the manifest is unchanged`);
     assert.equal(existsSync(attestationsDir) && readdirSync(attestationsDir).length > 0, false, `${what}: no attestation`);
   };
-  return { root, manifestPath, attestationsDir, workDir, calls, go, gh, unchanged };
+  return { root, manifestPath, lockPath, attestationsDir, workDir, calls, go, gh, unchanged };
 }
 
 test("two push runs to main of distinct commits with the same inputs and pty.node: the whole attestation, and ONLY linux-x64 changes", async (t) => {
@@ -110,6 +113,7 @@ test("two push runs to main of distinct commits with the same inputs and pty.nod
   assert.ok(!r.calls.some((c) => c[0] === "release"), "nothing was uploaded");
   for (const c of r.calls) assert.ok(c.includes(REPO) || c.some((x) => x.startsWith(`repos/${REPO}/`)), `pinned: ${c.join(" ")}`);
   assert.equal(readFileSync(join(r.workDir, asset), "utf8"), "log one");
+  for (const d of [r.workDir, join(r.workDir, "run-1001"), join(r.workDir, "run-1002")]) assert.equal(statSync(d).mode & 0o777, 0o700, `${d} is private`);
   assert.deepEqual(out.command, [
     `gh release view ${RELEASE} -R ${REPO} >/dev/null 2>&1 || gh release create ${RELEASE} -R ${REPO} --latest=false --title "Native build records" --notes "Build logs of promoted native outputs (OS-3p)."`,
     `gh release upload ${RELEASE} -R ${REPO} '${join(r.workDir, asset)}'`,
@@ -141,6 +145,7 @@ test("the run must have built exactly the promoted inputs: the manifest and lock
   for (const [what, over, re] of [
     ["other headers in the manifest at the commit", { manifestAt: { [C2]: bump } }, /the manifest at .* is not the one promoted/],
     ["another node-pty in the lock at the commit", { lockAt: { [C1]: lockOf((l) => (l.packages["node_modules/node-pty"].version = "1.0.0")) } }, /the lock at .* is not the one promoted/],
+    ["another node-addon-api in the lock at the commit", { lockAt: { [C2]: lockOf((l) => (l.packages["node_modules/node-addon-api"].version = "8.0.0")) } }, /the lock at .* is not the one promoted/],
     ["another image on the SECOND run only", { image: { "1002": `${REAL.build.image}@sha256:${"0".repeat(64)}` } }, /not the manifest's image/],
     ["other tools logged", { tools: { "1002": { ...REAL.build.tools, make: "4.4" } } }, /other tools/],
     ["a record line twice", { log: (id, std) => std + std }, /exactly once/],
@@ -185,6 +190,8 @@ test("the work directory is new and private; nothing is re-promoted or overwritt
   await assert.rejects(r.go(), refused(/already exists/), "an existing work directory");
   await assert.rejects(r.go(["1001", "1002"], join(r.root, "it's")), refused(/not a plain absolute path/), "a path the printed command would break on");
   await assert.rejects(r.go(["1001", "1002"], "work"), refused(/not a plain absolute path/), "a relative path");
+  mkdirSync(join(r.root, "x"));
+  await assert.rejects(r.go(["1001", "1002"], `${r.root}/x/../work2`), refused(/not a plain absolute path/), "a path through ..");
   r.unchanged("refused work directories");
   // An existing attestation is never overwritten (and the manifest is not touched).
   const e = rig(t);
@@ -194,9 +201,26 @@ test("the work directory is new and private; nothing is re-promoted or overwritt
   assert.equal(readFileSync(e.manifestPath, "utf8"), readFileSync(MANIFEST, "utf8"));
   // The manifest's temp file cannot be written: the attestation is removed again, so a retry starts clean.
   const f = rig(t);
-  writeFileSync(join(dirname(f.manifestPath), `.node-pty.manifest.${process.pid}.tmp`), "in the way");
+  const planted = join(dirname(f.manifestPath), `.node-pty.manifest.${process.pid}.tmp`);
+  writeFileSync(planted, "in the way");
   await assert.rejects(f.go(), (x) => x.code === "EEXIST");
   f.unchanged("a failed manifest write");
+  assert.equal(readFileSync(planted, "utf8"), "in the way", "a temp file this call did not write is left alone");
+  // The rename fails after the temp file was written: the temp file and the attestation are both removed.
+  const g = rig(t);
+  await assert.rejects(g.go(["1001", "1002"], g.workDir, { rename: () => { throw Object.assign(new Error("rename"), { code: "EXDEV" }); } }), (x) => x.code === "EXDEV");
+  g.unchanged("a failed rename");
+  assert.equal(existsSync(join(dirname(g.manifestPath), `.node-pty.manifest.${process.pid}.tmp`)), false, "its own temp file is removed");
+  // The manifest or the lock changes while the runs are checked (after the first run's download): refused, nothing written.
+  for (const [what, file, edit, re] of [
+    ["the manifest", "manifestPath", (s) => s.replace('"comment": "OS-3p', '"comment": "changed OS-3p'), /the manifest changed while/],
+    ["the lock", "lockPath", () => lockOf((l) => (l.packages["node_modules/node-addon-api"].version = "8.0.0")), /the lock changed while/],
+  ]) {
+    let h;
+    h = rig(t, { artifact: (d, id) => { mkdirSync(join(d, "artifact")); writeFileSync(join(d, "artifact", "pty.node"), "the module"); writeFileSync(join(d, "build.log"), id === "1001" ? "log one" : "log two"); if (id === "1002") writeFileSync(h[file], edit(readFileSync(h[file], "utf8"))); } });
+    await assert.rejects(h.go(), refused(re), what);
+    assert.equal(existsSync(h.attestationsDir), false, `${what}: no attestation`);
+  }
   // Promoted: never again from here.
   const p = rig(t);
   await p.go();
