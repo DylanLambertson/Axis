@@ -31,6 +31,8 @@ export interface IntegrationsVault {
   reveal(entry: string): Promise<string>;
   /** The entry's metadata only (no decryption); `undefined` when there is none; `internal` when the backend fails. */
   info(entry: string): Promise<{ readonly protection: string; readonly backendChanged: boolean } | undefined>;
+  /** Removes the entry (disconnect): what the backend's `remove` returned; `internal` when the backend fails (outcome unknown). */
+  remove(entry: string): Promise<boolean>;
 }
 
 /** The vault over `backend`, or `undefined` with no backend (production until PV-N0c: nothing is revealed or sent). */
@@ -50,5 +52,6 @@ export function integrationsVault(backend: SecretBackend | undefined): Integrati
         throw new IntegrationRefusal("internal");
       }
     },
+    remove: (entry: string) => vault.remove(entry).catch(() => Promise.reject(new IntegrationRefusal("internal"))),
   });
 }

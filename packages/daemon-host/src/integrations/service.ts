@@ -8,6 +8,7 @@ import { parseJsonBody } from "../net/egress-limits.js";
 import { declaredOrigins, egressTarget } from "../net/host.js";
 import { Credential, authorize, matchTarget, type AuthorizedRequest } from "../net/url-pattern.js";
 import { echoInParsed, echoInRaw, echoNeedles } from "./echo.js";
+import { DISCONNECT_BOUND_MS, createDisconnect, type DisconnectMarks } from "./disconnect.js";
 import { IntegrationLifecycle, type ReadTicket } from "./lifecycle.js";
 import { CONNECTORS, connectorOf, operationOf, type Connector, type ReadOperation } from "./registry.js";
 import { COMPOSE_REASON, EGRESS_REASON, IntegrationRefusal, MATCH_REASON, TARGET_REASON, reasonIn, type IntegrationReason } from "./wire.js";
@@ -38,6 +39,8 @@ export interface IntegrationsServiceDeps {
   readonly connectors?: Readonly<Record<string, Connector>>;
   /** TEST ONLY: the lifecycle record, so a test can invalidate an integration before disconnect is served (the composition never passes one). */
   readonly lifecycle?: IntegrationLifecycle;
+  /** TEST ONLY: how long a disconnect's answer waits for its removal (the composition never passes one). */
+  readonly disconnectBoundMs?: number;
 }
 
 export interface ReadInput {
@@ -55,6 +58,8 @@ export interface IntegrationsService {
    * a dependant on it for as long as the signal lives, so a long-lived signal must not be passed here.
    */
   read(input: ReadInput, signal: AbortSignal): Promise<{ readonly status: number; readonly result: unknown }>;
+  /** Removes the integration's credential (integrations-disconnect.md §5); `marks` is the caller's request-scoped key mark. */
+  disconnect(projectId: string, integrationId: string, marks: DisconnectMarks): Promise<{ readonly integration: Integration; readonly changed: boolean }>;
 }
 
 const refuse = (reason: IntegrationReason): never => {
@@ -99,7 +104,10 @@ export function createIntegrationsService(deps: IntegrationsServiceDeps): Integr
     }
   };
 
+  const disconnect = createDisconnect({ registry, vault, lifecycle, append, describe, boundMs: deps.disconnectBoundMs ?? DISCONNECT_BOUND_MS });
+
   return {
+    disconnect,
     list: async () => Promise.all(Object.values(registry).map(describe)),
 
     status: async (_projectId, integrationId) => describe(connectorOf(registry, integrationId) ?? refuse("not_found")),
@@ -138,9 +146,9 @@ export function createIntegrationsService(deps: IntegrationsServiceDeps): Integr
     origin: string, composed: ReturnType<typeof composeRequest>, matched: Exclude<ReturnType<typeof matchTarget>, string>, ticket: ReadTicket,
   ): Promise<{ readonly status: number; readonly result: unknown }> {
     // The caller's cancellation wins (integrations-disconnect.md §3.2 "Both"): with both causes during the reveal, the read goes on
-  // as a plain cancel-during-reveal does (net-read-slice.md §4.1), so its success credential row is written and it is then
-  // refused `cancelled` before any send. That row is the established cancel behaviour, not a missed invalidation.
-  const invalidated = (): boolean => !signal.aborted && !ticket.valid();
+    // as a plain cancel-during-reveal does (net-read-slice.md §4.1), so its success credential row is written and it is then
+    // refused `cancelled` before any send. That row is the established cancel behaviour, not a missed invalidation.
+    const invalidated = (): boolean => !signal.aborted && !ticket.valid();
 
     // Step 4: the vault's reveal gate refuses a weak or moved entry; the connector's shape is checked before any use. Every
     // reveal attempt writes one credential row (audit C L1, as the providers binding audits every read, DMN-5): a refused
@@ -233,8 +241,9 @@ export function createIntegrationsService(deps: IntegrationsServiceDeps): Integr
   }
 }
 
-/** The exact payload keys of the two rows (audit payload policy): nothing else is ever stored. */
+/** The exact payload keys of the three rows (audit payload policy): nothing else is ever stored. */
 export const INTEGRATIONS_PAYLOAD_ALLOWLIST: Readonly<Record<string, readonly string[]>> = Object.freeze({
   "integration.credential": Object.freeze(["integrationId", "operation", "projectId", "actorKind", "purpose", "reason"]),
   "integration.request": Object.freeze(["integrationId", "operation", "projectId", "status", "bytesOut", "bytesIn", "durationMs", "reason"]),
+  "integration.disconnect": Object.freeze(["integrationId", "projectId", "actorKind", "phase", "reason", "changed"]),
 });
