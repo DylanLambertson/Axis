@@ -26,6 +26,9 @@ const READY = {
 
 async function shoot(win, scenario, theme, reports) {
   nativeTheme.themeSource = theme;
+  // The hostile names are as long as the readers allow (80 and 64 characters): in a narrow window they must wrap, so the
+  // main region's own overflow check below can fail.
+  win.setContentSize(scenario === "hostile" ? 420 : 1100, 900);
   await win.loadURL("about:blank");
   await win.loadFile(page, { hash: "/home", search: `scenario=${scenario}` });
   const js = (s) => win.webContents.executeJavaScript(s);
@@ -49,7 +52,8 @@ async function shoot(win, scenario, theme, reports) {
       handlers: all.flatMap((e) => [...e.attributes].map((a) => a.name)).filter((n) => /^on/i.test(n)),
       urlAttributes: all.flatMap((e) => [...e.attributes].map((a) => a.name)).filter((n) => /^(href|src|srcset|action|formaction|xlink:href)$/i.test(n)),
       bidi: /[\\u202a-\\u202e\\u2066-\\u2069]/.test(document.body.textContent),
-      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      // The main region scrolls inside itself, so its own overflow is what a too-wide row would show (the page never widens).
+      overflow: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, main ? main.scrollWidth - main.clientWidth : 0),
       theme: document.documentElement.dataset.theme,
       banner: document.body.textContent.includes("Sample data from the development scenario"),
     };

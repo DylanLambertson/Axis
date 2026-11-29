@@ -27,7 +27,7 @@ test("hostile names are text: markup escaped, no element or attribute from them,
   const tags = new Set([...html.matchAll(/<([a-zA-Z][a-zA-Z0-9]*)/g)].map((m) => m[1]));
   assert.deepEqual([...tags].filter((t) => !["div", "p", "span", "ul", "li", "section", "h2"].includes(t!)), [], "only the elements the component writes");
   assert.doesNotMatch(html, /[‪-‮⁦-⁩]/, "no bidi control reaches the page");
-  assert.match(html, /data:text\/html,&lt;script&gt;alert\(1\)&lt;\/script&gt;d{30}/, "a data URL holding a script is plain text");
+  assert.match(html, /data:text\/html,&lt;script&gt;alert\(1\)&lt;\/script&gt;d{40}/, "a data URL holding a script is plain text");
   // Every attribute value in the home is one the component wrote: classes, aria labels, generated ids.
   for (const [, name, value] of html.matchAll(/ ([a-z-]+)="([^"]*)"/g)) {
     assert.ok(["class", "aria-label", "aria-labelledby", "aria-hidden", "id", "role"].includes(name!), `attribute ${name}`);
@@ -92,19 +92,14 @@ test("run rows are keyed by kind and id: the screen keys a run by the model's <k
   assert.doesNotMatch(source, /key=\{run\.runId\}/);
 });
 
-test("a CLI and a composer run with one id both render", async () => {
+test("a CLI and a composer run with one id both render, each with its own status", async () => {
   const shared: AxisFakeScenario = {
     ...DEMO_SCENARIO,
     "axis.runs/1 list": { runs: [{ runId: "run-cli-1", workspaceId: "ws-proration", mode: "agent", providerId: null, modelId: null, state: "RUNNING", reason: null, createdAt: "2026-11-28T09:00:00.000Z", startedAt: "2026-11-28T09:00:00.000Z", endedAt: null, live: true, awaitingApproval: true, usage: null }] },
   };
-  const errors: unknown[] = [];
-  const original = console.error;
-  console.error = (...args: unknown[]) => void errors.push(args);
-  try {
-    const html = await markup(shared);
-    assert.match(html, /Waiting for your approval/);
-  } finally {
-    console.error = original;
-  }
-  assert.deepEqual(errors, [], "no duplicate key warning");
+  const html = await markup(shared);
+  const workspace = html.slice(html.indexOf("fix-proration-rounding"), html.indexOf("feat-webhook-retries"));
+  assert.equal(workspace.match(/class="axis-home__run"/g)?.length, 2, "two rows for one shared id");
+  assert.match(workspace, /CLI<\/span><span>Quiet: may be waiting for input/);
+  assert.match(workspace, /Composer<\/span><span>Waiting for your approval/);
 });

@@ -4,7 +4,7 @@
 // (the production build until the connect path, OS-3.2b, gives it one) the daemon is `down` and there is no snapshot.
 
 import { useEffect, useState } from "react";
-import { AxisDaemonApi, AxisSnapshotLoader, type AxisDaemonStatus, type IAxisDaemonClient, type IAxisSnapshot } from "@axis/shell-core";
+import { AxisDaemonApi, AxisSnapshotLoader, isUsable, type AxisDaemonStatus, type IAxisDaemonClient, type IAxisSnapshot } from "@axis/shell-core";
 
 /** How long after a load settles the next one starts. */
 export const POLL_MS = 2_000;
@@ -22,15 +22,32 @@ export function useDaemon(client: IAxisDaemonClient | undefined, pollMs: number 
     if (client === undefined) return undefined;
     const loader = new AxisSnapshotLoader(new AxisDaemonApi(client));
     let live = true;
+    let loading = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // A load never settling (the client's own call timeouts bound it) would stop the polling; the client owns those bounds.
     const tick = async () => {
       timer = undefined;
-      const snapshot = await loader.load(client.status);
+      loading = true;
+      const status = client.status;
+      const snapshot = await loader.load(status);
+      loading = false;
       if (!live) return;
-      setData({ status: client.status, snapshot });
+      setData({ status, snapshot });
       timer = setTimeout(() => void tick(), pollMs);
     };
-    const listener = client.onDidChangeStatus((status) => setData((d) => ({ ...d, status })));
+    // A status change never pairs a new status with an old snapshot: going down drops the snapshot, and coming back
+    // starts a load at once (one at a time: a running load is left to finish).
+    const listener = client.onDidChangeStatus((status) => {
+      if (!isUsable(status)) {
+        setData({ status, snapshot: undefined });
+        return;
+      }
+      setData((d) => ({ ...d, status, snapshot: undefined }));
+      if (!loading) {
+        if (timer !== undefined) clearTimeout(timer);
+        void tick();
+      }
+    });
     void tick();
     return () => {
       live = false;

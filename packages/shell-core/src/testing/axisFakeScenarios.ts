@@ -125,12 +125,12 @@ export const HOSTILE_TEXT_SCENARIO: AxisFakeScenario = Object.freeze({
 	'axis.projects/1 list': {
 		projects: [
 			{ id: BILLING, name: 'billing\u202Eecivres <img src=x onerror=alert(1)>', trusted: true },
-			{ id: DOCS, name: 'data:text/html,<script>alert(1)</script>' + 'd'.repeat(30), trusted: false },
+			{ id: DOCS, name: 'data:text/html,<script>alert(1)</script>' + 'd'.repeat(40), trusted: false },
 		],
 	},
 	'axis.agents/1 list': (params: Readonly<Record<string, unknown>>) => ({
 		agents: params.projectId !== BILLING ? [] : [{
-			id: 'agent-fixer', projectId: BILLING, name: '<b onclick="x()">Fixer</b>\u2066x', launch: { kind: 'cli', entryId: 'cli-claude-code' },
+			id: 'agent-fixer', projectId: BILLING, name: '<b onclick="x()">Fixer</b>\u2066' + 'w'.repeat(36), launch: { kind: 'cli', entryId: 'cli-claude-code' },
 			homeWorkspaceId: 'ws-proration', groupId: null, archived: false, createdAt: T0, updatedAt: T0,
 		}],
 	}),

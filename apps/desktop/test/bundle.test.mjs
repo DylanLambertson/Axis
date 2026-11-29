@@ -33,7 +33,7 @@ test("the production renderer has no development entry, and the development bund
   } finally {
     rmSync(devOut, { recursive: true, force: true });
   }
-  assert.doesNotMatch(readFileSync(join(out, "renderer", "renderer.js"), "utf8"), /Sample data from the development scenario|HOSTILE|onerror=alert/, "no development text in production");
+  assert.doesNotMatch(readFileSync(join(out, "renderer", "renderer.js"), "utf8"), /Sample data from the development scenario|onerror=alert|billing-service/, "no development text in production");
 });
 
 test("the renderer bundle carries no test or development code: nothing of @axis/shell-core/testing (the fake daemon, OS-5b)", () => {
