@@ -66,3 +66,47 @@ export type AxisDataProvenance = 'daemon' | 'sample';
 
 /** Journal-id pattern of the contracts: `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`. */
 export const AXIS_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** A worker of a project (`axis.agents/1.list`), display data only: its launch is kept as its kind. */
+export interface IAxisWorkerInfo {
+	readonly id: string;
+	readonly projectId: string;
+	/** Cleaned for display. */
+	readonly name: string;
+	readonly kind: 'composer' | 'cli';
+	readonly homeWorkspaceId: string;
+	readonly groupId: string | null;
+	readonly archived: boolean;
+}
+
+export type AxisComposerMode = 'ask' | 'edit' | 'agent';
+
+/** A composer run (`axis.runs/1.list`), display data only. */
+export interface IAxisComposerRun {
+	readonly runId: string;
+	readonly workspaceId: string;
+	readonly mode: AxisComposerMode | null;
+	readonly state: AxisRunState;
+	readonly reason: string | null;
+	readonly createdAt: string;
+	readonly startedAt: string | null;
+	readonly endedAt: string | null;
+	readonly live: boolean;
+	readonly awaitingApproval: boolean;
+}
+
+/** A saturating count: `capped` means "at least `n`", shown as "999+". */
+export interface IAxisCount {
+	readonly n: number;
+	readonly capped: boolean;
+}
+
+/** What needs the user in one project (`axis.attention/1.summary`). */
+export interface IAxisAttentionInfo {
+	readonly projectId: string;
+	readonly approvalsWaiting: IAxisCount;
+	readonly failedRuns: IAxisCount;
+	readonly quietCliRuns: IAxisCount;
+	readonly driftFlags: IAxisCount;
+	readonly unreadMessages: IAxisCount;
+}
