@@ -11,7 +11,7 @@
 |---|---|---|---|---|---|
 | `axis.integrations/1` | `list`, `status` | read | 0 | none | The project's integrations (id, label, punycode origins, operations with a `write` flag, declared and granted scopes, state) |
 | | `connect` | credential | 4 | none | Start the device-code flow, user only. A tier 4 challenge: main's native dialog is the approval and also shows the code and verification host (ADR 0009 decision 6); they are never returned. Replies with `connecting` |
-| | `disconnect` | write | 1 | none | Delete the vault entry, drop the memory token, cancel in-flight requests; only lowers privilege |
+| | `disconnect` | write | 1 | required | Delete the vault entry, drop the memory token, cancel in-flight requests; only lowers privilege. The key replays a lost answer while the store retains it; partial effects and retention: `integrations-disconnect.md` §2.1 |
 | | `read` | read | 0 | none | One read operation (a `GET` or `HEAD` of the connector) of the integration's closed set with typed arguments; a write operation here is `operation_kind_mismatch` |
 | | `write` | network | 3 | **required** | One write operation with typed arguments: its own permission and a tier-3 challenge showing the integration, the operation and the exact values (D-10); the retry carries `approval`; a read operation here is `operation_kind_mismatch` |
 | `axis.net/1` | `read` | read | 0 | none | A plugin's `GET` or `HEAD` to a granted `net:<origin>`: origin and composed path; subject to the per-plugin request and byte budget |
