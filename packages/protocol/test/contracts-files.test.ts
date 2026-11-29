@@ -6,6 +6,8 @@ import {
   FILES_REASONS,
   filesReasonSchema,
   lookupMethod,
+  lookupMethodIn,
+  plannedContracts,
   MAX_FILES_CURSOR,
   MAX_FILES_DISPLAY_NAME,
   MAX_FILES_RULE_LABEL,
@@ -59,9 +61,14 @@ runSuite(SAMPLES);
 const req = (m: "list" | "stat" | "read") => schemaOf("axis.files", m, "request");
 const res = (m: "list" | "stat" | "read") => schemaOf("axis.files", m, "response");
 
-test("axis.files/1 is planned: no host can serve it until DC-1a PR 5", () => {
-  assert.equal(lookupMethod("axis.files", 1, "list"), undefined);
-  assert.equal(lookupMethod("axis.files", 1, "read"), undefined);
+test("axis.files/1 is served (DC-1a PR 5b) and no longer planned, with its tiers, reads and no replay", () => {
+  for (const [m, tier] of [["list", 0], ["stat", 0], ["read", 1]] as const) {
+    const spec = lookupMethod("axis.files", 1, m);
+    assert.equal(spec?.tier, tier, m);
+    assert.equal(spec?.sideEffect, "read", m);
+    assert.equal(spec?.idempotency, "none", m);
+    assert.equal(lookupMethodIn(plannedContracts, "axis.files", 1, m), undefined, `${m} is not planned too`);
+  }
 });
 
 test("the target is exactly one of a workspace and a project", () => {

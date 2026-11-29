@@ -80,7 +80,7 @@ describe("headless slice", { skip, timeout: SUITE_TIMEOUT_MS }, () => {
     sup = started.sup;
     const ready = await started.ready;
     assert.equal(ready["degraded"], undefined);
-    assert.deepEqual([...(ready["contracts"] as string[])].sort(), ["axis.agent-groups", "axis.agents", "axis.approvals", "axis.attention", "axis.audit", "axis.cli-runs", "axis.events", "axis.forge", "axis.git", "axis.integrations", "axis.messages", "axis.pages", "axis.plugins", "axis.projects", "axis.providers", "axis.review", "axis.runs", "axis.tasks", "axis.usage", "axis.worktrees"]);
+    assert.deepEqual([...(ready["contracts"] as string[])].sort(), ["axis.agent-groups", "axis.agents", "axis.approvals", "axis.attention", "axis.audit", "axis.cli-runs", "axis.events", ...(process.platform === "linux" ? ["axis.files"] : []), "axis.forge", "axis.git", "axis.integrations", "axis.messages", "axis.pages", "axis.plugins", "axis.projects", "axis.providers", "axis.review", "axis.runs", "axis.tasks", "axis.usage", "axis.worktrees"]);
     trustWindow(sup);
     projectId = await registerProject(sup, fx.repo);
     user = await TestClient.open(sup);
@@ -95,6 +95,11 @@ describe("headless slice", { skip, timeout: SUITE_TIMEOUT_MS }, () => {
     assert.equal(settings.cliEndpoint, false, "the production host's CLI endpoint switch is off until the user turns it on");
     const nobody = await user.call("axis.messages", "send", { recipients: [{ agent: "a1" }], body: { format: "text", text: "hi" } }, true);
     assert.deepEqual([nobody.error?.code, nobody.error?.details], ["E_CONFLICT", { reason: "recipient_refused" }]);
+    // DC-1a PR 5b: on Linux the composed host serves axis.files/1 to the user over the registered checkout.
+    if (process.platform === "linux") {
+      const listed = await user.ok<{ entries: Array<{ name: string | null }> }>("axis.files", "list", { target: { projectId }, path: "" });
+      assert.ok(listed.entries.length > 0 && listed.entries.every((e) => e.name !== ".git"), "the checkout is listed, its .git left out");
+    }
     // PV-D2 slice 2: the composed host serves axis.forge/1 to the user; this fixture's origin is a local path, not GitHub.
     const forge = await user.ok<{ state: string }>("axis.forge", "pullRequests", { projectId, trigger: "view" });
     assert.equal(forge.state, "remote_invalid");

@@ -4,7 +4,7 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { AxisError } from "@axis/audit";
 import type { GitRunner, IndexLockLedger, WorktreeRef } from "@axis/git-ops";
-import { APPROVALS_CONTRACT, APPROVALS_VERSION, PROVIDERS_CONTRACT, PROVIDERS_VERSION, REVIEW_CONTRACT, REVIEW_VERSION, TERMINALS_CONTRACT, WORKTREES_CONTRACT, WORKTREES_VERSION } from "@axis/protocol";
+import { APPROVALS_CONTRACT, APPROVALS_VERSION, FILES_CONTRACT, FILES_VERSION, PROVIDERS_CONTRACT, PROVIDERS_VERSION, REVIEW_CONTRACT, REVIEW_VERSION, TERMINALS_CONTRACT, WORKTREES_CONTRACT, WORKTREES_VERSION } from "@axis/protocol";
 import type { SecretScanner } from "@axis/secret-scan";
 import { createGitOperations, createGitPort, type GitBindingDeps } from "./bindings/git.js";
 import { registerForgeServing } from "./compose-forge.js";
@@ -52,6 +52,9 @@ import { createTaskStart } from "./tasks/start.js";
 import { createTasksContentHooks } from "./tasks/confirm.js";
 import type { TasksService } from "./tasks/service.js";
 import { createProvidersHandlers } from "./handlers/providers.js";
+import { FilesCallLimit } from "./bindings/files-admission.js";
+import { createFilesService } from "./bindings/files.js";
+import { createFilesAuditSink, createFilesHandlers } from "./handlers/files.js";
 import { createReviewAuditSink } from "./handlers/review-audit.js";
 import { createReviewHandlers } from "./handlers/review.js";
 import { ReviewedTrees } from "./handlers/review-store.js";
@@ -228,6 +231,11 @@ export function registerServing(registrar: HandlerRegistrar, services: HostServi
       registry: terms.registry, port, journal, locator: worktrees.locator, belongs: (w, c) => worktreeBelongs(w, c), gate, trust: services.trust, mutex: worktrees.mutex, needsAttention: worktrees.needsAttention,
       shell: () => pickShell({ env: ports.env, platform: config.platform }), env: () => plainTerminalEnv(ports.env, config.platform), now: () => ports.clock.monotonic(), audit: (e) => (audit.append(e), services.anchors.noteWrite()),
     }));
+  }
+  // DC-1a PR 5b: axis.files/1 only when the composition kept it (Linux, files-compose.ts). One daemon-wide call limit.
+  if (services.served.includes(FILES_CONTRACT)) {
+    const files = createFilesService({ journal, limit: new FilesCallLimit(), platform: config.platform, uid: typeof process.getuid === "function" ? process.getuid() : undefined });
+    registrar.register(FILES_CONTRACT, FILES_VERSION, createFilesHandlers({ files, audit: createFilesAuditSink({ append: (e) => (audit.append(e), services.anchors.noteWrite()) }) }));
   }
   registrar.register(
     REVIEW_CONTRACT,
