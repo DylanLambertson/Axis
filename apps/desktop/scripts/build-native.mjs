@@ -27,7 +27,7 @@
 // runner. The promotion (P3) takes its record only from a push-to-main run of a reviewed commit.
 import { createHash } from "node:crypto";
 import { closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NativeInputError, readManifest, sha256, verifyBuilder, verifyHeaders, verifyPackage } from "./native-stage.mjs";
 
@@ -53,13 +53,20 @@ export function sameImage(repoDigests, image, digest) {
   return repoDigests.some((d) => typeof d === "string" && d.endsWith(`@${digest}`) && norm(d.slice(0, d.length - digest.length - 1)) === norm(image));
 }
 
+/** The ONLY links the official Node release may hold (below its top-level directory), each with its exact target. */
+export const NODE_RELEASE_LINKS = Object.freeze({
+  "bin/npm": "../lib/node_modules/npm/bin/npm-cli.js",
+  "bin/npx": "../lib/node_modules/npm/bin/npx-cli.js",
+  "bin/corepack": "../lib/node_modules/corepack/dist/corepack.js",
+});
 // GNU tar's `-tv` line: type and mode, owner/group, size, date, time, then the path.
 const GNU_LINE = /^([-dlhcbp])[rwxsStT-]{9} \S+\/\S+ +\d+ \d{4}-\d{2}-\d{2} \d{2}:\d{2} (.+)$/;
 /**
- * A tar listing must hold only plain files and directories (and, with `links: true`, symlinks whose relative target stays
- * inside the archive): no absolute path, no `..`, no hard link or device. A line not in GNU tar's shape refuses.
+ * A tar listing must hold only plain files and directories, and exactly the links named in `links` (a path below the top-level
+ * directory and its exact target): no other link of any kind (so no chain of links can lead out), no absolute path, no `..`,
+ * no device. A line not in GNU tar's shape refuses.
  */
-export function checkListing(listing, { links = false } = {}) {
+export function checkListing(listing, { links = {} } = {}) {
   const lines = listing.split("\n").filter((l) => l.trim() !== "");
   if (lines.length === 0) refuse("archive: empty");
   for (const l of lines) {
@@ -71,11 +78,10 @@ export function checkListing(listing, { links = false } = {}) {
       if (rest.includes(" -> ") || bad(rest)) refuse(`archive: an unsafe path ${rest}`);
       continue;
     }
-    if (type !== "l" || !links) refuse(`archive: an entry of type ${type} (links are refused)`);
+    if (type !== "l") refuse(`archive: an entry of type ${type} (links are refused)`);
     const [path, target, extra] = rest.split(" -> ");
-    if (extra !== undefined || target === undefined || bad(path) || target.startsWith("/")) refuse(`archive: an unsafe link ${rest}`);
-    const resolved = posix.normalize(posix.join(posix.dirname(path), target));
-    if (resolved.startsWith("../") || resolved === "..") refuse(`archive: a link out of the archive ${rest}`);
+    const below = (path ?? "").split("/").slice(1).join("/");
+    if (extra !== undefined || target === undefined || bad(path) || !Object.hasOwn(links, below) || links[below] !== target) refuse(`archive: not an allowed link ${rest}`);
   }
 }
 
@@ -129,6 +135,9 @@ export async function buildNative({ manifest, repoRoot, workDir, exec, fetch, lo
   const rel = manifest.builder?.nodeRelease;
   if (!/^[a-z0-9.-]+(\/[a-z0-9._-]+)+$/.test(b?.image ?? "") || !/^sha256:[0-9a-f]{64}$/.test(b?.digest ?? "") || typeof b.headersFinalHost !== "string") refuse("manifest: build");
   if (!/^https:\/\/nodejs\.org\/dist\/v[0-9.]+\/node-v[0-9.]+-linux-x64\.tar\.xz$/.test(rel?.url ?? "") || !/^[0-9a-f]{64}$/.test(rel?.sha256 ?? "")) refuse("manifest: node release");
+  // Names from the manifest enter file paths and the container's shell script: exact patterns only.
+  if (!/^node-v[0-9.]+-headers\.tar\.gz$/.test(manifest.headers?.file ?? "")) refuse("manifest: headers file name");
+  if (manifest.builder?.path !== "lib/node_modules/npm/node_modules/node-gyp") refuse("manifest: node-gyp path");
   if (!SAFE_PATH.test(workDir)) refuse("build: the work directory must be an absolute plain path");
   if (existsSync(workDir)) refuse("build: the work directory already exists");
   mkdirSync(workDir, { mode: 0o700 });
@@ -163,7 +172,7 @@ export async function buildNative({ manifest, repoRoot, workDir, exec, fetch, lo
     if (sha256(node.bytes) !== rel.sha256) refuse("node release: sha256");
     const nodeTarball = join(workDir, "node-release.tar.xz");
     writeFileSync(nodeTarball, node.bytes);
-    checkListing(await run(["tar", "-tvJf", nodeTarball], "node release listing"), { links: true });
+    checkListing(await run(["tar", "-tvJf", nodeTarball], "node release listing"), { links: NODE_RELEASE_LINKS });
     mkdirSync(join(inDir, "node-release"));
     await run(["tar", "-xJf", nodeTarball, "--no-same-owner", "-C", join(inDir, "node-release")], "node release extract", 300_000);
     const nodeTree = join(inDir, "node-release", soleDirectory(join(inDir, "node-release"), "node release"));
