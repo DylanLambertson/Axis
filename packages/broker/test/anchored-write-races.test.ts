@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { linkSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ABSENT, replaceAnchored } from "../src/index.js";
+import { ABSENT, BrokerError, replaceAnchored } from "../src/index.js";
 import { arena, dg, reason, skip, temps, traced } from "./anchored-rig.js";
 
 test("a directory that cannot sync refuses before anything is created or renamed, at the root, below it and for a create", { skip }, async () => {
@@ -110,4 +110,27 @@ test("an owner that starts closing in the base check's last lookup, just before 
   assert.equal(await reason(replaceAnchored(w.deps(t.fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 })), "anchor-closed");
   assert.equal(readFileSync(join(w.wt, "a.txt"), "utf8"), "old");
   assert.deepEqual(temps(w.wt), []);
+});
+
+test("an owner closing in the root check just before the base check's open is anchor-closed, never stale", { skip }, async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.txt"), "old");
+  let calls = 0;
+  const probe = traced({ onReadlink: () => void calls++ });
+  await replaceAnchored(w.deps(probe.fs), "wt1", "a.txt", Buffer.from("x"), { base: dg("old"), maxBytes: 1024 });
+  // The readlink of the root check after the temporary file is durable comes right before the base check opens the file.
+  const v = arena();
+  writeFileSync(join(v.wt, "a.txt"), "old");
+  const resolveAndWalk = calls - 2; // the last two are that root check and the parent check before the rename
+  const t = traced({ onReadlink: (n) => void (n === resolveAndWalk + 1 && (v.anchor.closed = true)) });
+  assert.equal(await reason(replaceAnchored(v.deps(t.fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("old"), maxBytes: 1024 })), "anchor-closed");
+  assert.equal(readFileSync(join(v.wt, "a.txt"), "utf8"), "old");
+  assert.deepEqual(temps(v.wt), []);
+});
+
+test("an anchored refusal whose temporary file cannot be removed is temp-left and names the refusal it followed", { skip }, async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "a.txt"), "old");
+  const p = replaceAnchored(w.deps(traced({ fail: "unlink" }).fs), "wt1", "a.txt", Buffer.from("new"), { base: dg("other"), maxBytes: 1024 });
+  await assert.rejects(p, (e: unknown) => e instanceof BrokerError && e.reason === "temp-left" && e.details["refusal"] === "stale");
 });

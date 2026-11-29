@@ -68,6 +68,8 @@ export interface TraceOptions {
   readonly afterFirstRead?: () => void;
   /** Called inside each lstat whose path ends with this name (after the owner's live() check of that lookup). */
   readonly onLstat?: { readonly name: string; readonly run: () => void };
+  /** Called inside each readlink (after the owner's live() check of that lookup), with the call's number. */
+  readonly onReadlink?: (n: number) => void;
   readonly anchor?: Anchor;
 }
 export function traced(o: TraceOptions = {}) {
@@ -75,6 +77,7 @@ export function traced(o: TraceOptions = {}) {
   const unpending: string[] = [];
   let collisions = o.collide ?? 0;
   let plants = o.plant ?? 0;
+  let readlinks = 0;
   const fails = (s: string): boolean => (Array.isArray(o.fail) ? (o.fail as string[]).includes(s) : o.fail === s);
   const rec = (p: string): string => {
     paths.push(p);
@@ -86,7 +89,7 @@ export function traced(o: TraceOptions = {}) {
     ...nodeBrokerFs,
     realpath: (p) => nodeBrokerFs.realpath(rec(p)),
     lstat: (p) => (o.onLstat !== undefined && p.endsWith(`/${o.onLstat.name}`) && o.onLstat.run(), nodeBrokerFs.lstat(rec(p))),
-    readlink: (p) => (nodeBrokerFs.readlink as NonNullable<BrokerFs["readlink"]>)(rec(p)),
+    readlink: (p) => (o.onReadlink?.(++readlinks), (nodeBrokerFs.readlink as NonNullable<BrokerFs["readlink"]>)(rec(p))),
     async openDir(p) {
       const d = await (nodeBrokerFs.openDir as NonNullable<BrokerFs["openDir"]>)(rec(p));
       const base: BrokerDir = { stat: () => d.stat(), fdPath: () => d.fdPath(), names: () => d.names(), childBase: () => d.childBase(), lstatChild: (r) => d.lstatChild(r), close: () => d.close() };

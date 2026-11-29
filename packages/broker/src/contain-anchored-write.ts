@@ -134,12 +134,19 @@ async function place(deps: ContainDeps, s: Spot, ops: Ops, data: Uint8Array, bas
     open = false;
     await tmp.file.close();
     cancelled(o.signal);
-    // After the temporary file is durable and before the rename: the root at its registered path, the parent still at its
-    // place under it (a parent moved out of the root refuses), and the base, all through the handles.
+    // After the temporary file is durable and before the rename: the root at its registered path and the base, through
+    // the handles; then, last of all, the parent still at its place under the root (`parentStill`).
     if ((await checkAnchor(deps.fs, anchor)) !== s.root) throw swapped();
-    if ((await ops.readlink(s.base).catch(() => "")) !== s.parentPath) throw swapped();
+    /**
+     * The parent's own descriptor path is the registered root plus its segments, checked immediately before the rename or
+     * link: a parent moved out of the root before this refuses. One moved in the instant after it is not (RR-115).
+     */
+    const parentStill = async (): Promise<void> => {
+      if ((await ops.readlink(s.base).catch(() => "")) !== s.parentPath) throw swapped();
+    };
     if (base === ABSENT) {
       if ((await viaAnchor(anchor, () => deps.fs.lstat(at(s.name))).catch((e: unknown) => (code(e) === "ENOENT" ? undefined : mapSwap(e)))) !== undefined) throw stale();
+      await parentStill();
       notClosing();
       phase = "placing";
       await ops.link(at(tmp.name), at(s.name)).catch((e: unknown) => {
@@ -154,6 +161,7 @@ async function place(deps: ContainDeps, s: Spot, ops: Ops, data: Uint8Array, bas
     } else {
       cur = await checkBase(deps, at(s.name), s.before as FileStat, base, max);
       if (cur.stat.mode !== s.before?.mode) throw stale(); // the mode given to the temporary file is still the file's
+      await parentStill();
       notClosing();
       phase = "placing";
       await ops.rename(at(tmp.name), at(s.name)).catch(() => {

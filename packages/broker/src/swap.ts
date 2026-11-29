@@ -100,7 +100,7 @@ export async function swapContained(deps: ContainDeps, worktreeId: string, path:
   // Cheap early answers; the checks that count are the ones below, made after the temporary file exists.
   if ((base === ABSENT) !== (target.before === undefined)) throw stale();
   const full = lib.join(target.parent, target.name);
-  const tmpName = `.axis-swap-${randomBytes(8).toString("hex")}.tmp`;
+  const tmpName = `.axis-swap-${randomBytes(16).toString("hex")}.tmp`; // 128 bits, as the anchored writer
   const tmpTarget: ResolvedTarget = { ...target, name: tmpName, before: undefined, realSegments: [...target.realSegments.slice(0, -1), tmpName] };
   const tmpPath = lib.join(target.parent, tmpName);
   const parentStill = async (): Promise<void> => {
