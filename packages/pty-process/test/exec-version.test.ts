@@ -53,7 +53,7 @@ test("MIN_GIT_VERSION: the default adds no floor (pins only); a floor refuses ex
   const { MIN_GIT_VERSION } = await import("../src/index.js");
   assert.equal(MIN_GIT_VERSION, undefined, "default: older git is served with the pins (design §4.1); raising it is the owner's decision");
   const { createPtyService } = await import("../src/index.js");
-  const { channelPair, until } = await import("../testing/helpers.js");
+  const { afterGreeting, channelPair, until } = await import("../testing/helpers.js");
   // An unparseable `git version` is unknown, and unknown counts as older (review N-11): plain exec is refused too.
   for (const [version, allowed] of [["2.43.0", false], ["2.44.0", true], ["unknown-build", false]] as const) {
     const f = fakeExec({ version });
@@ -62,8 +62,7 @@ test("MIN_GIT_VERSION: the default adds no floor (pins only); a floor refuses ex
     t.after(() => (service.dispose(), rmSync(scratchParent, { recursive: true, force: true })));
     const pair = channelPair();
     service.serveControl(pair.b);
-    const got: Array<Record<string, unknown>> = [];
-    pair.a.onMessage((m) => void got.push(m as Record<string, unknown>));
+    const got = afterGreeting<Record<string, unknown>>(pair);
     const gitDir = fakeRepo(t);
     pair.a.send({ t: "exec", req: "m1", argv: [FAKE_GIT, "write-tree"], cwd: "/w", env: {}, timeoutMs: 1000, maxOutput: 1000, repo: { gitDir: "/w/.git", workTree: "/w" } });
     pair.a.send({ t: "scratch-begin", req: "m2", attempt: "attempt-min1", gitDir, worktree: join(gitDir, ".."), tree: TREE });

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import type { ForgeListRequest, ForgeReply } from "@axis/protocol";
 import { createExecCalls, type PtyExecCall, type PtyExecOutcome } from "./exec-client.js";
 import { createForgeCalls } from "./forge-client.js";
-import { controlReply, relayInbound, type ControlReply, type RelayInbound, type RelayOutbound } from "./messages.js";
+import { connReply, controlReply, relayInbound, type ConnReply, type ControlReply, type RelayInbound, type RelayOutbound } from "./messages.js";
 import { probeGroup, signalGroup, validPgid } from "./group.js";
 import { systemClock, systemProcessOps, type Channel, type Clock, type Disposable, type ProcessOps, type PtyExit, type PtyHandle, type PtyPort, type PtySignal, type PtySpawn } from "./ports.js";
 
@@ -35,6 +35,8 @@ export interface PtyProcessPortOptions {
   readonly maxPending?: number;
   /** PV-M6: each endpoint relay message, parsed by the shared envelope schema (the daemon's relay answers it with `relay`). */
   readonly onRelay?: (msg: RelayInbound) => void;
+  /** DC-3b: each data connection report (`conn-served`, `conn-refused`, `conn-closed`, `conns`), parsed strictly. */
+  readonly onConn?: (msg: ConnReply) => void;
   /**
    * Whether a process with this pid exists now (`undefined`: cannot tell). Default: `/proc/<pid>` on Linux, `undefined` elsewhere.
    * Used only for a group whose leader is known to have exited, before signalling its id directly (see `owned`).
@@ -81,6 +83,8 @@ export interface PtyProcessPort extends PtyPort, Disposable {
   revoke(terminalId: string): boolean;
   /** G-2: lets data connection `conn` (the name main gave the brokered port) attach to `terminalId`. Nothing else may. */
   grantTerminal(terminalId: string, conn: string): void;
+  /** DC-3b: retires data connection name `conn` for good in the pty process (terminal-data-broker.md section 5); false when closed. */
+  dropConn(conn: string): boolean;
   /**
    * A plain, bounded git command (`exec`, H9-hooks §4.1). Settles within `call.timeoutMs` plus `spawnTimeoutMs`, and when the
    * channel closes; rejects with a `PtyExecError` code only. The daemon host's `createPtyGitRunner` is its one caller.
@@ -174,6 +178,8 @@ export function createPtyProcessPort(options: PtyProcessPortOptions): PtyProcess
     if (!parsed.success) {
       const relay = relayInbound.safeParse(raw);
       if (relay.success) return void options.onRelay?.(relay.data);
+      const conn = connReply.safeParse(raw);
+      if (conn.success) return void options.onConn?.(conn.data);
       return void (forge.onMessage(raw) || execs.onMessage(raw));
     }
     const m = parsed.data;
@@ -374,6 +380,7 @@ export function createPtyProcessPort(options: PtyProcessPortOptions): PtyProcess
       send({ t: "grant", term: terminalId, conn });
     },
     revoke: (terminalId) => send({ t: "revoke", term: terminalId }),
+    dropConn: (conn) => send({ t: "drop-conn", conn }),
     dispose() {
       if (!closed) {
         closed = true;
@@ -382,7 +389,9 @@ export function createPtyProcessPort(options: PtyProcessPortOptions): PtyProcess
         forge.failAll("channel_closed");
         killKnown();
         // DC-3a review S1: no `exit` can come any more (a replaced port, or a shutdown), so say so with an unknown exit, as a channel
-        // close does: the owner ends its record, and never later signals a recorded group id that may since belong to someone else.
+        // close does: the owner ends its record and does not kill it again. This client itself does NOT refuse a later direct
+        // `kill()`: an unknown exit leaves the group ours (the leader may still run), so such a kill signals the recorded id without a
+        // check (DC-3c, terminal-trust-revocation.md 6.3). Only a pidfd taken at spawn would close that.
         for (const t of terms.values()) settleExit(t, { exitCode: null, signal: null });
       }
       subs.forEach((s) => s.dispose());

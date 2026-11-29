@@ -10,7 +10,7 @@ import { createForgeList } from "../src/forge-list.js";
 import { createNodeExec, createPtyService } from "../src/index.js";
 import { pipeExec } from "../testing/exec.js";
 import { forgeReq, forgeRig, GH_VERSION_OK, type ForgeRig } from "../testing/forge.js";
-import { channelPair, ManualClock, until } from "../testing/helpers.js";
+import { afterGreeting, channelPair, ManualClock, until } from "../testing/helpers.js";
 
 const SKIP = process.platform === "win32" ? "POSIX shebang scripts and process groups" : false;
 const CANARY = "CANARY0d2s1b";
@@ -214,7 +214,7 @@ test("a call killed by a control close never answers on the next channel (review
     const probe = forgeReq({ repo: ".." });
     next.send(probe); // the new channel is served: its own request is answered
     await until(() => next.replies.some((m) => m["req"] === probe["req"]));
-    assert.deepEqual(next.replies.map((m) => m["req"]), [probe["req"]], "nothing for the old req");
+    assert.deepEqual(next.replies.map((m) => m["req"] ?? m["t"]), ["conns", probe["req"]], "the conns greeting (DC-3b), then nothing for the old req");
   });
 });
 
@@ -335,8 +335,7 @@ test("Windows refuses before anything is created; a service without forge answer
   const pair = channelPair();
   const service = createPtyService({ spawn: () => assert.fail("no spawn"), clock: new ManualClock() });
   service.serveControl(pair.b);
-  const replies: unknown[] = [];
-  pair.a.onMessage((m) => void replies.push(m));
+  const replies = afterGreeting<unknown>(pair);
   pair.a.send(forgeReq({ req: "n1" }));
   await until(() => replies.length === 1);
   assert.deepEqual(replies, [{ t: "forge-failed", req: "n1", code: "spawn_missing" }]);

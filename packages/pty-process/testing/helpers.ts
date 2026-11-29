@@ -48,6 +48,26 @@ export function channelPair(): ChannelPair {
   return { a: x.channel, b: y.channel, sent };
 }
 
+/** TEST ONLY. What a control channel hears first (DC-3b, terminal-data-broker.md 5.1) when no data channel is open. */
+export const CONNS_GREETING: { readonly t: "conns"; readonly live: readonly string[] } = Object.freeze({ t: "conns", live: Object.freeze([]) });
+
+/**
+ * TEST ONLY. Listens on the daemon's end of a control channel the service was just handed: checks the service's first message is
+ * the `conns` greeting (sent, not yet delivered: delivery is a later microtask), then records every message after it.
+ */
+export function afterGreeting<T>(pair: ChannelPair): T[] {
+  if (JSON.stringify(pair.sent.b) !== JSON.stringify([CONNS_GREETING])) throw new Error(`expected only the conns greeting, got ${JSON.stringify(pair.sent.b)}`);
+  const replies: T[] = [];
+  let greeted = false;
+  pair.a.onMessage((m) => {
+    // Drop only the greeting itself: if a caller awaited first and something else arrives first, it is kept and the test sees it.
+    const greeting = !greeted && JSON.stringify(m) === JSON.stringify(CONNS_GREETING);
+    greeted = true;
+    if (!greeting) replies.push(m as T);
+  });
+  return replies;
+}
+
 /** Lets queued microtasks and I/O callbacks run; it measures no time. */
 export async function settle(rounds = 20): Promise<void> {
   for (let i = 0; i < rounds; i++) await new Promise<void>((r) => setImmediate(r));
