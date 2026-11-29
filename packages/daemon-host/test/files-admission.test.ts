@@ -206,3 +206,13 @@ test("every platform but Linux is unavailable (a fake platform value)", async ()
     await adm.settle();
   }
 });
+
+test("axis.files/1 stays unserved until DC-1a PR 5: no served method, planned policy rows only", async () => {
+  const { lookupMethod } = await import("@axis/protocol");
+  const { PLANNED_RULES, RULES } = await import("../src/index.js");
+  for (const m of ["list", "stat", "read"]) {
+    assert.equal(lookupMethod("axis.files", 1, m), undefined, `${m} is not in the served registry`);
+    assert.equal(RULES[`axis.files/1.${m}`], undefined, `${m} has no served policy row`);
+    assert.ok(PLANNED_RULES[`axis.files/1.${m}`] !== undefined, `${m} keeps its planned row`);
+  }
+});
