@@ -155,3 +155,22 @@ test("no dialog for a Start or a delete the handler will refuse: an unknown task
   await challenge(r, user, "start", ok, newKey());
   assert.equal(r.nativeConfirms().length, before + 1, "a call that can succeed draws its dialog");
 });
+
+test("the refusal decides on the state UNDER the lock: a delete or an archive landing between the hook and its lock refuses, and nothing is digested", async (t) => {
+  const { start, taskId, journal } = await setup(t);
+  const hooks = createTasksContentHooks({ journal, onPreview: () => undefined });
+  const p = start.preview({ taskId, worker: "w1" });
+  const ctx = {} as never;
+  const lockOf = async (payload: Record<string, unknown>) => hooks.start(ctx, payload as never) as Awaited<ReturnType<typeof hooks.start>>;
+  // The worker archived after the hook returned its lock, before the lock runs.
+  const a = await lockOf({ taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest });
+  journal.agents.archive("w1");
+  let digested = 0;
+  await assert.rejects(Promise.resolve().then(() => a.withLock(async (d: string) => (digested++, d))), (e: unknown) => (e as { code?: string; details?: { reason?: string } }).code === "E_CONFLICT" && (e as { details?: { reason?: string } }).details?.reason === "worker_unavailable");
+  // The task deleted after the hook returned its lock.
+  journal.agents.restore("w1");
+  const b = await lockOf({ taskId, worker: "w1", seq: p.seq, promptDigest: p.promptDigest });
+  journal.tasks.delete(taskId);
+  await assert.rejects(Promise.resolve().then(() => b.withLock(async (d: string) => (digested++, d))), (e: unknown) => (e as { code?: string; details?: { reason?: string } }).code === "E_NOT_FOUND" && (e as { details?: { reason?: string } }).details?.reason === "not_found");
+  assert.equal(digested, 0, "no digest, so no challenge, for either");
+});
