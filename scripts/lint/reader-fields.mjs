@@ -28,7 +28,7 @@
 import ts from "typescript6";
 import { collector, parse, unwrap } from "./renderer-ast.mjs";
 
-export const READER_TEXT_FIELDS = Object.freeze(["baseRef", "branch", "createdAt", "endedAt", "name", "path", "startedAt", "targetSummary"]);
+export const READER_TEXT_FIELDS = Object.freeze(["baseRef", "branch", "createdAt", "displayName", "endedAt", "name", "path", "startedAt", "targetSummary", "text"]);
 export const READER_CHECKED_FIELDS = Object.freeze(["agentId", "baseSha", "epoch", "exitCode", "expiresAt", "head", "headSeq", "reason", "resumed", "runId", "seq", "stalled", "state", "sub", "subscriptionId", "window", "workspaceId"]);
 
 const TEXT = new Set(["text", "absolutePath", "cleanDisplayText"]);

@@ -9,7 +9,14 @@ import type { IAxisNotice } from "@axis/shell-core";
 import { BRAND, rovingIndex } from "@axis/ui";
 import { Keycaps } from "../components/Keycaps.js";
 import { Notices } from "../components/Notice.js";
-import { NAV_ROUTES, type NavRouteId, type RouteId } from "./routes.js";
+import { NAV_ROUTES, type RouteId } from "./routes.js";
+
+/** One rail item: a core route, or a module's nav item (its manifest title, cleaned, and a closed glyph). */
+export interface IRailItem {
+  readonly id: RouteId;
+  readonly label: string;
+  readonly icon: string;
+}
 
 export interface FrameProps {
   readonly route: RouteId;
@@ -19,7 +26,9 @@ export interface FrameProps {
   readonly readOnly: boolean;
   readonly notices: readonly IAxisNotice[];
   readonly announcement: string;
-  readonly onNavigate: (route: NavRouteId) => void;
+  readonly onNavigate: (route: RouteId) => void;
+  /** The modules' rail items, after the core's. */
+  readonly moduleItems?: readonly IRailItem[];
   /** The palette trigger: its keycaps and `aria-keyshortcuts` come from the registry's chord. */
   readonly palette: { readonly keys: readonly string[]; readonly aria: string; readonly onOpen: () => void };
   /** While a modal (the palette) is open, the frame behind it takes no focus or input. */
@@ -31,9 +40,10 @@ export interface FrameProps {
  * The rail's one tab stop, in React state: arrows move it without navigating; a route change (a click, the palette, the
  * hash) puts it back on the current page. Every button's `tabIndex` is derived from it, so there is never a second stop.
  */
-function Rail({ route, onNavigate }: { readonly route: RouteId; readonly onNavigate: (route: NavRouteId) => void }) {
+function Rail({ route, onNavigate, moduleItems }: { readonly route: RouteId; readonly onNavigate: (route: RouteId) => void; readonly moduleItems: readonly IRailItem[] }) {
   const list = useRef<HTMLDivElement>(null);
-  const current = Math.max(0, NAV_ROUTES.findIndex((r) => r.id === route));
+  const items: readonly IRailItem[] = [...NAV_ROUTES, ...moduleItems];
+  const current = Math.max(0, items.findIndex((r) => r.id === route));
   const [roved, setRoved] = useState<{ readonly route: RouteId; readonly stop: number }>({ route, stop: current });
   const stop = roved.route === route ? roved.stop : current;
   // Forget a roved stop once the route changes, so coming back to a route later does not bring it back.
@@ -50,7 +60,7 @@ function Rail({ route, onNavigate }: { readonly route: RouteId; readonly onNavig
   return (
     <nav className="axis-rail" aria-label="Project" data-region="nav">
       <div ref={list} className="axis-rail__list" onKeyDown={onKeyDown}>
-        {NAV_ROUTES.map((r, i) => (
+        {items.map((r, i) => (
           <button
             key={r.id}
             type="button"
@@ -86,7 +96,7 @@ export function Frame(props: FrameProps) {
         <span className="axis-top__activity">{props.activity}</span>
       </header>
       <div className="axis-body">
-        <Rail route={props.route} onNavigate={props.onNavigate} />
+        <Rail route={props.route} onNavigate={props.onNavigate} moduleItems={props.moduleItems ?? []} />
         <main className="axis-main" data-region="main" tabIndex={-1} aria-labelledby="axis-page-title">
           <h1 id="axis-page-title" className="axis-main__title">
             {props.title}

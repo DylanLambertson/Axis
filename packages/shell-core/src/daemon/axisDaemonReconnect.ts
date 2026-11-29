@@ -38,7 +38,7 @@ export const AXIS_RECONNECT_JITTER = 0.2;
  * write by its policy and tier.
  */
 export const AXIS_SHELL_CONTRACTS: ReadonlyArray<{ readonly id: AxisReadContract | 'axis.audit'; readonly versions: readonly number[] }> = Object.freeze(
-	(['axis.projects', 'axis.worktrees', 'axis.cli-runs', 'axis.approvals', 'axis.agents', 'axis.runs', 'axis.attention', 'axis.audit'] as const).map(id => Object.freeze({ id, versions: Object.freeze([1]) })),
+	(['axis.projects', 'axis.worktrees', 'axis.cli-runs', 'axis.approvals', 'axis.agents', 'axis.runs', 'axis.attention', 'axis.audit', 'axis.files'] as const).map(id => Object.freeze({ id, versions: Object.freeze([1]) })),
 );
 
 const STOPPED: ReadonlySet<string> = new Set<AxisDaemonFailureReason>(['lock_held', 'bad_config', 'degraded', 'crash_loop']);

@@ -44,6 +44,8 @@ test("the renderer bundle carries no test or development code: nothing of @axis/
   assert.deepEqual(inputs.filter((i) => /shell-core\/(dist\/)?(src\/)?testing\//.test(i)), []);
   const js = readFileSync(join(out, "renderer", "renderer.js"), "utf8");
   assert.doesNotMatch(js, /billing-service|AxisFakeDaemonClient|AxisFakeProjectBridge/, "no recorded scenario or fake class text");
+  assert.deepEqual(inputs.filter((i) => /sample-module/.test(i)), [], "the test-only module (test/fixtures/sample-module.tsx) never ships");
+  assert.doesNotMatch(js, /axis\.sample|Sample module view/, "nor its text");
 });
 
 test("the renderer bundle runs in strict mode: its first statement is the directive, so a plain function's this is undefined", () => {
