@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // OS-20 part 1: every evasion the renderer boundary rules know, applied in memory to a real file of the tree, must be
-// refused with its own message; every negative must pass. Review 1's 54 fixtures are here (the ones a rule now catches
-// as evasions; the stated limits are listed in each rule's header instead), with one case for each part of each rule.
+// refused with its own message; every negative must pass. There is one case for each part of each rule; what a
+// rule does not catch is listed in its header instead.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { scanDaemonCalls } from "../../scripts/lint/daemon-call-rule.mjs";
@@ -26,7 +26,7 @@ function allowed(scan, file, lines) {
   for (const line of lines) assert.deepEqual(scan(file, mutate(file, "", line)), [], line);
 }
 
-test("R1: the preload global in every spelling (review 1 M1)", () => {
+test("R1: the preload global in every spelling", () => {
   refused(scanPortReach, APP, [
     ["window.axis.connect('n');", /the preload's axis global$/],
     ["(window as any).axis.connect('n');", /the preload's axis global$/],
@@ -140,7 +140,7 @@ test("R4: no network, no navigation, no frames from the renderer", () => {
   ]);
 });
 
-test("daemon calls: each evasion refused (review 1 M2 included), a benign .call allowed", () => {
+test("daemon calls: each evasion refused, a benign .call allowed", () => {
   const calls = (f, t) => {
     const r = scanDaemonCalls(f, t, CORE);
     return [...r.violations, ...(f.startsWith("packages/shell-core/src/daemon/") ? [] : r.pairs.map((p) => `outside the daemon layer: ${p}`))];
@@ -160,7 +160,7 @@ test("daemon calls: each evasion refused (review 1 M2 included), a benign .call 
   allowed(calls, API, ["export const own = (x: object) => Object.prototype.hasOwnProperty.call(x, 'k');"]);
 });
 
-test("R2: HTML sinks and code from strings in every spelling (review 1 S4)", () => {
+test("R2: HTML sinks and code from strings in every spelling", () => {
   refused(scanSinks, SCREEN, [
     ["export const A = (p: any) => <p dangerouslySetInnerHTML={{ __html: p.x }} />;", /dangerouslySetInnerHTML/],
     ["export const A2 = (p: any) => ({ dangerouslySetInnerHTML: p.x });", /an object key dangerouslySetInnerHTML/],
@@ -189,7 +189,7 @@ test("R2: HTML sinks and code from strings in every spelling (review 1 S4)", () 
   ]);
 });
 
-test("R2: URL and handler attributes and props in every spelling (review 1 S4)", () => {
+test("R2: URL and handler attributes and props in every spelling", () => {
   refused(scanSinks, SCREEN, [
     ["export const B = (p: any) => <a href={p.url}>x</a>;", /href is not a plain string literal/],
     ["export const C = (p: any) => <img src={`${p.s}`} />;", /src is not a plain string literal/],
@@ -236,7 +236,7 @@ test("R2: URL and handler attributes and props in every spelling (review 1 S4)",
   ]);
 });
 
-test("R3: a raw daemon value in a reader field is refused, free text is counted, closed and checked values pass (review 1 S3)", () => {
+test("R3: a raw daemon value in a reader field is refused, free text is counted, closed and checked values pass", () => {
   const fields = (f, t) => {
     const r = scanReaderFields(f, t);
     return [...r.violations, ...r.text.map((x) => `text ${x}`), ...r.checked.map((x) => `checked ${x}`)];

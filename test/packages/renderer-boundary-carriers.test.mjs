@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-// OS-20 part 1 review 2: the evasions that review found (ambient declarations, the global object carried as a value,
-// sloppy `this`, raw replies through readers, replies that skip the readers) refused on real files of the tree, and its
-// benign cases allowed. Round-1 evasions are in renderer-boundary-evasions.test.mjs.
+// OS-20 part 1: ambient declarations and type-only imports, the global object carried as a value, sloppy `this`, raw
+// replies through readers and replies that skip the readers, refused on real files of the tree, and benign code of the
+// same shapes allowed. The other evasions are in renderer-boundary-evasions.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { scanDaemonCalls } from "../../scripts/lint/daemon-call-rule.mjs";
@@ -20,7 +20,7 @@ function refused(scan, file, cases) {
   }
 }
 
-test("M3: an ambient declaration shadows nothing, and one of a page name is refused", () => {
+test("an ambient declaration shadows nothing, and one of a page name is refused", () => {
   refused(either, APP, [
     ["declare const axis: { connect(n: string): void }; export const n1 = () => axis.connect('n');", /the preload's axis global, bare/],
     ["declare const axis: { connect(n: string): void }; export const n1b = () => 0;", /an ambient declaration of axis/],
@@ -34,7 +34,7 @@ test("M3: an ambient declaration shadows nothing, and one of a page name is refu
   ]);
 });
 
-test("review 3 M5: a type-only import binds nothing, in every spelling", () => {
+test("a type-only import binds nothing, in every spelling", () => {
   refused(either, APP, [
     ["import type { AxisProjectInfo as axis } from '@axis/shell-core'; export const t1 = () => (axis as any).connect('n');", /the preload's axis global, bare/],
     ["import { type AxisProjectInfo as axis } from '@axis/shell-core'; export const t2 = () => (axis as any).connect('n');", /the preload's axis global, bare/],
@@ -48,7 +48,7 @@ test("review 3 M5: a type-only import binds nothing, in every spelling", () => {
   for (const line of ["import { identity as axis } from './identity.js'; export const ok1 = () => axis.connect('n');", "import { walk as parent } from './walk.js'; export const ok2 = (k: string) => parent[k];"]) assert.deepEqual(either(APP, mutate(APP, "", line)), [], line);
 });
 
-test("review 3 M6: a reply goes first into a reader R3 scans: declared here or imported by its own name from the daemon layer", () => {
+test("a reply goes first into a reader R3 scans: declared here or imported by its own name from the daemon layer", () => {
   const calls = (f, t) => scanDaemonCalls(f, t, CORE, { requireReaders: true }).violations;
   refused(calls, API, [
     ["import { identity as readRaw } from '../view/identity.js'; export const m1 = async (c: any) => readRaw(await c.request('axis.projects', 'list', {}));", /does not go straight into a read\* reader/],
@@ -67,7 +67,7 @@ test("review 3 M6: a reply goes first into a reader R3 scans: declared here or i
   ]) assert.deepEqual(calls(API, mutate(API, "", line)), [], line);
 });
 
-test("S5: the global object used as anything but a member's object is refused, in every carrier", () => {
+test("the global object used as anything but a member's object is refused, in every carrier", () => {
   refused(scanPortReach, APP, [
     ["export const n5 = () => (0, window as any).axis.connect('n');", /the global object used as a value/],
     ["export const n6 = (c: boolean) => ((c ? window : window) as any).axis.connect('n');", /the global object used as a value/],
@@ -90,7 +90,7 @@ test("S5: the global object used as anything but a member's object is refused, i
     ["function n19a() { if (Math.random()) { var axis = 1; } return axis; } export const n19 = () => axis.connect('n');", /bare/],
     ["export const n20 = () => { axis: for (;;) { break axis; } return axis.connect('n'); };", /bare/],
   ]);
-  // The renderer's entry may hand window to installKeyboard and nothing else; no other file may pass it at all (review 3 N10).
+  // The renderer's entry may hand window to installKeyboard and nothing else; no other file may pass it at all.
   const MAIN = "apps/desktop/renderer/main.tsx";
   assert.match(read(MAIN), /installKeyboard\(window,/, "the entry hands window to the keyboard driver");
   assert.deepEqual(scanPortReach(MAIN, read(MAIN)), []);
@@ -99,7 +99,7 @@ test("S5: the global object used as anything but a member's object is refused, i
   refused(scanPortReach, APP, [["export const k = (f: (w: Window) => void) => f(window);", /the global object used as a value/]]);
 });
 
-test("S6: this outside a method is refused (and the bundle is strict: apps/desktop/test/bundle.test.mjs)", () => {
+test("this outside a method is refused (and the bundle is strict: apps/desktop/test/bundle.test.mjs)", () => {
   refused(scanPortReach, APP, [
     ["export const n14 = () => (function (this: any) { return this; })().axis.connect('n');", /this outside a method or class/],
     ["export function n14b(this: any) { return this; }", /this outside a method or class/],
@@ -108,7 +108,7 @@ test("S6: this outside a method is refused (and the bundle is strict: apps/deskt
   assert.deepEqual(scanPortReach(APP, mutate(APP, "", "export class C { x = this; m() { return this; } get g() { return this; } constructor() { const f = () => this; f(); } static { void this; } }")), []);
 });
 
-test("nits: destructured sendBeacon, Object.assign(location), meta refresh and new Audio are refused", () => {
+test("destructured sendBeacon, Object.assign(location), meta refresh and new Audio are refused", () => {
   refused(either, APP, [
     ["export const n21 = (u: string) => { const { sendBeacon: sb } = navigator; return sb.call(navigator, u); };", /sendBeacon, destructured from a page object/],
     ["export const n21b = () => { const { href } = location; return href; };", /href, destructured from a page object/],
@@ -120,7 +120,7 @@ test("nits: destructured sendBeacon, Object.assign(location), meta refresh and n
   ]);
 });
 
-test("S7: review 2's benign cases are clean (scope-aware globals, typed data receivers)", () => {
+test("benign cases are clean (scope-aware globals, typed data receivers)", () => {
   for (const line of [
     "export function walk(node: any, parent: any, k: string) { return parent[k]; }",
     "export const f = (frames: number[], i: number) => frames[i];",
@@ -149,7 +149,7 @@ test("S7: review 2's benign cases are clean (scope-aware globals, typed data rec
   ]);
 });
 
-test("M4: a reader hands on only what it built, and every reply goes through a reader", () => {
+test("a reader hands on only what it built, and every reply goes through a reader", () => {
   const at = (from, to) => scanReaderFields(REPLIES, mutate(REPLIES, from, to)).violations.join("\n");
   const P = "trusted: bool(p.trusted) };";
   assert.match(at(P, "trusted: bool(p.trusted), ...p };"), /a reader spreads a value it did not build/);
