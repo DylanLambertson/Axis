@@ -8,7 +8,8 @@ import { parseJsonBody } from "../net/egress-limits.js";
 import { declaredOrigins, egressTarget } from "../net/host.js";
 import { Credential, authorize, matchTarget, type AuthorizedRequest } from "../net/url-pattern.js";
 import { echoInParsed, echoInRaw, echoNeedles } from "./echo.js";
-import { CONNECTORS, connectorOf, operationOf, type Connector } from "./registry.js";
+import { IntegrationLifecycle, type ReadTicket } from "./lifecycle.js";
+import { CONNECTORS, connectorOf, operationOf, type Connector, type ReadOperation } from "./registry.js";
 import { COMPOSE_REASON, EGRESS_REASON, IntegrationRefusal, MATCH_REASON, TARGET_REASON, reasonIn, type IntegrationReason } from "./wire.js";
 
 /**
@@ -35,6 +36,8 @@ export interface IntegrationsServiceDeps {
   readonly now: () => number;
   /** TEST ONLY: another registry (the composition never passes one). */
   readonly connectors?: Readonly<Record<string, Connector>>;
+  /** TEST ONLY: the lifecycle record, so a test can invalidate an integration before disconnect is served (the composition never passes one). */
+  readonly lifecycle?: IntegrationLifecycle;
 }
 
 export interface ReadInput {
@@ -47,6 +50,10 @@ export interface ReadInput {
 export interface IntegrationsService {
   list(projectId: string): Promise<Integration[]>;
   status(projectId: string, integrationId: string): Promise<Integration>;
+  /**
+   * `signal` is the call's own (the pipeline's per-request signal): the send listens to it through `AbortSignal.any`, which keeps
+   * a dependant on it for as long as the signal lives, so a long-lived signal must not be passed here.
+   */
   read(input: ReadInput, signal: AbortSignal): Promise<{ readonly status: number; readonly result: unknown }>;
 }
 
@@ -58,6 +65,7 @@ const entryOf = (id: string): string => `integration:${id}`;
 export function createIntegrationsService(deps: IntegrationsServiceDeps): IntegrationsService {
   const registry = deps.connectors ?? CONNECTORS;
   const { vault, sender, redactor, audit, now } = deps;
+  const lifecycle = deps.lifecycle ?? new IntegrationLifecycle();
 
   /** The state from the entry's metadata only (no decryption). A backend failure is not a state: `internal`. */
   const describe = async (c: Connector): Promise<Integration> => {
@@ -114,91 +122,115 @@ export function createIntegrationsService(deps: IntegrationsServiceDeps): Integr
       const matched = matchTarget(composed, target);
       if (typeof matched === "string") return refuse(reasonIn(MATCH_REASON, matched));
       if (signal.aborted) return refuse("cancelled");
-
-      // Step 4: the vault's reveal gate refuses a weak or moved entry; the connector's shape is checked before any use. Every
-      // reveal attempt writes one credential row (audit C L1, as the providers binding audits every read, DMN-5): a refused
-      // reveal, a token of the wrong shape and a failed registration each write a `failure` row with their closed reason, and
-      // the call keeps that reason; only a usable credential writes the `success` row the send needs (step 6).
-      const base = { integrationId: connector.id, operation: input.operation, projectId: input.projectId };
-      const credentialRow = (reason: IntegrationReason | "ok"): boolean =>
-        append({ actor: "user", action: "integration.credential", target: entryOf(connector.id), outcome: reason === "ok" ? "success" : "failure", payload: { ...base, actorKind: "user", purpose: "integration_request", reason } });
-      const refusedReveal = (reason: IntegrationReason): never => {
-        credentialRow(reason);
-        return refuse(reason);
-      };
-      let token: string;
+      // Fence 1 (integrations-disconnect.md §3.2): no read starts while a disconnect of this integration is pending.
+      const ticket = lifecycle.admitRead(connector.id) ?? refuse("not_connected");
       try {
-        token = await vault.reveal(entryOf(connector.id));
-      } catch (e) {
-        return refusedReveal(e instanceof IntegrationRefusal ? e.reason : "internal");
-      }
-      if (!connector.tokenShape.test(token)) return refusedReveal("needs_reconnect");
-      const header = `Bearer ${token}`;
-      // Step 5: registered at once, before anything else uses the value. The redactor only grows.
-      try {
-        redactor.registerSecret(token);
-        redactor.registerSecret(header);
-      } catch {
-        return refusedReveal("internal");
-      }
-      const needles = echoNeedles(header, token);
-      // Step 6: the success credential row before attach; nothing is sent without it.
-      if (!credentialRow("ok")) return refuse("audit_unavailable");
-
-      let failure: IntegrationRefusal | undefined;
-      let out: { readonly status: number; readonly result: unknown } | undefined;
-      let status: number | undefined;
-      let bytesOut = 0;
-      let bytesIn = 0;
-      try {
-        if (signal.aborted) refuse("cancelled");
-        const request = authorize(matched, new Credential(header, { integration: connector.id, origin }));
-        // Charged once the send starts: the composed request target (path and ?query, as on the request line) and the body.
-        bytesOut = Buffer.byteLength(composed.url.slice(origin.length), "utf8") + (composed.body?.byteLength ?? 0);
-        let res: Awaited<ReturnType<IntegrationsSender["sendAuthorized"]>>;
-        try {
-          res = await sender.sendAuthorized(request, { signal });
-        } catch (e) {
-          return refuse(e instanceof EgressError ? reasonIn(EGRESS_REASON, e.code) : signal.aborted ? "cancelled" : "internal");
-        }
-        status = res.status;
-        // What reached the handler: the body the client returned (the client's errors carry no counters; RR-87).
-        bytesIn = res.body.byteLength;
-        // Step 8, first scan: the raw headers and body, before any parse.
-        if (echoInRaw(res.headers, res.body, needles)) refuse("credential_echoed");
-        let parsed: unknown;
-        try {
-          parsed = parseJsonBody(res.body);
-        } catch (e) {
-          return refuse(e instanceof EgressError ? reasonIn(EGRESS_REASON, e.code) : "response_invalid");
-        }
-        // Step 8, second scan: every key and string of the parsed tree.
-        if (echoInParsed(parsed, needles)) refuse("credential_echoed");
-        const reduced = op.result.safeParse(parsed);
-        if (!reduced.success) refuse("response_invalid");
-        const result: unknown = reduced.data;
-        if (echoInParsed(result, needles)) refuse("credential_echoed");
-        if (!resultValueSchema.safeParse(result).success) refuse("response_invalid");
-        out = { status: res.status, result };
-      } catch (e) {
-        failure = e instanceof IntegrationRefusal ? e : new IntegrationRefusal(signal.aborted ? "cancelled" : "internal");
+        return await reveal(vault, input, signal, started, connector, op, origin, composed, matched, ticket);
       } finally {
-        // Step 10, the epilogue: one request row on every exit after the credential row. Its failure discards any result.
-        const reason = failure?.reason ?? (out === undefined ? "internal" : "ok");
-        const durationMs = Math.max(0, Math.round(now() - started));
-        const written = append({
-          actor: "user",
-          action: "integration.request",
-          target: entryOf(connector.id),
-          outcome: reason === "ok" ? "success" : "failure",
-          payload: { ...base, ...(status === undefined ? {} : { status }), bytesOut, bytesIn, durationMs, reason },
-        });
-        if (!written) failure = failure?.reason === "cancelled" ? failure : new IntegrationRefusal("audit_unavailable");
+        ticket.release();
       }
-      if (failure !== undefined) throw failure;
-      return out ?? refuse("internal");
     },
   };
+
+  /** Steps 4 to 10 of a read admitted with `ticket`. An invalidation is `not_connected`; the caller's cancellation keeps its own rows. */
+  async function reveal(
+    vault: IntegrationsVault, input: ReadInput, signal: AbortSignal, started: number, connector: Connector, op: ReadOperation,
+    origin: string, composed: ReturnType<typeof composeRequest>, matched: Exclude<ReturnType<typeof matchTarget>, string>, ticket: ReadTicket,
+  ): Promise<{ readonly status: number; readonly result: unknown }> {
+    // The caller's cancellation wins (integrations-disconnect.md §3.2 "Both"): with both causes during the reveal, the read goes on
+  // as a plain cancel-during-reveal does (net-read-slice.md §4.1), so its success credential row is written and it is then
+  // refused `cancelled` before any send. That row is the established cancel behaviour, not a missed invalidation.
+  const invalidated = (): boolean => !signal.aborted && !ticket.valid();
+
+    // Step 4: the vault's reveal gate refuses a weak or moved entry; the connector's shape is checked before any use. Every
+    // reveal attempt writes one credential row (audit C L1, as the providers binding audits every read, DMN-5): a refused
+    // reveal, a token of the wrong shape and a failed registration each write a `failure` row with their closed reason, and
+    // the call keeps that reason; only a usable credential writes the `success` row the send needs (step 6).
+    const base = { integrationId: connector.id, operation: input.operation, projectId: input.projectId };
+    const credentialRow = (reason: IntegrationReason | "ok"): boolean =>
+      append({ actor: "user", action: "integration.credential", target: entryOf(connector.id), outcome: reason === "ok" ? "success" : "failure", payload: { ...base, actorKind: "user", purpose: "integration_request", reason } });
+    const refusedReveal = (reason: IntegrationReason): never => {
+      credentialRow(reason);
+      return refuse(reason);
+    };
+    let token: string;
+    try {
+      token = await vault.reveal(entryOf(connector.id));
+    } catch (e) {
+      return refusedReveal(e instanceof IntegrationRefusal ? e.reason : "internal");
+    }
+    // Fence 2: the reveal was in flight across a disconnect; the token is dropped unregistered and unused.
+    if (invalidated()) return refusedReveal("not_connected");
+    if (!connector.tokenShape.test(token)) return refusedReveal("needs_reconnect");
+    const header = `Bearer ${token}`;
+    // Step 5: registered at once, before anything else uses the value. The redactor only grows.
+    try {
+      redactor.registerSecret(token);
+      redactor.registerSecret(header);
+    } catch {
+      return refusedReveal("internal");
+    }
+    const needles = echoNeedles(header, token);
+    // Step 6: the success credential row before attach; nothing is sent without it.
+    if (!credentialRow("ok")) return refuse("audit_unavailable");
+
+    let failure: IntegrationRefusal | undefined;
+    let out: { readonly status: number; readonly result: unknown } | undefined;
+    let status: number | undefined;
+    let bytesOut = 0;
+    let bytesIn = 0;
+    try {
+      if (signal.aborted) refuse("cancelled");
+      // Fence 3, synchronous through the send's invocation: the egress point.
+      if (!ticket.valid()) refuse("not_connected");
+      const request = authorize(matched, new Credential(header, { integration: connector.id, origin }));
+      // Charged once the send starts: the composed request target (path and ?query, as on the request line) and the body.
+      bytesOut = Buffer.byteLength(composed.url.slice(origin.length), "utf8") + (composed.body?.byteLength ?? 0);
+      let res: Awaited<ReturnType<IntegrationsSender["sendAuthorized"]>>;
+      try {
+        // Fence 4: either cause aborts the send; which one did is read from the two signals apart, never from this one.
+        res = await sender.sendAuthorized(request, { signal: AbortSignal.any([signal, ticket.signal]) });
+      } catch (e) {
+        if (invalidated()) return refuse("not_connected");
+        return refuse(e instanceof EgressError ? reasonIn(EGRESS_REASON, e.code) : signal.aborted ? "cancelled" : "internal");
+      }
+      status = res.status;
+      // What reached the handler: the body the client returned (the client's errors carry no counters; RR-87).
+      bytesIn = res.body.byteLength;
+      // Step 8, first scan: the raw headers and body, before any parse.
+      if (echoInRaw(res.headers, res.body, needles)) refuse("credential_echoed");
+      let parsed: unknown;
+      try {
+        parsed = parseJsonBody(res.body);
+      } catch (e) {
+        return refuse(e instanceof EgressError ? reasonIn(EGRESS_REASON, e.code) : "response_invalid");
+      }
+      // Step 8, second scan: every key and string of the parsed tree.
+      if (echoInParsed(parsed, needles)) refuse("credential_echoed");
+      const reduced = op.result.safeParse(parsed);
+      if (!reduced.success) refuse("response_invalid");
+      const result: unknown = reduced.data;
+      if (echoInParsed(result, needles)) refuse("credential_echoed");
+      if (!resultValueSchema.safeParse(result).success) refuse("response_invalid");
+      out = { status: res.status, result };
+    } catch (e) {
+      failure = e instanceof IntegrationRefusal ? e : new IntegrationRefusal(signal.aborted ? "cancelled" : "internal");
+    } finally {
+      // Step 10, the epilogue: one request row on every exit after the credential row. Its failure discards any result.
+      const reason = failure?.reason ?? (out === undefined ? "internal" : "ok");
+      const durationMs = Math.max(0, Math.round(now() - started));
+      const written = append({
+        actor: "user",
+        action: "integration.request",
+        target: entryOf(connector.id),
+        outcome: reason === "ok" ? "success" : "failure",
+        payload: { ...base, ...(status === undefined ? {} : { status }), bytesOut, bytesIn, durationMs, reason },
+      });
+      if (!written) failure = failure?.reason === "cancelled" ? failure : new IntegrationRefusal("audit_unavailable");
+    }
+    if (failure !== undefined) throw failure;
+    return out ?? refuse("internal");
+  }
 }
 
 /** The exact payload keys of the two rows (audit payload policy): nothing else is ever stored. */
