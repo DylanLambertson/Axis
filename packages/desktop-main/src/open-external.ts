@@ -103,7 +103,9 @@ export interface ExternalOpenerOptions {
 export type ExternalOutcome = { readonly ok: true } | { readonly ok: false; readonly reason: ExternalRefusal };
 
 export function createExternalOpener(options: ExternalOpenerOptions): { open(windowId: number, input: unknown): Promise<ExternalOutcome>; windowClosed(windowId: number): void } {
-  const waiting = new Set<number>();
+  // The window's call in its confirmation, by a token of its own: a call that ends never clears a NEWER call's marker (one that
+  // started after a close or a reload pruned the old one), so that newer dialog stays the only one (OS-3.2b review S3).
+  const waiting = new Map<number, object>();
   const refuse = (reason: ExternalRefusal): ExternalOutcome => {
     options.onEvent?.("external_refused", reason);
     return { ok: false, reason };
@@ -114,14 +116,15 @@ export function createExternalOpener(options: ExternalOpenerOptions): { open(win
       const d = decideExternal(input);
       if (!d.ok) return refuse(d.reason);
       if (waiting.has(windowId)) return refuse("busy");
-      waiting.add(windowId);
+      const token = {};
+      waiting.set(windowId, token);
       let yes: boolean;
       try {
         yes = (await options.confirm(windowId, externalConfirmation(d.href))) === true;
       } catch {
         return refuse("failed");
       } finally {
-        waiting.delete(windowId);
+        if (waiting.get(windowId) === token) waiting.delete(windowId);
       }
       if (!yes) return refuse("declined");
       if (!options.isWindow(windowId)) return refuse("no_window");

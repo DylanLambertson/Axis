@@ -132,8 +132,10 @@ export const RULES: Readonly<Record<string, Rule>> = Object.freeze({
   "axis.attention/1.summary": userRule(0),
   "axis.usage/1.summary": userRule(0),
   // axis.integrations/1, the PV-N1f read slice (net-read-slice.md §6): list and status reveal and send nothing; read reaches the
-  // network with a credential, so it is gated on project trust. connect, disconnect and write stay planned.
+  // network with a credential, so it is gated on project trust. disconnect (PV-N2-disc, integrations-disconnect.md §4) only lowers
+  // privilege: tier 1, trust none, the user only, no native confirmation (that starts at tier 4). connect and write stay planned.
   "axis.integrations/1.list": userRule(0),
   "axis.integrations/1.status": userRule(0),
   "axis.integrations/1.read": userRule(0, "project"),
+  "axis.integrations/1.disconnect": userRule(1),
 });
