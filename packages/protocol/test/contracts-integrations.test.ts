@@ -67,7 +67,7 @@ test("axis.net/1 is planned, never served, with the designed method tables", () 
     Object.entries(methods).map(([m, s]) => [m, s.sideEffect, s.tier, s.idempotency]);
   assert.deepEqual(table(integrationsMethods), [
     ["list", "read", 0, "none"], ["status", "read", 0, "none"], ["connect", "credential", 4, "none"],
-    ["disconnect", "write", 1, "none"], ["read", "read", 0, "none"], ["write", "network", 3, "required"],
+    ["disconnect", "write", 1, "required"], ["read", "read", 0, "none"], ["write", "network", 3, "required"],
   ]);
   assert.deepEqual(table(netMethods), [["read", "read", 0, "none"], ["send", "network", 3, "required"]]);
 });
