@@ -81,12 +81,17 @@ export class DiscardRecords {
       if (f.path.length === 0 || f.path.length > DISCARD_LIMITS.pathChars || f.path.includes("\0")) throw invalid();
       return [checkId(f.fileId), f.path, f.beforeDigest, f.afterDigest, checkInt(f.bytes, DISCARD_LIMITS.fileBytes)] as const;
     });
+    if (new Set(files.map((f) => f[0])).size !== files.length || new Set(files.map((f) => f[1])).size !== files.length) throw invalid();
     const bytes = files.reduce((n, f) => n + f[4], 0);
     if (bytes > DISCARD_LIMITS.operationBytes) throw conflict("backup_quota");
     return withTransaction(this.#db, () => {
       const workspaceExists = this.#db.prepare("SELECT 1 FROM agent_workspaces WHERE id = ?").get(op.workspaceId) !== undefined;
       if (!workspaceExists) throw new AxisError("E_NOT_FOUND", "Workspace not found");
-      if (source !== null && this.#db.prepare("SELECT 1 FROM discard_operations WHERE id = ? AND kind = 'discard' AND workspace_id = ?").get(source, op.workspaceId) === undefined) throw notFound();
+      if (source !== null) {
+        const s = this.#db.prepare("SELECT release FROM discard_operations WHERE id = ? AND kind = 'discard' AND workspace_id = ?").get(source, op.workspaceId) as { release: string } | undefined;
+        if (s === undefined) throw notFound();
+        if (s.release !== "none") throw conflict("backup_released");
+      }
       const count = Number((this.#db.prepare("SELECT count(*) AS n FROM discard_operations WHERE workspace_id = ?").get(op.workspaceId) as { n: number }).n);
       if (count >= DISCARD_LIMITS.operationsPerWorkspace) throw conflict("backup_quota");
       const seq = this.#next();
@@ -119,7 +124,8 @@ export class DiscardRecords {
 
   /**
    * One file's step of an open operation: `replacing` (just before the rename), then `written` or `possibly_written`, or
-   * `not_applied`. `lostChange` counts on the operation. Any other change refuses `not_allowed` before a write.
+   * `not_applied`. `lostChange` counts on the operation, once per file: only with its last step (`written` or
+   * `possibly_written`). Any other change refuses `not_allowed` before a write.
    */
   markFile(opId: string, fileId: string, to: "replacing" | "written" | "possibly_written" | "not_applied", lostChange = false): void {
     const op = checkId(opId);
@@ -128,6 +134,7 @@ export class DiscardRecords {
       if (this.#operationState(op) !== "open") throw conflict("not_allowed");
       const from = this.#fileState(op, file);
       if (!["replacing", "written", "possibly_written", "not_applied"].includes(to) || !allowed(FILE_TRANSITIONS, from, to)) throw conflict("not_allowed");
+      if (lostChange === true && to !== "written" && to !== "possibly_written") throw invalid();
       this.#db.prepare("UPDATE discard_operation_files SET state = ? WHERE operation_id = ? AND file_id = ? AND state = ?").run(to, op, file, from);
       if (lostChange === true) this.#db.prepare("UPDATE discard_operations SET lost_change_count = lost_change_count + 1, updated_at = ? WHERE id = ?").run(this.#ts(), op);
     });
@@ -142,6 +149,7 @@ export class DiscardRecords {
       if (this.#db.prepare("SELECT 1 FROM discard_operation_files WHERE operation_id = ? AND state IN ('pending', 'replacing') LIMIT 1").get(op) !== undefined) throw conflict("not_allowed");
       const unwritten = Number((this.#db.prepare("SELECT count(*) AS n FROM discard_operation_files WHERE operation_id = ? AND state <> 'written'").get(op) as { n: number }).n);
       const to: OperationState = unwritten === 0 ? "done" : "partial";
+      this.#endReservations(op);
       this.#setOperation(op, to);
       return to;
     });
@@ -167,9 +175,25 @@ export class DiscardRecords {
         if (!(CONSISTENT_WITH as readonly string[]).includes(seen)) throw invalid();
         this.#db.prepare("UPDATE discard_operation_files SET state = 'uncertain', consistent_with = ?, observed_at = ? WHERE operation_id = ? AND file_id = ?").run(seen, this.#next(), op, f.file_id);
       }
+      this.#endReservations(op);
       this.#setOperation(op, "reconciled");
       return true;
     });
+  }
+
+  /**
+   * A restore ends holding no reservation (section 10.1): each source file it still reserves takes the outcome of the
+   * restore's own file of that id: `written` is `restored`, `not_applied` goes back to where it was, anything else
+   * (possibly written, uncertain) is `restore_uncertain`. A discard holds none, so this is a no-op for it.
+   */
+  #endReservations(restore: string): void {
+    const held = this.#db
+      .prepare("SELECT s.operation_id AS source, s.file_id AS file, s.reserved_from AS from_state, r.state AS own FROM discard_operation_files s LEFT JOIN discard_operation_files r ON r.operation_id = ? AND r.file_id = s.file_id WHERE s.reserved_by = ? ORDER BY s.file_id")
+      .all(restore, restore) as { source: string; file: string; from_state: FileState; own: FileState | null }[];
+    for (const h of held) {
+      const to: FileState = h.own === "written" ? "restored" : h.own === "not_applied" || h.own === null ? h.from_state : "restore_uncertain";
+      this.#db.prepare("UPDATE discard_operation_files SET state = ?, reserved_from = NULL, reserved_by = NULL WHERE operation_id = ? AND file_id = ? AND reserved_by = ?").run(to, h.source, h.file, restore);
+    }
   }
 
   #setOperation(op: string, to: OperationState): void {
@@ -185,12 +209,15 @@ export class DiscardRecords {
   reserve(restoreId: string, fileIds: readonly string[]): void {
     const restore = checkId(restoreId);
     withTransaction(this.#db, () => {
-      const row = this.#db.prepare("SELECT source_operation_id AS source FROM discard_operations WHERE id = ? AND kind = 'restore' AND state = 'open'").get(restore) as { source: string } | undefined;
+      const row = this.#db.prepare("SELECT r.source_operation_id AS source, s.release AS release FROM discard_operations r JOIN discard_operations s ON s.id = r.source_operation_id WHERE r.id = ? AND r.kind = 'restore' AND r.state = 'open'").get(restore) as { source: string; release: string } | undefined;
       if (row === undefined) throw notFound();
+      if (row.release !== "none") throw conflict("backup_released");
       for (const raw of fileIds) {
         const file = checkId(raw);
         const from = this.#fileState(row.source, file);
-        if (from === "restored" || from === "restore_uncertain") throw conflict("already_restored");
+        if (from === "restored") throw conflict("already_restored");
+        const seen = this.#db.prepare("SELECT consistent_with AS c FROM discard_operation_files WHERE operation_id = ? AND file_id = ?").get(row.source, file) as { c: string | null };
+        if (from === "uncertain" && seen.c === "neither") throw conflict("changed"); // never restorable (section 10.2)
         if (from === "not_applied") throw conflict("not_applied");
         if (from === "reserved" || !allowed(FILE_TRANSITIONS, from, "reserved")) throw conflict("operation_busy");
         this.#db.prepare("UPDATE discard_operation_files SET state = 'reserved', reserved_from = ?, reserved_by = ? WHERE operation_id = ? AND file_id = ? AND state = ?").run(from, restore, row.source, file, from);
@@ -198,13 +225,16 @@ export class DiscardRecords {
     });
   }
 
-  /** The end of a reservation: `restored` or `restore_uncertain`, or `back` to the state it was reserved from. */
+  /**
+   * The end of one reservation while its restore is open: `restored` or `restore_uncertain`, or `back` to the state it was
+   * reserved from. Whatever a restore still holds when it ends is resolved by its final or settling transaction.
+   */
   resolveReservation(restoreId: string, fileId: string, outcome: "restored" | "restore_uncertain" | "back"): void {
     const restore = checkId(restoreId);
     const file = checkId(fileId);
     if (outcome !== "restored" && outcome !== "restore_uncertain" && outcome !== "back") throw invalid();
     withTransaction(this.#db, () => {
-      const row = this.#db.prepare("SELECT f.operation_id AS op, f.reserved_from AS from_state FROM discard_operation_files f WHERE f.reserved_by = ? AND f.file_id = ? AND f.state = 'reserved'").get(restore, file) as { op: string; from_state: FileState } | undefined;
+      const row = this.#db.prepare("SELECT f.operation_id AS op, f.reserved_from AS from_state FROM discard_operation_files f JOIN discard_operations r ON r.id = f.reserved_by AND r.state = 'open' WHERE f.reserved_by = ? AND f.file_id = ? AND f.state = 'reserved'").get(restore, file) as { op: string; from_state: FileState } | undefined;
       if (row === undefined) throw notFound();
       const to = outcome === "back" ? row.from_state : outcome;
       this.#db.prepare("UPDATE discard_operation_files SET state = ?, reserved_from = NULL, reserved_by = NULL WHERE operation_id = ? AND file_id = ? AND state = 'reserved'").run(to, row.op, file);

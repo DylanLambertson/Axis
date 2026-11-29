@@ -131,11 +131,13 @@ test("an unresolved restore keeps its unit; the history bound refuses with nothi
   const r = rig();
   const w = r.workspace();
   const id = discard(r, w);
-  r.journal.discards.releaseIntent(id);
-  r.journal.discards.releaseDone(id);
   const rop = op(w, { kind: "restore", sourceOperationId: id, files: [file({ bytes: 0 })] });
   r.journal.discards.begin(rop);
-  assert.equal(r.journal.discardReads.pruneOldestUnit(w), undefined, "an open restore keeps its source");
+  assert.equal(reasonOf(() => r.journal.discards.releaseIntent(id)), "operation_busy", "an open restore keeps its source unreleased");
+  assert.equal(r.journal.discardReads.pruneOldestUnit(w), undefined);
   r.journal.discards.settle(rop.id, () => "after");
+  r.journal.discards.releaseIntent(id);
+  r.journal.discards.releaseDone(id);
+  assert.equal(reasonOf(() => r.journal.discards.begin(op(w, { kind: "restore", sourceOperationId: id }))), "backup_released", "no restore of a released source");
   assert.deepEqual(r.journal.discardReads.pruneOldestUnit(w), { operationId: id, operations: 2 });
 });

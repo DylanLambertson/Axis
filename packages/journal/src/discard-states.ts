@@ -40,7 +40,9 @@ export const OPERATION_TRANSITIONS: Table<OperationState> = Object.freeze({
  *   restore's intent. `not_applied` holds nothing of the discard's, so there is nothing to restore.
  * - `reserved` ends as `restored` or `restore_uncertain` (the restore's final or settling transaction), or goes back to the
  *   state it was reserved from when the restore did not touch it (`RESERVED_RETURN`).
- * - `restored` and `restore_uncertain` are terminal: a second restore of a file refuses `already_restored`.
+ * - `restored` is terminal: a second restore of the file refuses `already_restored`. `restore_uncertain` may be reserved
+ *   again (section 10.2: restorable with `acceptUncertain`, which the service checks, as for `uncertain`).
+ * - An `uncertain` file last observed as `neither` is never restorable (section 10.2): the schema refuses its reservation.
  */
 export const FILE_TRANSITIONS: Table<FileState> = Object.freeze({
   pending: Object.freeze(["replacing", "not_applied"] as const),
@@ -51,11 +53,11 @@ export const FILE_TRANSITIONS: Table<FileState> = Object.freeze({
   not_applied: Object.freeze([] as const),
   reserved: Object.freeze(["restored", "restore_uncertain", "written", "possibly_written", "uncertain"] as const),
   restored: Object.freeze([] as const),
-  restore_uncertain: Object.freeze([] as const),
+  restore_uncertain: Object.freeze(["reserved"] as const),
 });
 
 /** `reserved` goes back only to the state it was reserved from (the stored `reserved_from`). */
-export const RESERVED_RETURN: readonly FileState[] = Object.freeze(["written", "possibly_written", "uncertain"] as const);
+export const RESERVED_RETURN: readonly FileState[] = Object.freeze(["written", "possibly_written", "uncertain", "restore_uncertain"] as const);
 
 /** The release: once, forward only. */
 export const RELEASE_TRANSITIONS: Table<ReleaseState> = Object.freeze({

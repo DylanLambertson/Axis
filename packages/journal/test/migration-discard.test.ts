@@ -80,7 +80,7 @@ test("the history bound: at 10,000 operations a workspace refuses a new one (the
   journal.discards.begin(op(workspace()));
 });
 
-test("one unresolved operation per workspace holds against a second connection", () => {
+test("one unresolved operation per workspace holds against a second connection: its stale write and its fresh insert both refused", () => {
   const dir = mkdtempSync(join(tmpdir(), "axis-discard-race-"));
   dirs.push(dir);
   const path = join(dir, "axis.db");
@@ -95,7 +95,7 @@ test("one unresolved operation per workspace holds against a second connection",
   a.journal.discards.begin(op(w));
   const late = raw(bdb, OPS, newId(), w, "discard", null, 99, "open", "none", 0, T, T);
   bdb.exec("ROLLBACK");
-  assert.notEqual(late, "ok", "a racing insert inside a stale snapshot is refused");
+  assert.notEqual(late, "ok", "a write from a stale snapshot is refused (by SQLite's snapshot rule, before the index is reached)");
   assert.throws(() => bdb.prepare(OPS).run(newId(), w, "discard", null, 100, "open", "none", 0, T, T), /UNIQUE constraint failed: discard_operations\.workspace_id/, "a fresh insert meets the partial unique index");
   assert.equal(reasonOf(() => b.discards.begin(op(w))), "operation_busy", "the other connection's store answers operation_busy");
   assert.equal(one(a.db, "SELECT count(*) FROM discard_operations WHERE workspace_id = ? AND (state = 'open' OR release = 'pending')", w), 1);

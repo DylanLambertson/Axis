@@ -55,6 +55,7 @@ export const DISCARD_MIGRATION: Migration = {
     CREATE TRIGGER discard_sequence_forward BEFORE UPDATE ON discard_sequence WHEN NEW.n <= OLD.n OR NEW.id <> OLD.id
       ${abort("the discard sequence only moves forward")}
     CREATE TRIGGER discard_sequence_kept BEFORE DELETE ON discard_sequence ${abort("the discard sequence is kept")}
+    CREATE TRIGGER discard_sequence_once BEFORE INSERT ON discard_sequence ${abort("the discard sequence has one row")}
 
     CREATE TABLE discard_operations (
       id                  TEXT PRIMARY KEY CHECK (${id22("id")}),
@@ -80,17 +81,19 @@ export const DISCARD_MIGRATION: Migration = {
     CREATE INDEX discard_by_source ON discard_operations (source_operation_id) WHERE source_operation_id IS NOT NULL;
 
     CREATE TRIGGER discard_operation_new BEFORE INSERT ON discard_operations
-      WHEN NEW.state <> 'open' OR NEW.release <> 'none'
+      WHEN NEW.state <> 'open' OR NEW.release <> 'none' OR NEW.lost_change_count <> 0
+        OR EXISTS (SELECT 1 FROM discard_operations WHERE id = NEW.id OR seq = NEW.seq)
         OR (SELECT count(*) FROM discard_operations WHERE workspace_id = NEW.workspace_id) >= ${L.operationsPerWorkspace}
         OR (NEW.kind = 'restore' AND NOT EXISTS (SELECT 1 FROM discard_operations s
-              WHERE s.id = NEW.source_operation_id AND s.kind = 'discard' AND s.workspace_id = NEW.workspace_id))
-      ${abort("a new operation is open, unreleased, within the history bound, and a restore names a discard of its workspace")}
+              WHERE s.id = NEW.source_operation_id AND s.kind = 'discard' AND s.workspace_id = NEW.workspace_id AND s.release = 'none'))
+      ${abort("a new operation is new, open and unreleased, within the history bound, and a restore names an unreleased discard of its workspace")}
     CREATE TRIGGER discard_operation_fixed BEFORE UPDATE OF id, workspace_id, kind, source_operation_id, seq, secret_in_backup, file_count, hunk_count, created_at ON discard_operations
       ${abort("the operation identity and counts are fixed")}
     CREATE TRIGGER discard_operation_state BEFORE UPDATE OF state ON discard_operations
       WHEN ${forbiddenChangeSql(OPERATION_TRANSITIONS, "state")}
         OR (NEW.state <> OLD.state AND EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.id AND state IN ('pending', 'replacing')))
         OR (NEW.state = 'done' AND OLD.state <> 'done' AND EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.id AND state <> 'written'))
+        OR (NEW.state <> 'open' AND EXISTS (SELECT 1 FROM discard_operation_files WHERE reserved_by = NEW.id))
       ${abort("the operation state change is not allowed")}
     CREATE TRIGGER discard_operation_release BEFORE UPDATE OF release ON discard_operations
       WHEN ${forbiddenChangeSql(RELEASE_TRANSITIONS, "release")}
@@ -98,6 +101,9 @@ export const DISCARD_MIGRATION: Migration = {
               EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.id AND state = 'reserved')
            OR EXISTS (SELECT 1 FROM discard_operations r WHERE r.source_operation_id = NEW.id AND r.state = 'open')))
       ${abort("a release is not allowed")}
+    CREATE TRIGGER discard_operation_lost BEFORE UPDATE OF lost_change_count ON discard_operations
+      WHEN NEW.lost_change_count < OLD.lost_change_count OR NEW.lost_change_count > NEW.file_count OR OLD.state <> 'open'
+      ${abort("lost changes are only counted up, once per file, while the operation is open")}
     CREATE TRIGGER discard_operation_bytes BEFORE UPDATE OF bytes ON discard_operations
       WHEN NEW.bytes <> OLD.bytes AND NOT (NEW.bytes = 0 AND NEW.release = 'done' AND OLD.release = 'pending')
       ${abort("the operation bytes leave only at its release")}
@@ -127,6 +133,7 @@ export const DISCARD_MIGRATION: Migration = {
 
     CREATE TRIGGER discard_file_new BEFORE INSERT ON discard_operation_files
       WHEN NEW.state <> 'pending' OR NEW.reserved_by IS NOT NULL OR NEW.consistent_with IS NOT NULL
+        OR EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.operation_id AND (file_id = NEW.file_id OR path = NEW.path))
         OR NOT EXISTS (SELECT 1 FROM discard_operations WHERE id = NEW.operation_id AND state = 'open')
         OR (SELECT count(*) FROM discard_operation_files WHERE operation_id = NEW.operation_id) >= ${L.filesPerOperation}
       ${abort("a new file is pending, of an open operation, within its bound")}
@@ -137,13 +144,19 @@ export const DISCARD_MIGRATION: Migration = {
       ${abort("the file identity, path, digests and size are fixed")}
     CREATE TRIGGER discard_file_state BEFORE UPDATE OF state ON discard_operation_files
       WHEN ${forbiddenChangeSql(FILE_TRANSITIONS, "state")}
-        OR (OLD.state = 'reserved' AND NEW.state IN ${sqlIn(RESERVED_RETURN)} AND NEW.state <> OLD.reserved_from)
+        OR (OLD.state = 'reserved' AND NEW.state IN ${sqlIn(RESERVED_RETURN)} AND NEW.state <> 'restore_uncertain' AND NEW.state <> OLD.reserved_from)
+        OR (NEW.state = 'reserved' AND (NEW.reserved_from IS NOT OLD.state OR (OLD.state = 'uncertain' AND OLD.consistent_with = 'neither')))
         OR (NEW.state = 'reserved' AND NOT EXISTS (SELECT 1 FROM discard_operations o JOIN discard_operations r ON r.id = NEW.reserved_by
               WHERE o.id = NEW.operation_id AND o.kind = 'discard' AND o.state <> 'open' AND o.release = 'none'
                 AND r.kind = 'restore' AND r.state = 'open' AND r.source_operation_id = o.id))
+        OR (OLD.state = 'reserved' AND NOT EXISTS (SELECT 1 FROM discard_operations r WHERE r.id = OLD.reserved_by AND r.state = 'open'))
       ${abort("the file state change is not allowed")}
     CREATE TRIGGER discard_file_reservation BEFORE UPDATE OF reserved_from, reserved_by ON discard_operation_files
       WHEN NOT ((NEW.state = 'reserved' AND OLD.state <> 'reserved') OR (OLD.state = 'reserved' AND NEW.state <> 'reserved'))
       ${abort("a reservation is set and cleared only with the state")}
+    CREATE TRIGGER discard_file_observation BEFORE UPDATE OF consistent_with, observed_at ON discard_operation_files
+      WHEN (NEW.consistent_with IS NOT OLD.consistent_with OR NEW.observed_at IS NOT OLD.observed_at)
+        AND NOT (OLD.state = 'replacing' AND NEW.state = 'uncertain' AND OLD.consistent_with IS NULL)
+      ${abort("an observation is recorded once, when the file is settled uncertain")}
   `,
 };

@@ -22,10 +22,10 @@ test("every state and every allowed change is pinned: a new one needs a decision
     not_applied: [],
     reserved: ["restored", "restore_uncertain", "written", "possibly_written", "uncertain"],
     restored: [],
-    restore_uncertain: [],
+    restore_uncertain: ["reserved"], // section 10.2: restorable again with acceptUncertain
   });
   assert.deepEqual(JSON.parse(JSON.stringify(RELEASE_TRANSITIONS)), { none: ["pending"], pending: ["done"], done: [] });
-  assert.deepEqual([...RESERVED_RETURN], ["written", "possibly_written", "uncertain"]);
+  assert.deepEqual([...RESERVED_RETURN], ["written", "possibly_written", "uncertain", "restore_uncertain"]);
   // Every table names exactly its states as keys, and only its states as targets.
   for (const [table, states] of [[OPERATION_TRANSITIONS, OPERATION_STATES], [FILE_TRANSITIONS, FILE_STATES], [RELEASE_TRANSITIONS, RELEASE_STATES]] as const) {
     assert.deepEqual(Object.keys(table).sort(), [...states].sort());
