@@ -41,7 +41,7 @@ const M = [
   ["pa", "trust worded as if pushes need nothing more", " Pushes and task starts still ask you to confirm each one.", ""],
   ["pa", "a trust Cancel does not cool trust down", "if (c.index !== 1) {\n            coolDown(id, \"trust\");", "if (c.index !== 1) {"],
   ["pa", "the cooldown keyed by project (cycling ids dodges it)", "const until = cooldown.get(id)?.get(action);", "const until = cooldown.get(id)?.get(action + String(bindings.get(id)));"],
-  // the dialogs' words (review 1 B1): never alike, never closing main's quote
+  // the dialogs' words: never alike, never closing main's quote
   ["pa", "the trust dialog without the daemon's name", "`Project (as Axis recorded it): ${quoted(d.name)}`, ", ""],
   ["pa", "a double quote left as it is", "return ch === '\"' || space || ", "return space || "],
   ["pa", "a repeated or edge space left as it is", "const space = ch === \" \" && (k === 0 || k === chars.length - 1 || chars[k - 1] === \" \");", "const space = false;"],
@@ -49,18 +49,18 @@ const M = [
   ["pa", "a non-ASCII space left as it is", "INVISIBLE.test(ch) || OTHER_SPACE.test(ch)", "INVISIBLE.test(ch)"],
   ["pa", "the trust dialog's path cut from the front", "`Folder: ${visibleText(d.path, 180)}`", "`Folder: ${d.path.slice(0, 40)}`"],
   ["pa", "the add dialog's folder shown raw", "`Folder: ${visibleText(folder, 180)}`", "`Folder: ${folder}`"],
-  // the picker on the queue (B2) and the focus when it is drawn (M2)
+  // the picker on the queue and the focus when it is drawn
   ["pa", "the picker pushed bounded", "...(unbounded ? { unbounded: true } : {})", "...({})"],
   ["pa", "focus not checked when the picker is drawn", "if (!o.focused(w))\n                return (unfocused = true), 0;", ""],
   ["pa", "an unfocused draw cools add down", "if (unfocused)\n            return \"busy\"; // nothing was drawn: no cooldown", ""],
-  // rates, in-flight, cooldowns (M3)
+  // rates, in-flight, cooldowns
   ["pa", "no 6/min action rate", " || !take(recent, id, ACTIONS_PER_MINUTE)", ""],
   ["pa", "no 20/min status rate", " || !take(statusRecent, id, STATUS_PER_MINUTE)", ""],
   ["pa", "no status in-flight bound", "if (statusBusy.has(id) || ", "if ("],
   ["pa", "an expired add dialog does not cool add down", "if (c.refused === \"expired\")\n                coolDown(id, \"add\");", ""],
   ["pa", "an expired trust dialog does not cool trust down", "if (c.refused === \"expired\")\n                coolDown(id, \"trust\");", ""],
   ["pa", "the cooldown is 1 ms, not 60 s", "m.set(action, o.now() + COOLDOWN_MS);", "m.set(action, o.now() + 1);"],
-  // the life checks (M3)
+  // the life checks
   ["pa", "a succeeded register binds after a lifetime end", "if (lifeOf(id) === at)\n            bind(id, done.projectId);", "bind(id, done.projectId);"],
   ["pa", "an add dialog answered after a lifetime end still registers", "o.show(w, ownAddDialog(folder, i), signal));\n        if (lifeOf(id) !== at)\n            return \"cancelled\";", "o.show(w, ownAddDialog(folder, i), signal));"],
   ["pa", "an inspect returning after a lifetime end reaches the add dialog", "const i = await inspect(folder);\n        if (lifeOf(id) !== at)\n            return \"cancelled\";", "const i = await inspect(folder);"],
@@ -74,7 +74,7 @@ const M = [
   ["pa", "a rebind does not bump the life", "bindings.set(id, projectId);\n        bump(id);", "bindings.set(id, projectId);", "one action per window: no dialog can be open in the window while it rebinds (tested), so the bump is defence only"],
   ["pa", "a same-id open logged as a rebind", "if (bindings.get(id) === projectId)\n            return;", ""],
   ["pa", "dispose leaves pending requests waiting", "for (const p of [...pending.values()])\n                p.settle(undefined);", ""],
-  // the queue sweep while a picker holds (M1)
+  // the queue sweep while a picker holds
   ["q", "no expiry for confirmations waiting behind a picker", "if (this.#disposed || this.#open?.choice?.unbounded !== true)\n            return;", "return;"],
   // answers and limits
   ["pa", "an answer of another kind settles a request", "if (p === undefined || p.expect !== message.type)", "if (p === undefined)"],

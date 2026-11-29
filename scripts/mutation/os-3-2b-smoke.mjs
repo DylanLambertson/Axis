@@ -23,6 +23,6 @@ const T = { n: [`${S}/tier4.test.mjs`], l: [`${S}/connect.test.mjs`] };
 const M = [
   ["n", "B1 the native dialogs not aborted at a lifetime end", "abort: [(windowId) => seam?.answers.windowClosed(windowId), ", "abort: ["],
   // OS-3b added the project actions' hook after the link hook: the mutant removes the link hook only.
-  ["l", "S3 the link dialog not aborted at a lifetime end", ", (windowId) => opener.windowClosed(windowId), (windowId) => actions?.windowEnded(windowId)]", ", (windowId) => actions?.windowEnded(windowId)]"],
+  ["l", "the link dialog not aborted at a lifetime end", ", (windowId) => opener.windowClosed(windowId), (windowId) => actions?.windowEnded(windowId)]", ", (windowId) => actions?.windowEnded(windowId)]"],
 ];
 runMutants({ root, files: F, tests: T, mutants: M, timeoutMs: 600_000 });
