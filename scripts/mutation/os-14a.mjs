@@ -25,7 +25,12 @@ const F = {
   as: `${root}/apps/desktop/renderer/App.tsx`,
   x: `${root}/scripts/lint/reader-fields.mjs`,
 };
+F.sd = `${root}/packages/shell-sdk/dist/src/host.js`;
+F.sr = `${root}/packages/shell-sdk/dist/src/reader.js`;
+F.si = `${root}/packages/shell-sdk/dist/src/ids.js`;
+const SDK = ["bounds", "context", "failure", "intents", "limits", "lifecycle", "reader", "registry"].map((n) => `${root}/packages/shell-sdk/dist/test/${n}.test.js`);
 const T = {
+  sd: SDK, sr: SDK, si: SDK,
   s: [`${C}/test/daemon/axisModuleSend.test.js`, `${A}/test/modules-frame.test.js`],
   f: [`${C}/test/daemon/axisModuleSend.test.js`],
   r: [`${A}/test/modules-frame.test.js`],
@@ -43,7 +48,6 @@ const M = [
   ["s", "S2 the manifest not intersected", " || !declared.has(pair))", ")"],
   ["s", "S3 the core table not checked", "if (!AXIS_MODULE_PAIRS.includes(pair) || ", "if ("],
   ["s", "S4 non-string pairs accepted", "if (typeof contract !== 'string' || typeof method !== 'string' || ", "if ("],
-  ["s", "S5 reveal accepted on read", "        case 'axis.files/1 read':\n            if (!keysWithin(params, ['target', 'path'])) {", "        case 'axis.files/1 read':\n            if (!keysWithin(params, ['target', 'path', 'reveal'])) {"],
   ["s", "S6 an unknown error code passed on", "error instanceof AxisDaemonCallError && AXIS_ERROR_CODES.includes(error.code) ? error.code : 'E_INTERNAL'", "error instanceof AxisDaemonCallError ? error.code : String(error.message)"],
   ["f", "F1 the display name not cleaned", "displayName: cleanDisplayText(text(e.displayName, AXIS_FILES_DISPLAY_NAME), AXIS_FILES_DISPLAY_NAME),", "displayName: text(e.displayName, AXIS_FILES_DISPLAY_NAME),"],
   ["f", "F2 any name sent back", "name: nullable(e.name, v => match(v, SEGMENT)),", "name: nullable(e.name, v => text(v, 255)),"],
@@ -53,16 +57,13 @@ const M = [
   ["r", "R1 a module route with the wrong workspace form", "    if (entry.workspace !== (workspaceId !== undefined))", "    if (false)"],
   ["r", "R2 any workspace id", " && !AXIS_ID_PATTERN.test(workspaceId))", " && false)"],
   ["r", "R3 any segment", "    if (!SEGMENT.test(name) || !SEGMENT.test(suffix))", "    if (false)", "the route table's keys come from manifests whose ids and suffixes the registry already holds to the same lower-case form, so a segment outside it is never a key and the lookup refuses it; the check stands before the lookup"],
-  ["m", "M1 a workspace not in the snapshot shown", "    if (route.workspaceId !== undefined && !workspaces.has(route.workspaceId))", "    if (false)"],
+  ["m", "M1 a workspace not in the snapshot shown", "const workspaceGone = route.workspaceId !== undefined && !workspaces.has(route.workspaceId);", "const workspaceGone = false;"],
   ["m", "M2 a switched-off module shows its view", '    if (state === "disabled")', "    if (false)"],
   ["m", "M3 a non-component view rendered", '    if (typeof view !== "function")', "    if (view === undefined)"],
   ["u", "U1 a module switched off before OS-4", "export const moduleEnabled = (_moduleId) => true;", "export const moduleEnabled = (_moduleId) => false;"],
   ["u", "U2 one module's send used for another", "            const send = sends.get(moduleId);", "            const send = [...sends.values()][0];"],
-  ["s", "E1 worktrees list takes any params", "if (!keysWithin(params, ['projectId', 'includeLocal'])) {", "if (false) {"],
-  ["s", "E2 stat takes reveal", "            if (!keysWithin(params, ['target', 'path'])) {\n                throw new AxisDaemonCallError('E_INVALID_ARGUMENT');\n            }\n            return readFilesStat", "            if (!keysWithin(params, ['target', 'path', 'reveal'])) {\n                throw new AxisDaemonCallError('E_INVALID_ARGUMENT');\n            }\n            return readFilesStat"],
   ["s", "E3 a mid-flight abort not forwarded", "signal.addEventListener('abort', onAbort, { once: true });", ";"],
   ["s", "E4 the abort listener never removed", "signal.removeEventListener('abort', onAbort);", ";"],
-  ["s", "S7 a non-plain prototype accepted", "        if (proto !== Object.prototype && proto !== null) {\n            return { ok: false, code: 'E_INVALID_ARGUMENT' };", "        if (false) {\n            return { ok: false, code: 'E_INVALID_ARGUMENT' };"],
   ["f", "E5 stat: protected flag without its labels", "        protectedPath: readProtectedFlag(r),\n        ...(r.targetInside", "        protectedPath: bool(r.protectedPath),\n        ...(r.targetInside"],
   ["f", "E6 stat: any version", "        version: match(r.version, VERSION),\n        sensitive", "        version: text(r.version, 64),\n        sensitive"],
   ["ms", "E7 no error boundary (source)", "return <Boundary>{createElement(view", "return <>{createElement(view"],
@@ -71,6 +72,18 @@ const M = [
   ["q", "E10 workspace set from project ids", "new Set((snapshot?.entries ?? []).map((e) => e.key))", "new Set((snapshot?.entries ?? []).flatMap((e) => [e.key, e.project.id]))"],
   ["q", "E11 a module route shown while the screen is loading or down", '(screen.kind === "ready" || screen.kind === "empty")', "true"],
   ["as", "E12 the hash listener ignores the module table (source)", "setRoute(routeOf(window.location.hash, modules.routes))", "setRoute(routeOf(window.location.hash))"],
+  ["s", "P1 the caller's object is sent, not the checked one", "client.request('axis.files', 'read', { target: target(p.target), path: path(p.path, false) }, token)", "client.request('axis.files', 'read', params, token)"],
+  ["s", "P2 absolute and backslash paths pass", " || v.startsWith('/') || v.includes('\\\\') || /^[A-Za-z]:/.test(v)) {", ") {"],
+  ["s", "P3 dot segments pass", "s === '' || s === '.' || s === '..' || ", "s === '' || "],
+  ["s", "P4 any cursor passes", "typeof p.cursor === 'string' && AXIS_FILES_CURSOR.test(p.cursor) ? p.cursor : refuse()", "p.cursor"],
+  ["s", "P5 includeLocal of any type", "typeof p.includeLocal === 'boolean' ? p.includeLocal : refuse()", "p.includeLocal"],
+  ["s", "P6 no in-flight cap", "        if (inFlight >= AXIS_MODULE_IN_FLIGHT) {", "        if (false) {"],
+  ["f", "P7 the read kind taken from the prototype", "    const kind = d !== undefined && 'value' in d ? d.value : undefined;", "    const kind = value?.kind;"],
+  ["sr", "P8 a hyphen in a command suffix", '                if (typeof r.id !== "string" || !COMMAND_SUFFIX.test(r.id))', "                if (false)"],
+  ["si", "P9 a hyphen in a module id", "export const MODULE_ID = /^axis\\.[a-z][a-z0-9]{0,30}$/;", "export const MODULE_ID = /^axis\\.[a-z][a-z0-9-]{0,30}$/;"],
+  ["ms", "P10 the page does not follow the module (source)", "    const watch = host.onChange(follow);", "    const watch = { dispose: () => {} };"],
+  ["ms", "P11 the module started for a workspace that is not open (source)", "    if (workspaceGone) return undefined;\n", ""],
+  ["sd", "P12 no change signal when a module turns active", "        e.activeGen = gen;\n        this.changed();", "        e.activeGen = gen;"],
   ["d", "D1 a files write pair allowed", '  "axis.files list",\n', '  "axis.files list",\n  "axis.files write",\n'],
   ["x", "X1 any field passes text", 'export const READER_TEXT_FIELDS = Object.freeze(["baseRef", "branch", "createdAt", "displayName", "endedAt", "name", "path", "startedAt", "targetSummary", "text"]);', 'export const READER_TEXT_FIELDS = Object.freeze(["baseRef", "branch", "createdAt", "displayName", "endedAt", "name", "path", "startedAt", "targetSummary", "text", "version"]);'],
 ];

@@ -136,6 +136,23 @@ export class ModuleHost {
   private readonly entries: Entry[];
 
   private readonly timers: HostTimers;
+  private readonly listeners = new Set<() => void>();
+
+  /** Called after any module's state may have changed (switched, failed, active), so a screen can follow it. */
+  onChange(listener: () => void): Disposable {
+    this.listeners.add(listener);
+    return { dispose: () => void this.listeners.delete(listener) };
+  }
+
+  private changed(): void {
+    for (const l of [...this.listeners]) {
+      try {
+        l();
+      } catch {
+        // A listener's own failure is its own.
+      }
+    }
+  }
   private readonly activateMs: number;
   private readonly handlerMs: number;
 
@@ -192,6 +209,7 @@ export class ModuleHost {
       e.ctx = undefined;
       e.activation?.settle(e.failed ?? "module_disabled");
     }
+    this.changed();
   }
 
   /** The window closes: every module is switched off. */
@@ -267,6 +285,7 @@ export class ModuleHost {
     }
     if (ctx.dead || e.gen !== gen) return e.failed ?? "module_disabled";
     e.activeGen = gen;
+    this.changed();
     // A declared contribution left unbound shows the failure sentence where it appears; the rest of the module works.
     const c = e.mod.manifest.contributes;
     const declaredAll = [...(c.routes ?? []).map((r) => `route:${r.id}`), ...(c.projectHomeSections ?? []).map((s) => `section:${s.id}`), ...(c.commands ?? []).map((m) => `command:${m.id}`), ...(c.intents ?? []).map((i) => `intent:${i.intent}`)];
@@ -280,6 +299,7 @@ export class ModuleHost {
     // Reported once: a second late failure of the same module changes nothing and says nothing.
     if (e.failed === undefined) this.ports.report({ code, index: e.mod.index });
     e.failed ??= code;
+    this.changed();
     return e.failed;
   }
 

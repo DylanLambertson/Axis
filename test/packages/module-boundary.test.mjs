@@ -36,7 +36,9 @@ test("every module package is in the walk, and the module table lists exactly th
   assert.deepEqual(table.modules.sort(), [...MODULE_PACKAGES].sort());
   assert.ok(FILES.includes(MODULE_TABLE), "the table itself is walked by the renderer rules");
   // Only the app's root reads the table (OS-14a): it hands it to the host; no screen or module reaches it.
-  const importers = FILES.filter((f) => f !== MODULE_TABLE && /from\s+["'][^"']*\/modules(\.js)?["']|import\(\s*["'][^"']*\/modules(\.js)?["']/.test(read(f)));
+  const importsTable = (text) => /from\s+["'`][^"'`]*\/modules(\.js)?["'`]|import\(\s*["'`][^"'`]*\/modules(\.js)?["'`]/.test(text);
+  assert.ok(importsTable("const m = () => import(`./modules.js`);"), "a template-literal dynamic import is seen");
+  const importers = FILES.filter((f) => f !== MODULE_TABLE && importsTable(read(f)));
   assert.deepEqual(importers, ["apps/desktop/renderer/App.tsx"], "only App.tsx imports renderer/modules.ts");
   for (const p of MODULE_PACKAGES) assert.deepEqual(checkModulePackage(REPO, p, readManifest), [], p);
 });

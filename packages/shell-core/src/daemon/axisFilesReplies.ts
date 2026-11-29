@@ -184,7 +184,9 @@ export function readFilesStat(value: unknown): IAxisFilesStat {
 
 /** `axis.files/1 read`: text of at most 262,144 UTF-8 bytes (all of it when complete, with its digest), or binary. */
 export function readFilesRead(value: unknown): IAxisFilesRead {
-	const kind = typeof value === 'object' && value !== null ? (value as { kind?: unknown }).kind : undefined;
+	// The kind decides the shape: read as an own data property only (a getter or an inherited kind is never consulted).
+	const d = typeof value === 'object' && value !== null ? Object.getOwnPropertyDescriptor(value, 'kind') : undefined;
+	const kind = d !== undefined && 'value' in d ? d.value : undefined;
 	if (kind === 'binary') {
 		const r = record(value, ['kind', 'size', 'version'], ['kind', 'size', 'version']);
 		return { kind: 'binary', size: count(r.size), version: match(r.version, VERSION) };

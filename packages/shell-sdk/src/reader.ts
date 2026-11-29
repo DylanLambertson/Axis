@@ -6,7 +6,7 @@
 // the input appears in a result other than the snapshot.
 
 import { CORE_ONLY_CONTRACTS, CORE_ONLY_TOPICS, EVENT_TOPICS, MODULE_CONTRACTS, SERVICE_ONLY_METHODS } from "./contracts.js";
-import { MODULE_ID, SUFFIX, type ModuleCode } from "./ids.js";
+import { COMMAND_SUFFIX, MODULE_ID, SUFFIX, type ModuleCode } from "./ids.js";
 import { INTENT_NAMES, LIMITS, NAV_ICONS, type ModuleManifest } from "./manifest.js";
 import { SAFE_TEXT, deepFreeze, nested, newWalk, readArray, readObject, readOnce, refuse, type Walk } from "./snapshot.js";
 
@@ -100,6 +100,7 @@ function readContributes(value: unknown, walk: Walk): ModuleManifest["contribute
     ["projectHomeSections", LIMITS.projectHomeSections, (r) => ({ id: suffix(r.id), title: title(r.title), order: order(r.order) }), ["id", "title", "order"], ["id", "title"]],
     ["commands", LIMITS.commands, (r) => {
       if (Object.hasOwn(r, "chord") && (typeof r.chord !== "string" || !CHORD.test(r.chord))) refuse("manifest_shape");
+      if (typeof r.id !== "string" || !COMMAND_SUFFIX.test(r.id)) refuse("manifest_shape");
       return { id: suffix(r.id), title: title(r.title), ...(Object.hasOwn(r, "chord") ? { chord: r.chord } : {}) };
     }, ["id", "title", "chord"], ["id", "title"]],
   ];

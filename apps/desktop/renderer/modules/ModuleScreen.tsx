@@ -38,17 +38,24 @@ export interface IModuleRoute {
 
 export function ModuleScreen({ host, route, workspaces }: { readonly host: ModuleHost; readonly route: IModuleRoute; readonly workspaces: ReadonlySet<string> }) {
   const [state, setState] = useState(() => host.stateOf(route.moduleId));
+  // A workspace that is not open is said before anything starts: the module is not started for it.
+  const workspaceGone = route.workspaceId !== undefined && !workspaces.has(route.workspaceId);
   useEffect(() => {
+    if (workspaceGone) return undefined;
     let live = true;
-    setState(host.stateOf(route.moduleId));
-    void host.use(route.moduleId).then(() => {
+    const follow = () => {
       if (live) setState(host.stateOf(route.moduleId));
-    });
+    };
+    // The page follows the module: switched off or failed while open shows the right sentence.
+    const watch = host.onChange(follow);
+    follow();
+    void host.use(route.moduleId).then(follow);
     return () => {
       live = false;
+      watch.dispose();
     };
-  }, [host, route.moduleId]);
-  if (route.workspaceId !== undefined && !workspaces.has(route.workspaceId)) return <Sentence text={WORKSPACE_GONE} />;
+  }, [host, route.moduleId, workspaceGone]);
+  if (workspaceGone) return <Sentence text={WORKSPACE_GONE} />;
   if (state === "disabled") return <Sentence text={MODULE_OFF} />;
   if (state === "failed" || state === undefined) return <Sentence text={MODULE_FAILED} />;
   if (state !== "active") return <LoadingState what={route.suffix} />;

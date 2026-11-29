@@ -6,7 +6,7 @@ import assert from 'node:assert';
 import { suite, test } from 'node:test';
 import { AxisDaemonCallError } from '../../src/daemon/axisDaemonClient.js';
 import { AXIS_FILES_TEXT_BYTES, readFilesList, readFilesRead, readFilesStat } from '../../src/daemon/axisFilesReplies.js';
-import { AXIS_MODULE_PAIRS, createModuleSend } from '../../src/daemon/axisModuleSend.js';
+import { AXIS_MODULE_IN_FLIGHT, AXIS_MODULE_PAIRS, createModuleSend } from '../../src/daemon/axisModuleSend.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../testing.js';
 import { FakeDaemonClient } from './axisDaemonFixtures.js';
 
@@ -169,5 +169,92 @@ suite('Axis files readers (OS-14a)', () => {
 		] as unknown[]).entries()) {
 			assert.throws(() => readFilesRead(b), /invalid_reply/, `bad read ${i}`);
 		}
+	});
+});
+
+suite('Axis module send: checked values only (OS-14a)', () => {
+	ensureNoDisposablesAreLeakedInTestSuite();
+
+	test('the params sent are rebuilt from checked values: a Proxy or a getter cannot change them after the check', async () => {
+		const c = client();
+		const send = createModuleSend(c, ALL);
+		let asked = 0;
+		const shifty = new Proxy({ target, path: 'a.ts' } as Record<string, unknown>, {
+			ownKeys: t => (asked++ === 0 ? Reflect.ownKeys(t) : [...Reflect.ownKeys(t), 'reveal']),
+			getOwnPropertyDescriptor: (t, k) => (k === 'reveal' ? { value: true, enumerable: true, configurable: true, writable: true } : Reflect.getOwnPropertyDescriptor(t, k)),
+		});
+		assert.ok((await send('axis.files/1', 'read', shifty, signal())).ok);
+		assert.deepStrictEqual(c.calls.at(-1)?.params, { target, path: 'a.ts' }, 'no key added after the check reaches the wire');
+		let reads = 0;
+		const getter = { target, get path() { return reads++ === 0 ? 'a.ts' : '../../etc/passwd'; } };
+		assert.deepStrictEqual(await send('axis.files/1', 'read', getter, signal()), { ok: false, code: 'E_INVALID_ARGUMENT' }, 'an accessor is refused, never read');
+		assert.strictEqual(reads, 0);
+		c.dispose();
+	});
+
+	test('the core applies the path, target, cursor and option rules itself', async () => {
+		const c = client();
+		const send = createModuleSend(c, ALL);
+		const before = c.calls.length;
+		const bad: [string, string, Record<string, unknown>][] = [
+			['axis.files/1', 'read', { target, path: '../x' }], ['axis.files/1', 'read', { target, path: 'a/./b' }], ['axis.files/1', 'read', { target, path: '/etc/passwd' }],
+			['axis.files/1', 'read', { target, path: 'a\u0000b' }], ['axis.files/1', 'read', { target, path: 'a\\b' }], ['axis.files/1', 'read', { target, path: 'C:x' }],
+			['axis.files/1', 'read', { target, path: '' }], ['axis.files/1', 'read', { target, path: 'x'.repeat(4097) }], ['axis.files/1', 'read', { target, path: 1 }],
+			['axis.files/1', 'read', { target: { workspaceId: 'ws-1', projectId: 'p' }, path: 'a' }], ['axis.files/1', 'read', { target: { workspaceId: '../x' }, path: 'a' }],
+			['axis.files/1', 'read', { target: 'ws-1', path: 'a' }], ['axis.files/1', 'list', { target, path: '', cursor: 'nope' }],
+			['axis.files/1', 'list', { target, path: '', reveal: true }], ['axis.files/1', 'stat', { target, path: 'a', cursor: `f1.${'0'.repeat(32)}.${'0'.repeat(16)}.x` }],
+			['axis.worktrees/1', 'list', { projectId: 'proj-1', includeLocal: 'yes' }], ['axis.worktrees/1', 'list', { projectId: '../p' }],
+		];
+		for (const [i, [contract, method, params]] of bad.entries()) {
+			assert.deepStrictEqual(await send(contract, method, params, signal()), { ok: false, code: 'E_INVALID_ARGUMENT' }, `bad params ${i}`);
+		}
+		assert.strictEqual(c.calls.length, before, 'nothing sent for any of them');
+		assert.ok((await send('axis.files/1', 'list', { target: { projectId: 'proj-1' }, path: '', cursor: `f1.${'0'.repeat(32)}.${'0'.repeat(16)}.x` }, signal())).ok, 'a project target and a cursor of the protocol form');
+		c.dispose();
+	});
+
+	test('one module has at most 4 calls in flight: the fifth is E_BACKPRESSURE with nothing sent, and a slot frees when one settles', async () => {
+		assert.strictEqual(AXIS_MODULE_IN_FLIGHT, 4);
+		const c = client();
+		const releases: (() => void)[] = [];
+		(c as { request: unknown }).request = () => new Promise(resolve => releases.push(() => resolve({ entries: [] })));
+		const send = createModuleSend(c, ALL);
+		const pending = Array.from({ length: 4 }, () => send('axis.files/1', 'list', { target, path: '' }, signal()));
+		await Promise.resolve();
+		assert.deepStrictEqual(await send('axis.files/1', 'list', { target, path: '' }, signal()), { ok: false, code: 'E_BACKPRESSURE' });
+		assert.strictEqual(releases.length, 4, 'the fifth was never sent');
+		const other = createModuleSend(c, ALL);
+		void other('axis.files/1', 'list', { target, path: '' }, signal());
+		await Promise.resolve();
+		assert.strictEqual(releases.length, 5, 'another module has its own count');
+		releases[0]!();
+		await pending[0];
+		void send('axis.files/1', 'list', { target, path: '' }, signal());
+		await Promise.resolve();
+		assert.strictEqual(releases.length, 6, 'a settled call frees its slot');
+		for (const r of releases.slice(1)) {
+			r();
+		}
+		await Promise.all(pending);
+		c.dispose();
+	});
+
+	test('the readers: the label count and type, the display name cap, sizes, dot names and the reply prototype', () => {
+		const bad: unknown[] = [
+			{ entries: [entry({ protectedPath: true, protectedRules: ['a', 'b', 'c', 'd', 'e'] })] },
+			{ entries: [entry({ protectedPath: true, protectedRules: [1] })] },
+			{ entries: [entry({ displayName: 'x'.repeat(256) })] },
+			{ entries: [entry({ name: 'f', displayName: 'f', kind: 'file', size: -1 })] },
+			{ entries: [entry({ name: 'f', displayName: 'f', kind: 'file', size: 1.5 })] },
+			{ entries: [entry({ name: '.' })] },
+			{ entries: [entry({ name: '..' })] },
+			Object.assign(Object.create({ inherited: 1 }), { entries: [] }),
+		];
+		for (const [i, b] of bad.entries()) {
+			assert.throws(() => readFilesList(b), /invalid_reply/, `bad list ${i}`);
+		}
+		assert.strictEqual(readFilesList({ entries: [entry({ displayName: 'x'.repeat(255) })] }).entries[0]!.displayName.length <= 255, true);
+		assert.throws(() => readFilesRead(Object.assign(Object.create({ kind: 'binary' }), { size: 1, version: V })), /invalid_reply/, 'a kind only on the prototype');
+		assert.throws(() => readFilesRead({ get kind() { return 'binary'; }, size: 1, version: V }), /invalid_reply/, 'a kind behind a getter is not read');
 	});
 });

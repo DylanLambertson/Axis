@@ -77,7 +77,7 @@ test("the ports: every module switched on (until OS-4), commands namespaced in t
   const commands = new CommandRegistry("other");
   const reports: unknown[] = [];
   const none = modulePorts(registration, undefined, commands, () => {}, (code, index) => reports.push([code, index]));
-  assert.deepEqual(await none.send("axis.files/1", "list", {}, new AbortController().signal, "axis.sample"), { ok: false, code: "unavailable" }, "no client: unavailable");
+  assert.deepEqual(await none.send("axis.files/1", "list", {}, new AbortController().signal, "axis.sample"), { ok: false, code: "E_UNAVAILABLE" }, "no client: E_UNAVAILABLE");
   const reg = none.registerCommand("axis.sample.reveal", "Reveal", undefined, () => {});
   assert.deepEqual(commands.list().map((c) => c.id), ["axis.sample.reveal"]);
   reg.dispose();
@@ -89,7 +89,7 @@ test("the ports: every module switched on (until OS-4), commands namespaced in t
   const ports = modulePorts(registration, fake, commands, () => {}, () => {});
   assert.deepEqual(await ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, "axis.sample"), { ok: true, value: { entries: [] } });
   assert.deepEqual(await ports.send("axis.projects/1", "list", {}, new AbortController().signal, "axis.sample"), { ok: false, code: "E_POLICY_DENIED" }, "in the core's table, not in this module's manifest");
-  assert.deepEqual(await ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, "axis.other"), { ok: false, code: "unavailable" }, "an unknown module reaches nothing");
+  assert.deepEqual(await ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, "axis.other"), { ok: false, code: "E_UNAVAILABLE" }, "an unknown module reaches nothing");
   fake.dispose();
 });
 
@@ -149,4 +149,23 @@ test("a module route: only a workspace key of the snapshot (never a project id),
     assert.doesNotMatch(html, /Sample module view/, `${status.kind}: the service state, not the module`);
   }
   assert.doesNotMatch(renderToStaticMarkup(<RouteScreen route="m/sample/view" screen={ready} snapshot={snapshot} />), /Sample module view/, "no modules, no module screen");
+});
+
+test("each module reaches only its own declared pairs: a second module cannot use the first one's", async () => {
+  const two = registerModules([sampleModule(), { manifest: { ...(sampleModule().manifest as any), id: "axis.other", requires: { contracts: { "axis.projects/1": ["list"] } }, contributes: {} }, load: async () => ({ activate: () => {} }) }]);
+  const fake = new AxisFakeDaemonClient({ ...DEMO_SCENARIO, "axis.files/1 list": { entries: [] } }, { contracts: ["axis.projects", "axis.files"] });
+  const ports = modulePorts(two, fake, new CommandRegistry("other"), () => {}, () => {});
+  const s = new AbortController().signal;
+  assert.deepEqual(await ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, s, "axis.other"), { ok: false, code: "E_POLICY_DENIED" }, "the other module did not declare files");
+  assert.deepEqual(await ports.send("axis.projects/1", "list", {}, s, "axis.sample"), { ok: false, code: "E_POLICY_DENIED" }, "the sample did not declare projects");
+  assert.ok((await ports.send("axis.projects/1", "list", {}, s, "axis.other")).ok);
+  fake.dispose();
+  const source = readFileSync(fileURLToPath(new URL("../../../renderer/modules/useModules.ts", import.meta.url)), "utf8");
+  assert.match(source, /\[registration, client, commands\],\n  \);\n/, "the host is rebuilt when the client changes");
+});
+
+test("the module screen follows the host and checks the workspace before it starts the module (effects: pinned in source; the Electron smoke of PR 2 drives them)", () => {
+  const source = readFileSync(fileURLToPath(new URL("../../../renderer/modules/ModuleScreen.tsx", import.meta.url)), "utf8");
+  assert.match(source, /const watch = host\.onChange\(follow\);/, "the page follows the module's state");
+  assert.match(source, /useEffect\(\(\) => \{\n    if \(workspaceGone\) return undefined;/, "nothing starts for a workspace that is not open");
 });

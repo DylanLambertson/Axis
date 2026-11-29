@@ -53,7 +53,7 @@ export function modulePorts(registration: Registration, client: IAxisDaemonClien
   return {
     send: (contract, method, params, signal, moduleId): Promise<SendResult> => {
       const send = sends.get(moduleId);
-      return send === undefined ? Promise.resolve({ ok: false, code: "unavailable" }) : send(contract, method, params, signal);
+      return send === undefined ? Promise.resolve({ ok: false, code: "E_UNAVAILABLE" }) : send(contract, method, params, signal);
     },
     registerCommand: (id, title, chord, run) => {
       const remove = commands.register({ id, title, ...(chord === undefined ? {} : { chord }), run });
@@ -84,6 +84,8 @@ export function useModules(entries: readonly ModuleEntry[], client: IAxisDaemonC
     // `navigate` is stable for the window (App passes a function of the hash only).
     [registration, client, commands],
   );
+  // A replaced host (another client) is disposed. Under React StrictMode's double effect this would switch every module off
+  // for good in development; the app does not use StrictMode, and turning it on needs this revisited.
   useEffect(() => () => host.dispose(), [host]);
   return { registration, host, routes, navItems };
 }
