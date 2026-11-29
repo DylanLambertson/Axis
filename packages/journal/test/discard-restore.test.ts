@@ -141,3 +141,77 @@ test("an open operation's file cannot be reset by replacement: a replacing file 
   assert.equal(raw(r.db, `INSERT OR REPLACE INTO discard_operation_files (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...cols.map((c) => (c === "state" ? "pending" : row[c] ?? null))), "refused");
   assert.equal(stateOf(r, o.id, f), "replacing");
 });
+
+test("a restore_uncertain file carries the restore's own observation; seen as neither, it is never restored again", () => {
+  const r = rig();
+  const w = r.workspace();
+  const d = discardOf(r, w, 2, "after"); // a written, u uncertain (after)
+  const [a, u] = d.files as [string, string];
+  const r1 = op(w, { kind: "restore", sourceOperationId: d.id, files: [file({ fileId: a }), file({ fileId: u })] });
+  r.journal.discards.begin(r1);
+  r.journal.discards.reserve(r1.id, [a, u]);
+  r.journal.discards.markFile(r1.id, a, "replacing");
+  r.journal.discards.markFile(r1.id, u, "replacing");
+  r.journal.discards.settle(r1.id, () => "neither");
+  const own = new Map(r.journal.discardReads.detail(r1.id)?.files.map((f) => [f.fileId, f]));
+  for (const id of [a, u]) {
+    const f = r.journal.discardReads.detail(d.id)?.files.find((x) => x.fileId === id);
+    assert.deepEqual([f?.state, f?.consistentWith, f?.observedAt], ["restore_uncertain", "neither", own.get(id)?.observedAt], "the restore's observation, not the discard's");
+  }
+  const r2 = op(w, { kind: "restore", sourceOperationId: d.id, files: [file({ fileId: u })] });
+  r.journal.discards.begin(r2);
+  assert.equal(reasonOf(() => r.journal.discards.reserve(r2.id, [u])), "changed");
+  assert.equal(raw(r.db, "UPDATE discard_operation_files SET state = 'reserved', reserved_from = 'restore_uncertain', reserved_by = ? WHERE operation_id = ? AND file_id = ?", r2.id, d.id, u), "refused");
+});
+
+test("a restore restored from an uncertain file clears the old observation: restored carries none", () => {
+  const r = rig();
+  const w = r.workspace();
+  const d = discardOf(r, w, 1, "before");
+  const u = d.files[0] as string;
+  const rop = op(w, { kind: "restore", sourceOperationId: d.id, files: [file({ fileId: u })] });
+  r.journal.discards.begin(rop);
+  r.journal.discards.reserve(rop.id, [u]);
+  r.journal.discards.markFile(rop.id, u, "replacing");
+  r.journal.discards.markFile(rop.id, u, "written");
+  r.journal.discards.finish(rop.id);
+  const f = r.journal.discardReads.detail(d.id)?.files[0];
+  assert.deepEqual([f?.state, f?.consistentWith, f?.observedAt], ["restored", null, null]);
+});
+
+test("a reservation and the restore's own files match: no reserving a file it has not, no writing a file it did not reserve", () => {
+  const r = rig();
+  const w = r.workspace();
+  const d = discardOf(r, w, 3);
+  const [a, b, c] = d.files as [string, string, string];
+  const rop = op(w, { kind: "restore", sourceOperationId: d.id, files: [file({ fileId: a }), file({ fileId: b })] });
+  r.journal.discards.begin(rop);
+  assert.equal(reasonOf(() => r.journal.discards.reserve(rop.id, [newId()])), "file_not_found", "not a file of the discard");
+  assert.equal(reasonOf(() => r.journal.discards.reserve(rop.id, [c])), "file_not_found", "a file of the discard the restore does not hold");
+  assert.equal(raw(r.db, "UPDATE discard_operation_files SET state = 'reserved', reserved_from = 'written', reserved_by = ? WHERE operation_id = ? AND file_id = ?", rop.id, d.id, c), "refused");
+  assert.equal(reasonOf(() => r.journal.discards.reserve(rop.id, [a, a])), "E_INVALID_ARGUMENT", "a file named twice");
+  r.journal.discards.reserve(rop.id, [b]);
+  assert.equal(reasonOf(() => r.journal.discards.markFile(rop.id, a, "replacing")), "not_allowed", "a is not reserved");
+  assert.equal(raw(r.db, "UPDATE discard_operation_files SET state = 'replacing' WHERE operation_id = ? AND file_id = ?", rop.id, a), "refused");
+  r.journal.discards.markFile(rop.id, b, "replacing");
+  r.journal.discards.markFile(rop.id, b, "written");
+  r.journal.discards.markFile(rop.id, a, "not_applied");
+  assert.equal(r.journal.discards.finish(rop.id), "partial");
+  assert.equal(stateOf(r, d.id, a), "written", "untouched, still restorable");
+  assert.equal(stateOf(r, d.id, b), "restored");
+});
+
+test("raw SQL cannot settle a file uncertain without an observation, nor replace an open workspace's operation", () => {
+  const r = rig();
+  const w = r.workspace();
+  const o = op(w);
+  r.journal.discards.begin(o);
+  const f = o.files[0]?.fileId as string;
+  r.journal.discards.markFile(o.id, f, "replacing");
+  assert.equal(raw(r.db, "UPDATE discard_operation_files SET state = 'uncertain' WHERE operation_id = ?", o.id), "refused");
+  const row = r.db.prepare("SELECT * FROM discard_operations WHERE id = ?").get(o.id) as Record<string, Val>;
+  const cols = Object.keys(row);
+  const values = cols.map((c) => (c === "id" ? newId() : c === "seq" ? 777 : row[c] ?? null));
+  assert.equal(raw(r.db, `INSERT OR REPLACE INTO discard_operations (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, ...values), "refused", "the open operation's files keep it (foreign keys are always on)");
+  assert.equal(r.journal.discardReads.detail(o.id)?.operation.state, "open");
+});

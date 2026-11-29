@@ -83,7 +83,7 @@ test("a restore reserves its source's files and resolves each: restored, restore
   journal.discards.markFile(d.id, a.fileId, "written");
   journal.discards.markFile(d.id, b.fileId, "possibly_written");
   journal.discards.settle(d.id, () => "after"); // c: uncertain, n: not_applied
-  const r = op(w, { kind: "restore", sourceOperationId: d.id, files: [file({ fileId: a.fileId }), file({ fileId: b.fileId }), file({ fileId: c.fileId })] });
+  const r = op(w, { kind: "restore", sourceOperationId: d.id, files: [file({ fileId: a.fileId }), file({ fileId: b.fileId }), file({ fileId: c.fileId }), file({ fileId: n.fileId })] });
   journal.discards.begin(r);
   assert.equal(reasonOf(() => journal.discards.reserve(r.id, [n.fileId])), "not_applied", "nothing of the discard's to restore");
   journal.discards.reserve(r.id, [a.fileId, b.fileId, c.fileId]);

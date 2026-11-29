@@ -14,7 +14,9 @@ import { SQL_RULES } from "./schema-pages.js";
  *   a log), its before and after digests, its blob size and its state. `reserved` only on a discard's file, by an open
  *   restore of that discard, and it goes back only to the state it was reserved from.
  * - `discard_sequence`: the journal sequence of operations and observations (`observedAt`), never reused after pruning.
- * - Every state change is checked by triggers built from the transition tables of `discard-states.ts`.
+ * - Every state change is checked by triggers built from the transition tables of `discard-states.ts`. INSERT OR REPLACE
+ *   is refused by the insert triggers (an existing id, sequence, file or path) and, for a new id meeting the partial
+ *   unique index, by the foreign keys of the replaced row's files: `openDatabase` always enforces foreign keys.
  * - Bounds: 200 files per operation, 16 MiB per operation, 1 MiB per file, 10,000 operations per workspace.
  */
 
@@ -145,7 +147,11 @@ export const DISCARD_MIGRATION: Migration = {
     CREATE TRIGGER discard_file_state BEFORE UPDATE OF state ON discard_operation_files
       WHEN ${forbiddenChangeSql(FILE_TRANSITIONS, "state")}
         OR (OLD.state = 'reserved' AND NEW.state IN ${sqlIn(RESERVED_RETURN)} AND NEW.state <> 'restore_uncertain' AND NEW.state <> OLD.reserved_from)
-        OR (NEW.state = 'reserved' AND (NEW.reserved_from IS NOT OLD.state OR (OLD.state = 'uncertain' AND OLD.consistent_with = 'neither')))
+        OR (NEW.state = 'reserved' AND (NEW.reserved_from IS NOT OLD.state OR OLD.consistent_with IS 'neither'
+              OR NOT EXISTS (SELECT 1 FROM discard_operation_files own WHERE own.operation_id = NEW.reserved_by AND own.file_id = NEW.file_id)))
+        OR (NEW.state = 'replacing' AND (SELECT kind FROM discard_operations WHERE id = NEW.operation_id) = 'restore'
+              AND NOT EXISTS (SELECT 1 FROM discard_operation_files src WHERE src.reserved_by = NEW.operation_id AND src.file_id = NEW.file_id AND src.state = 'reserved'))
+        OR (OLD.state = 'replacing' AND NEW.state = 'uncertain' AND NEW.consistent_with IS NULL)
         OR (NEW.state = 'reserved' AND NOT EXISTS (SELECT 1 FROM discard_operations o JOIN discard_operations r ON r.id = NEW.reserved_by
               WHERE o.id = NEW.operation_id AND o.kind = 'discard' AND o.state <> 'open' AND o.release = 'none'
                 AND r.kind = 'restore' AND r.state = 'open' AND r.source_operation_id = o.id))
@@ -157,6 +163,9 @@ export const DISCARD_MIGRATION: Migration = {
     CREATE TRIGGER discard_file_observation BEFORE UPDATE OF consistent_with, observed_at ON discard_operation_files
       WHEN (NEW.consistent_with IS NOT OLD.consistent_with OR NEW.observed_at IS NOT OLD.observed_at)
         AND NOT (OLD.state = 'replacing' AND NEW.state = 'uncertain' AND OLD.consistent_with IS NULL)
-      ${abort("an observation is recorded once, when the file is settled uncertain")}
+        AND NOT (OLD.state = 'reserved' AND NEW.state IN ('restored', 'restore_uncertain')
+              AND NEW.consistent_with IS (SELECT own.consistent_with FROM discard_operation_files own WHERE own.operation_id = OLD.reserved_by AND own.file_id = OLD.file_id)
+              AND NEW.observed_at IS (SELECT own.observed_at FROM discard_operation_files own WHERE own.operation_id = OLD.reserved_by AND own.file_id = OLD.file_id))
+      ${abort("an observation is recorded when a file is settled uncertain, or taken from the restore that resolves it")}
   `,
 };
