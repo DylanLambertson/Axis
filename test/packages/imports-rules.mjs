@@ -66,6 +66,10 @@ export function hostViolation(pkg, spec, file, pkgDir) {
   if (spec === "@axis/daemon-host" || spec.startsWith("@axis/daemon-host/")) {
     return "nothing in packages/* may import the daemon host";
   }
+  // DC-4b: the discard backup store (its worker, its database) is reached only by the composition root.
+  if ((spec === "@axis/backup-store" || spec.startsWith("@axis/backup-store/")) && pkg !== HOST_PACKAGE) {
+    return "only the daemon host may import the backup store";
+  }
   const ptyClient = pkg === HOST_PACKAGE ? ptyClientVerdict(spec, file === null || pkgDir === null ? null : relative(pkgDir, file).split(sep).join("/")) : null;
   if (ptyClient !== null) return ptyClient;
   const vault = pkg === HOST_PACKAGE ? vaultVerdict(spec, file === null || pkgDir === null ? null : relative(pkgDir, file).split(sep).join("/")) : null;

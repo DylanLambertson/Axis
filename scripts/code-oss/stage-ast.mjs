@@ -29,6 +29,7 @@
 import { posix } from "node:path";
 import ts from "typescript6";
 import { SPAWN_BUILTIN, SPAWN_FILES, stagedPathOf } from "./egress-rules.mjs";
+import { workerFileForms, workerImports } from "./worker-scan.mjs";
 import { egressClientPinRefusals, endpointPinRefusals } from "./web-rules.mjs";
 import { prototypeWrites } from "./prototype-lint.mjs";
 import { egressClientImportRefusals } from "./egress-client-imports.mjs";
@@ -37,7 +38,8 @@ const K = ts.SyntaxKind;
 const META_OK = new Set(["url", "dirname", "filename"]);
 
 /** Names that reach code or modules without a visible specifier. Packages have no use for any of them. */
-export const HIDDEN_NAMES = new Set(["createRequire", "getBuiltinModule", "dlopen", "eval", "mainModule", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction"]);
+// `loadExtension` and `allowExtension` (node:sqlite) load a native library, as `dlopen` does.
+export const HIDDEN_NAMES = new Set(["createRequire", "getBuiltinModule", "dlopen", "eval", "mainModule", "AsyncFunction", "GeneratorFunction", "AsyncGeneratorFunction", "loadExtension", "allowExtension", "enableLoadExtension"]);
 
 /**
  * The only properties staged code may read directly off the process and global objects. Any other use of these
@@ -93,6 +95,8 @@ export const isMintModuleSpec = (spec) => /(^|\/)daemon-(?:principal|attestation
 export function scanModules(source, file = "x.ts", { vendored = false, shipped = true, pkg = null, pkgRel = null } = {}) {
   const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   const egress = isEgressFile(file, pkg, pkgRel);
+  /** `<package>/<path below src/>`, or null outside a package's src (a test file never matches a per-file rule). */
+  const staged = stagedPathOf(file, pkg, pkgRel);
   const spawnRule = SPAWN_FILES.get(stagedPathOf(file, pkg, pkgRel) ?? "");
   /** Local names of the functions this file takes from node:child_process (an alias is judged by the name it imports). */
   const spawnLocals = new Map();
@@ -330,12 +334,7 @@ export function scanModules(source, file = "x.ts", { vendored = false, shipped =
         bad.push(`${at(n)}: ${n.text}${computed ? "[...] with a computed key can reach any global or loader" : " used other than as a direct read of a known-safe property (an alias, argument, cast or unlisted property can reach loaders)"}`);
       }
     }
-    // Only MessageChannel and MessagePort may be taken from node:worker_threads (Worker would run code from a string or data: URL).
-    if (shipped && ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && n.moduleSpecifier.text === "node:worker_threads") {
-      const nb = n.importClause?.namedBindings;
-      const names = nb !== undefined && ts.isNamedImports(nb) ? nb.elements.map((e) => (e.propertyName ?? e.name).text) : null;
-      if (n.importClause?.name !== undefined || names === null || names.some((x) => x !== "MessageChannel" && x !== "MessagePort")) bad.push(`${at(n)}: only MessageChannel and MessagePort may be imported from node:worker_threads`);
-    }
+    if (shipped) bad.push(...workerImports(n, staged, at)); // worker-rules.mjs: the names, the files, never the whole module
   };
   // Imports are top-level statements: collect their local names first, so a use above the import is judged too.
   for (const st of sf.statements) {
@@ -353,8 +352,10 @@ export function scanModules(source, file = "x.ts", { vendored = false, shipped =
   bad.push(...endpointPinRefusals(stagedPathOf(file, pkg, pkgRel), source)); // web-rules.mjs rule 1: the pinned endpoint template
   bad.push(...egressClientPinRefusals(stagedPathOf(file, pkg, pkgRel), source), ...egressClientImportRefusals(sf, file, pkg, pkgRel, at)); // web-rules.mjs rule 1b
   if (shipped && stagedPathOf(file, pkg, pkgRel)?.startsWith("pty-process/") === true) bad.push(...prototypeWrites(sf, at)); // best effort, RR-89
+  if (shipped) bad.push(...workerFileForms(sf, refs, staged, at)); // worker-rules.mjs: the one worker, node:sqlite, the store's built-ins
   return { refs, bad };
 }
+
 
 /** Every distinct specifier text found in the source (string literals only). */
 export function importSpecifiers(source, file = "x.ts") {

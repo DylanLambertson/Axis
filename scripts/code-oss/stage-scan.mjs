@@ -23,7 +23,8 @@ export const LOADER_BUILTINS = new Map([
   ["node:repl", new Set()],
   ["node:inspector", new Set()],
   ["node:wasi", new Set()],
-  ["node:worker_threads", new Set(["daemon"])],
+  // DC-4b: the backup store owns its database in a worker; what it may take is pinned per file (worker-rules.mjs).
+  ["node:worker_threads", new Set(["daemon", "backup-store"])],
   ["node:cluster", new Set()],
 ]);
 
