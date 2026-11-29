@@ -62,8 +62,11 @@ test("the cipher is secure only for a real backend, and the dialog confirms only
   assert.match(SEAM, /send: message => started\.sendProject\(message\)/);
   assert.match(PORTS, /buttons: \[\.\.\.d\.buttons\],\s*defaultId: 0,\s*cancelId: 0,\s*noLink: true,\s*signal,/);
   // Main keeps no project map: the trust source is the Workspace Trust model only; the path comes with each trust.check from the
-  // daemon's journal, and the daemon ANDs main's answer with its own record (project-registration-and-trust.md §5.4).
-  assert.match(PORTS, /return \{ trustModel: \(\) => trustModel\(services\) \};/);
+  // daemon's journal, and the daemon ANDs main's answer with its own record (project-registration-and-trust.md §5.4). Since OS-3b
+  // the overlay builds the path check itself (the own shell's main never reaches trust-model.ts).
+  assert.match(PORTS, /export function trustSource\(services: AxisMainServices, platform: Platform\): TrustSource \{\s*return \{ pathTrusted: workspaceTrusted\(services, platform\) \};/);
+  assert.match(PORTS, /return path => isPathTrusted\(path, trustedFolders\(trustModel\(services\), platform\), platform\);/);
+  assert.match(SEAM, /trust: trustSource\(services, platform\),/);
   assert.doesNotMatch(PORTS, /projectPath/);
   assert.match(PORTS, /services\.configuration\.inspect\(key\)/);
 });
