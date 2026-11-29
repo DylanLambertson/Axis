@@ -5,6 +5,8 @@ import type { TrustRegistry, TrustRevocation, TrustRevocationSource, TrustSubjec
 export const MAX_TRUST_ENTRIES = 4096;
 /** Revokes a listener may queue during one dispatch (review nit 1); past it the registry latches saturated. */
 export const MAX_QUEUED_REVOKES = 32;
+/** Nested revokes one outermost `set` may drain in total, over the whole chain (DC-3c code review 2 N1); past it: saturated. */
+export const MAX_DRAINED_REVOKES = 256;
 
 const ID = /^[A-Za-z0-9._:-]{1,64}$/;
 
@@ -68,11 +70,61 @@ export class InMemoryTrustRegistry implements TrustRegistry, TrustRevocationSour
     };
   }
 
+  /** True while the outermost `#notify` runs its loop: an event raised inside it is appended, never delivered recursively. */
+  #draining = false;
+  #events: TrustRevocation[] = [];
+
   /**
-   * A snapshot of the listeners at the start; one disposed before its turn is skipped; each throw is caught on its own. Then the
-   * revokes queued during it are recorded and dispatched, each in its own turn (a queued one may queue more, within the bound).
+   * Delivers `revocation`, then every revoke queued during a dispatch, ITERATIVELY at the outermost call (DC-3c code review 2 N1):
+   * nothing recurses, so no chain can overflow the stack. Each dispatch takes a snapshot of the listeners; one disposed before its
+   * turn is skipped; each throw is caught on its own. The queued revokes are recorded in order, each dispatched in its own turn; a
+   * queued one may queue more, within MAX_QUEUED_REVOKES per dispatch and MAX_DRAINED_REVOKES over the whole chain. Past either
+   * bound the registry latches saturated and `all` is delivered once (fail closed).
    */
   #notify(revocation: TrustRevocation): void {
+    if (this.#draining) {
+      this.#events.push(revocation);
+      return;
+    }
+    this.#draining = true;
+    this.#events = [revocation];
+    let drained = 0;
+    let allSent = false;
+    try {
+      while (this.#events.length > 0) {
+        const next = this.#events.shift() as TrustRevocation;
+        if (next.kind === "all") {
+          if (allSent) continue;
+          allSent = true;
+        }
+        this.#dispatch(next);
+        while (this.#queued.length > 0 && !this.#saturated) {
+          const subject = this.#queued.shift() as TrustSubject;
+          if (++drained > MAX_DRAINED_REVOKES) {
+            this.#saturated = true;
+            this.#queued = [];
+            this.#events.push({ kind: "all" });
+            break;
+          }
+          try {
+            this.set(subject, false); // records, then appends its event to #events (no recursion)
+          } catch {
+            /* a full table latches saturation inside set, which appends all */
+          }
+        }
+        this.#queued = [];
+        if (this.#overflowed) {
+          this.#overflowed = false;
+          this.#events.push({ kind: "all" });
+        }
+      }
+    } finally {
+      this.#draining = false;
+      this.#events = [];
+    }
+  }
+
+  #dispatch(revocation: TrustRevocation): void {
     const snapshot = this.#listeners;
     this.#dispatching = true;
     try {
@@ -86,19 +138,6 @@ export class InMemoryTrustRegistry implements TrustRegistry, TrustRevocationSour
       }
     } finally {
       this.#dispatching = false;
-    }
-    while (this.#queued.length > 0 && !this.#saturated) {
-      const next = this.#queued.shift() as TrustSubject;
-      try {
-        this.set(next, false);
-      } catch {
-        /* a full table latches saturation inside set, which notifies all */
-      }
-    }
-    this.#queued = [];
-    if (this.#overflowed) {
-      this.#overflowed = false;
-      this.#notify({ kind: "all" });
     }
   }
 

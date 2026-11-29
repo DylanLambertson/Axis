@@ -27,7 +27,7 @@ The registry has no project identity and no event. This note adds both, as far a
 - **The registry's state is changed first,** so a listener that reads `isRevoked` sees the revoke.
 - **Re-entrancy (review 1 S1; the code review's nit 1): a grant is refused, a revoke is deferred.**
   - A GRANT asked for while listeners are being notified throws (`RangeError`) and records nothing, so it cannot overtake the revoke being delivered.
-  - A REVOKE asked for then is never dropped (dropping it would fail open). It is queued and, right after the current dispatch completes, recorded and dispatched in its own turn, so nothing recurses.
+  - A REVOKE asked for then is never dropped (dropping it would fail open). It is queued and, right after the current dispatch completes, recorded and dispatched in its own turn. The outermost `set` drains every queued revoke in a loop, never by recursion (code review 2 N1), so a chain runs at a constant stack depth; it is bounded at 32 per dispatch and 256 over the whole chain, and past either bound the registry latches saturated and delivers `all` once.
   - The queue holds at most 32. One more latches the registry saturated (every subject revoked) and delivers `all` right after the dispatch: fail closed.
   - No daemon listener calls `set`. The supervisor's `trust.set` arrives from the event loop, never inside a dispatch, so this path is reachable only by a bug.
 - **The listener list:**
@@ -153,6 +153,8 @@ DC-3a's daemon side forwards all of them through the control slot (`bindings/pty
 The pty client signals a tracked group by its id only while the id is ours: the pty process has not REPORTED its leader's exit, or the leader's pid is free (`/proc/<pid>` on Linux; elsewhere it is not signalled). An exit settled only because the channel closed or the port was disposed says nothing about the leader, which may still run, so the group stays ours.
 - **The window:** between that read and the signal, the pid could be taken by a new process that makes it a group id. On Linux this is the only check.
 - **Why it is accepted:** the window is a few microseconds, at dispose or once the pty process is gone. Pid reuse in that window is improbable, and the process would be the same user's. The pty process ends its own groups when its control channel closes anyway.
+- **A later direct kill:** after a channel close or a dispose, an exit the pty process never reported leaves the group ours, so a direct `kill()` much later signals the recorded id without a check. If the leader had died unreported and its pid was since reused as a group id, that kill reaches it. No daemon path does such a kill today: the registry's records leave `open` at the close or dispose, and `#end` kills only a `closing` terminal.
+- **Off Linux, after a pty process crash:** the probe has no answer, so the surviving children of a leader whose exit WAS reported are signalled by nobody. They stay orphaned until they exit. Accepted: the same user, the leader is gone, and only stray children of an exited shell remain.
 - **What would close it:** a pidfd for the leader (Linux), taken at spawn, would remove the window. It is not built.
 
 ### 6.4 A host-wide bound

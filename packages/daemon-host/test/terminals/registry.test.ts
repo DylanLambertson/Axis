@@ -224,3 +224,20 @@ test("a host-wide cap of 16 plain terminals, under the pty process's 64, so a fl
   assert.equal(MAX_PLAIN_TERMINALS, 16);
   assert.ok(MAX_PLAIN_TERMINALS < 64, "well under the pty process's own bound (DEFAULT_MAX_TERMINALS)");
 });
+
+test("code review 2 N2: the host-wide cap counts PENDING reservations: 16 unpublished, the 17th refused, a definitive failure frees one", () => {
+  const port = new FakeTerminalPort();
+  const reg = new TerminalRegistry({ port });
+  const ops: TerminalOp[] = [];
+  for (const ws of ["ws1", "ws2"]) {
+    for (let i = 0; i < 8; i++) {
+      const op = reg.reserve(ws, "p1");
+      assert.ok(op !== undefined, `${ws} #${i}`);
+      ops.push(op);
+    }
+  }
+  assert.equal(ops.length, MAX_PLAIN_TERMINALS, "16 reservations, none published");
+  assert.equal(reg.reserve("ws3", "p1"), undefined, "the 17th is refused while all 16 are only pending");
+  reg.failed(ops[0] as TerminalOp, spawnError("spawn_failed", true));
+  assert.ok(reg.reserve("ws3", "p1") !== undefined, "a definitive no-spawn releases its charge");
+});
