@@ -3,7 +3,7 @@
 // external), renderer/renderer.js (browser, one classic script), the page and its stylesheet, and the notices:
 // THIRD-PARTY-NOTICES.txt (generated from the lockfile, scripts/notices.mjs) and, when the Electron runtime is
 // installed, its LICENSES.chromium.html (the Chromium licences), which ship next to the app.
-//   node scripts/bundle.mjs [--out <dir>]
+//   node scripts/bundle.mjs [--out <dir>] [--smoke] [--dev]   (--dev: the development bundle in dist/dev-app)
 import { build } from "esbuild";
 import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -21,7 +21,11 @@ export function chromiumLicences(root = appDir) {
  * `smoke`: the smoke bundle, whose main holds the smoke modes (main/smoke-modes.ts) behind `__AXIS_SMOKE_BUILD__`. Every other
  * build defines it false, so esbuild removes those branches and their imports: the production main has no probe code.
  */
-export async function bundle(out = join(appDir, "dist", "app"), { smoke = false } = {}) {
+/**
+ * `dev`: the development bundle (OS-8), whose renderer is renderer/dev-main.tsx on the fake daemon; it goes to dist/dev-app,
+ * never to the production renderer.
+ */
+export async function bundle(out = join(appDir, "dist", "app"), { smoke = false, dev = false } = {}) {
   rmSync(out, { recursive: true, force: true });
   mkdirSync(join(out, "renderer"), { recursive: true });
   // absWorkingDir: the path comments esbuild writes are relative to the app, not to `out`, so the output is the same wherever it is built.
@@ -47,7 +51,7 @@ export async function bundle(out = join(appDir, "dist", "app"), { smoke = false 
       minify: true,
       // A classic script is sloppy by default: `this` in a plain function would be the window.
       banner: { js: '"use strict";' },
-      entryPoints: [join(appDir, "renderer", "main.tsx")],
+      entryPoints: [join(appDir, "renderer", dev ? "dev-main.tsx" : "main.tsx")],
       outfile: join(out, "renderer", "renderer.js"),
     })
   ).metafile;
@@ -60,5 +64,6 @@ export async function bundle(out = join(appDir, "dist", "app"), { smoke = false 
 
 if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
   const at = process.argv.indexOf("--out");
-  await bundle(at === -1 ? undefined : resolve(process.argv[at + 1]), { smoke: process.argv.includes("--smoke") });
+  const dev = process.argv.includes("--dev");
+  await bundle(at === -1 ? (dev ? join(appDir, "dist", "dev-app") : undefined) : resolve(process.argv[at + 1]), { smoke: process.argv.includes("--smoke"), dev });
 }

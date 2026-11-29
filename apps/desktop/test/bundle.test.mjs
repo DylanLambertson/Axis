@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
 import { appDir, bundle } from "../scripts/bundle.mjs";
 
 const out = mkdtempSync(join(tmpdir(), "axis-desktop-bundle-"));
@@ -17,6 +18,23 @@ test("dist/app holds main, preload, the page, its stylesheet and script, and the
   for (const f of ["main.cjs", "preload.cjs", "daemon.cjs", "daemon-entry.cjs", "pty.cjs", "pty-entry.cjs", "renderer/index.html", "renderer/shell.css", "renderer/renderer.js", "THIRD-PARTY-NOTICES.txt"]) {
     assert.ok(existsSync(join(out, f)), f);
   }
+});
+
+test("the production renderer has no development entry, and the development bundle does (it is built from dev-main.tsx on the fake)", async () => {
+  const prod = Object.keys(meta.renderer.inputs);
+  assert.ok(prod.some((i) => i.endsWith("renderer/main.tsx")), "the production entry");
+  assert.deepEqual(prod.filter((i) => /dev-main/.test(i)), [], "no development entry in production");
+  const devOut = mkdtempSync(join(tmpdir(), "axis-desktop-dev-bundle-"));
+  try {
+    const dev = (await bundle(devOut, { dev: true })).renderer;
+    const inputs = Object.keys(dev.inputs);
+    assert.ok(inputs.some((i) => i.endsWith("renderer/dev-main.tsx")), "the development bundle is built from dev-main.tsx");
+    assert.ok(inputs.some((i) => /shell-core\/dist\/src\/testing\//.test(i)), "and carries the fake, so the production check above is not vacuous");
+    assert.match(readFileSync(join(devOut, "renderer", "renderer.js"), "utf8"), /Sample data from the development scenario/);
+  } finally {
+    rmSync(devOut, { recursive: true, force: true });
+  }
+  assert.doesNotMatch(readFileSync(join(out, "renderer", "renderer.js"), "utf8"), /Sample data from the development scenario|onerror=alert|billing-service/, "no development text in production");
 });
 
 test("the renderer bundle carries no test or development code: nothing of @axis/shell-core/testing (the fake daemon, OS-5b)", () => {
@@ -106,10 +124,7 @@ test("main reaches exactly the daemon host's main-side modules, and stays within
   const all = Object.keys(meta.main.inputs);
   assert.ok(!all.some((i) => /packages\/(audit|journal|worktrees|runs|review|broker|git-ops|git-snapshot|vault)\//.test(i)), "none of the daemon's own packages");
   // OS-3.2: test-only code (a package's testing/ helpers, the tier-4 seeding tool) never reaches main, the preload or the children.
-  for (const [name, m] of Object.entries(meta)) {
-    const testing = Object.keys(m.inputs).filter((i) => /(^|\/)(testing|test)\//.test(i));
-    assert.deepEqual(testing, [], `no testing/ or test/ input in the ${name} bundle`);
-  }
+  for (const [name, m] of Object.entries(meta)) assert.deepEqual(testOnlyInputs(m), [], `no test-only input in the ${name} bundle`);
   const imports = Object.values(meta.main.outputs).flatMap((o) => o.imports);
   assert.ok(!imports.some((i) => i.path === "node:sqlite"), "no node:sqlite");
   const out = Object.values(meta.main.outputs)[0];
@@ -117,9 +132,11 @@ test("main reaches exactly the daemon host's main-side modules, and stays within
   assert.ok(code <= MAIN_BUNDLE_BUDGET, `main's code is ${code} bytes, over its budget of ${MAIN_BUNDLE_BUDGET}`);
 });
 
-test("@axis/daemon-host exports exactly its root, ./main, ./entry and ./signal-guard", () => {
+test("@axis/daemon-host exports exactly its root, ./main, ./entry, ./signal-guard and the test-only conformance list", () => {
   const pkg = JSON.parse(readFileSync(join(appDir, "..", "..", "packages", "daemon-host", "package.json"), "utf8"));
-  assert.deepEqual(Object.keys(pkg.exports), [".", "./main", "./entry", "./signal-guard"]);
+  assert.deepEqual(Object.keys(pkg.exports), [".", "./main", "./entry", "./signal-guard", "./testing/secrets-conformance"]);
+  // PV-N0c-2: the conformance list resolves under the `test` condition only, with no unconditional fallback.
+  assert.deepEqual(Object.keys(pkg.exports["./testing/secrets-conformance"]), ["test"]);
   assert.equal(pkg.exports["./main"].default, "./dist/src/main/index.js");
   assert.equal(pkg.exports["./entry"].default, "./dist/src/entry.js");
 });
@@ -166,4 +183,46 @@ test("the production main bundle holds no smoke mode or probe; the smoke bundle 
   } finally {
     rmSync(smokeOut, { recursive: true, force: true });
   }
+});
+
+test("npm run dev starts the development bundle on throwaway state: profile and data roots under one temporary root", async () => {
+  const { devLaunch } = await import("../scripts/dev.mjs");
+  const { axisDataRoots } = await import("@axis/daemon-host/main");
+  const pkg = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8"));
+  assert.equal(pkg.scripts.dev, "node scripts/dev.mjs", "the dev script goes through the launcher");
+  const root = join(tmpdir(), "axis-dev-example");
+  const { env, args, dirs } = devLaunch(root, { HOME: "/home/real", USERPROFILE: "C:\\Users\\real", XDG_DATA_HOME: "/home/real/.local/share", LOCALAPPDATA: "C:\\Users\\real\\AppData\\Local", DISPLAY: ":0" });
+  assert.equal(env.DISPLAY, ":0", "the rest of the environment is kept");
+  assert.ok(dirs.every((d) => d.startsWith(root)));
+  assert.deepEqual(args, [`--user-data-dir=${join(root, "profile")}`, join(appDir, "dist", "dev-app", "main.cjs")]);
+  for (const platform of ["linux", "darwin"]) {
+    const roots = axisDataRoots(platform, env, env.HOME);
+    assert.ok(roots.dataDir.startsWith(root) && roots.worktreeRoot.startsWith(root), `${platform}: ${roots.dataDir}`);
+  }
+  assert.equal(env.LOCALAPPDATA, join(root, "data"), "win32 data roots follow LOCALAPPDATA");
+});
+
+/**
+ * PV-N0c-2 (secret-broker-main.md §4): what no production bundle may reach, after separator normalisation: a `testing/` or
+ * `test/` path segment, or a conformance file. A bundle with no inputs at all is reported too, so the check is never vacuous.
+ */
+function testOnlyInputs(m) {
+  const inputs = Object.keys(m.inputs).map((i) => i.split("\\").join("/"));
+  if (inputs.length === 0) return ["(no inputs)"];
+  return inputs.filter((i) => /(^|\/)(testing|test)\//.test(i) || /(^|\/)secrets-conformance[^/]*$/.test(i));
+}
+
+const probe = (contents, conditions) =>
+  build({ stdin: { contents, resolveDir: join(appDir, "main"), loader: "ts" }, bundle: true, write: false, metafile: true, platform: "node", format: "cjs", logLevel: "silent", absWorkingDir: appDir, external: ["electron"], ...(conditions === undefined ? {} : { conditions }) });
+
+test("the test-only check fails for each way the conformance list could reach a bundle, and the subpath needs the test condition", async () => {
+  assert.deepEqual(testOnlyInputs({ inputs: {} }), ["(no inputs)"], "an empty graph is reported");
+  const viaPackage = 'import { RAW_SCENARIOS } from "@axis/daemon-host/testing/secrets-conformance"; console.log(RAW_SCENARIOS.length);';
+  await assert.rejects(probe(viaPackage), /Could not resolve "@axis\/daemon-host\/testing\/secrets-conformance"/, "without the test condition the subpath does not resolve");
+  const turnedOn = await probe(viaPackage, ["test"]);
+  assert.ok(testOnlyInputs(turnedOn.metafile).some((i) => i.endsWith("dist/testing/secrets-conformance.js")), "the test condition turned on: caught");
+  const bypass = await probe('import { RAW_SCENARIOS } from "../../../packages/daemon-host/dist/testing/secrets-conformance.js"; console.log(RAW_SCENARIOS.length);');
+  assert.ok(testOnlyInputs(bypass.metafile).length > 0, "a relative import around the exports map: caught");
+  const clean = await probe('import { createMainSecrets } from "@axis/daemon-host/main"; console.log(typeof createMainSecrets);');
+  assert.deepEqual(testOnlyInputs(clean.metafile), [], "the production subpath alone passes");
 });
