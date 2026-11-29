@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // WT-1 and DMN-2: resolve a requested path against a registered worktree, then open it without trusting the check.
 import { posix, win32 } from "node:path";
+import type { RootAnchor } from "./anchor.js";
+import { openAnchored, resolveRootAnchored, resolveTargetAnchored } from "./contain-anchored.js";
 import { BrokerError, denied, invalid, toBrokerError } from "./errors.js";
 import type { BrokerFile, BrokerFs, FileStat, OpenMode } from "./fs.js";
 import { foldName, lexicalSegments, relText, splitNative } from "./lexical.js";
@@ -13,10 +15,17 @@ export interface ContainDeps {
   readonly platform?: NodeJS.Platform;
   /** Extra root-anchored protected paths (the host's additions to the defaults). */
   readonly extraProtected?: readonly (readonly string[])[];
+  /**
+   * DC-1a, Linux only: the admitted root as an open descriptor, owned by the caller. With it, resolution and opening use the
+   * anchored walk (`walk.ts`, docs/design/files-contract.md section 3.9) instead of the path-based code below; without it
+   * (the composer, the CLI) nothing here changes.
+   */
+  readonly anchor?: RootAnchor;
 }
 
 /** How the final component must relate to the file system. */
-export type ResolveMode = "read" | "overwrite" | "create" | "upsert" | "dir";
+/** `inspect` (DC-1a): any kind at the final name, metadata only; nothing is opened (stat of a special file). */
+export type ResolveMode = "read" | "overwrite" | "create" | "upsert" | "dir" | "inspect";
 
 export interface ResolvedRoot {
   readonly worktree: RegisteredWorktree;
@@ -65,6 +74,7 @@ async function real(fs: BrokerFs, path: string): Promise<string> {
 
 /** DMN-2 at time of use: the id is registered, its root is still the recorded real path, outside every repository. */
 export async function resolveRoot(deps: ContainDeps, worktreeId: unknown): Promise<ResolvedRoot> {
+  if (deps.anchor !== undefined) return resolveRootAnchored(deps, worktreeId);
   const platform = platformOf(deps);
   if (typeof worktreeId !== "string" || !/^[A-Za-z0-9._-]{1,64}$/.test(worktreeId)) throw invalid("invalid-call", "the worktree id is not valid");
   const wt = deps.registry.get(worktreeId);
@@ -91,6 +101,7 @@ export async function resolveRoot(deps: ContainDeps, worktreeId: unknown): Promi
  * re-verifies after the open.
  */
 export async function resolveTarget(deps: ContainDeps, worktreeId: unknown, input: unknown, mode: ResolveMode): Promise<ResolvedTarget> {
+  if (deps.anchor !== undefined) return resolveTargetAnchored(deps, worktreeId, input, mode);
   const platform = platformOf(deps);
   const lib = libOf(platform);
   const { worktree, root } = await resolveRoot(deps, worktreeId);
@@ -132,8 +143,18 @@ export async function resolveTarget(deps: ContainDeps, worktreeId: unknown, inpu
     });
     if (before.kind === "symlink") throw denied("symlink-escape", "the symlink does not resolve to a file");
   }
+  checkMode(mode, before);
+  const finalPath = lib.join(parent, leaf);
+  const realSegs = splitNative(finalPath, platform).slice(splitNative(root, platform).length);
+  return finish(parent, leaf, before, realSegs);
+}
+
+/** The final component's required kind, by mode. Shared by the path-based and the anchored resolution. */
+export function checkMode(mode: ResolveMode, before: FileStat | undefined): void {
   if (mode === "dir") {
     if (before === undefined || before.kind !== "dir") throw denied("not-found", "the directory does not exist");
+  } else if (mode === "inspect") {
+    if (before === undefined) throw denied("not-found", "the path does not exist");
   } else if (mode === "read" || mode === "overwrite") {
     if (before === undefined) throw denied("not-found", "the file does not exist");
     if (before.kind !== "file") throw denied("not-regular", "the path is not a regular file");
@@ -142,9 +163,6 @@ export async function resolveTarget(deps: ContainDeps, worktreeId: unknown, inpu
   } else if (before !== undefined && before.kind !== "file") {
     throw denied("not-regular", "the path is not a regular file");
   }
-  const finalPath = lib.join(parent, leaf);
-  const realSegs = splitNative(finalPath, platform).slice(splitNative(root, platform).length);
-  return finish(parent, leaf, before, realSegs);
 }
 
 export interface OpenFile {
@@ -160,6 +178,7 @@ export interface OpenFile {
  * On any mismatch the descriptor is closed and the call is refused.
  */
 export async function openContained(deps: ContainDeps, target: ResolvedTarget, mode: OpenMode): Promise<OpenFile> {
+  if (deps.anchor !== undefined) return openAnchored(deps, target, mode);
   const platform = platformOf(deps);
   const lib = libOf(platform);
   const full = lib.join(target.parent, target.name);
@@ -251,6 +270,8 @@ export async function readContained(deps: ContainDeps, worktreeId: string, path:
 }
 
 export async function writeContained(deps: ContainDeps, worktreeId: string, path: string, data: Uint8Array, o: WriteOptions): Promise<{ readonly bytes: number; readonly rel: string }> {
+  // The composer's path-based writer; an anchored root (DC-1a) is never given to it (DC-4a brings an anchored writer).
+  if (deps.anchor !== undefined) throw invalid("invalid-call", "the writer does not take an anchored root");
   const max = checkLimit(o.maxBytes);
   if (!(data instanceof Uint8Array) || data.length > max) throw denied("too-large", "the content is larger than the limit");
   cancelled(o.signal);

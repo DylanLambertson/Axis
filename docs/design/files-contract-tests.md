@@ -41,6 +41,34 @@ Real files throughout, with the swap seams `@axis/broker` already has for interl
   - a workspace root reached through a symlinked parent at registration, then that root or parent replaced;
   - the composer's and the CLI's registries still refuse the checkout;
   - a bare repository gives `not_found`.
+- Test oracles (every fixture below): the setup is checked to have succeeded, the swapper is checked to have completed
+  exchanges, and positive control reads succeed. B steers the resolver to a DIFFERENT READABLE path inside A, so refusing
+  outside targets cannot hide a wrong selection. Every successful anchored fixture, listings included, records its calls
+  and refuses any `realpath` of a descriptor path.
+- The anchored walk (3.9, Linux):
+  - an exchange race: a loop of `renameat2(RENAME_EXCHANGE)` between A and B, thousands of iterations, while calls resolve
+    and read through an anchor on A. ZERO results carry B's content, layout or metadata;
+  - a parent that is a link at resolve time, and a parent swapped for a link before the open, inside and outside the
+    root: refused, and nothing read or created through it;
+  - an internal absolute link re-walked from the anchor; a link climbing above the root refused; a link loop stops at 40
+    hops;
+  - forced reuse of the anchor's descriptor number (closed by an owner that did not flip `live()`) with B at the root
+    path: refused, never B;
+  - `/proc/self/fd` unavailable: refused `E_UNAVAILABLE`, never a path lookup;
+  - a pending lookup is released after a throw too;
+  - the legacy writers refuse an anchor BEFORE any file system effect (tested apart from the "nothing created" cases, which
+    would otherwise pass vacuously);
+  - 40 link hops succeed and 41 refuse; chains of final links;
+  - relative `..` that stays inside versus one that crosses the root, even when later components return inside;
+  - lexical absolute targets: component boundaries (a prefix sibling such as `/root-evil`), case and normalisation aliases,
+    and an absolute link to the registered root while A is renamed;
+  - the anchored create-open, if a caller ever uses it: its side effects;
+  - **characterisation of RR-115:** `A/sub` opened, renamed out of A, its leaf opened there, `sub` restored before the
+    after-open checks. The test asserts what IS guaranteed (every opened object was reached through the walk) and records
+    that the outside open is not refused;
+  - a listing with `sub/link -> ../target` while `sub` is held and moved: `escapes` from the link text and the re-walk,
+    and the `realpath` mutant consulting the other layout is killed;
+  - the descriptor peak: a deep listing with internal links, a cancellation and a throw never exceed 8 per call.
 - Listing (B1):
   - a deterministic swap-and-restore seam around the open: on Linux the names come from the opened directory or the call
     is refused, never from the other directory;

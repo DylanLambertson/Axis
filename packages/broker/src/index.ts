@@ -19,3 +19,7 @@ export {
 export { BrokerAudit, BROKER_ACTIONS, BROKER_PAYLOAD_ALLOWLIST, type AuditRecord } from "./audit.js";
 export { callDigest, escapeDisplay, type CallDigestInput } from "./text.js";
 export { ToolBroker, type BrokerDeps, type ToolCall, type ToolContext, type ToolDefinition } from "./broker.js";
+export type { BrokerDir, DirEntryName } from "./fs.js";
+export type { RootAnchor } from "./anchor.js";
+export { MAX_LINK_HOPS } from "./walk.js";
+export { openContainedDir, type OpenDir } from "./contain-dir.js";

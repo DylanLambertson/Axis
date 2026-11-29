@@ -45,6 +45,8 @@ export async function bundle(out = join(appDir, "dist", "app"), { smoke = false 
       jsx: "automatic",
       define: { "process.env.NODE_ENV": '"production"' },
       minify: true,
+      // A classic script is sloppy by default: `this` in a plain function would be the window.
+      banner: { js: '"use strict";' },
       entryPoints: [join(appDir, "renderer", "main.tsx")],
       outfile: join(out, "renderer", "renderer.js"),
     })
