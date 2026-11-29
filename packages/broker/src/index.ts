@@ -23,3 +23,4 @@ export type { BrokerDir, DirEntryName } from "./fs.js";
 export type { RootAnchor } from "./anchor.js";
 export { MAX_LINK_HOPS } from "./walk.js";
 export { openContainedDir, type OpenDir } from "./contain-dir.js";
+export { replaceAnchored, TEMP_NAME_TRIES, type AnchoredReplaceOptions } from "./contain-anchored-write.js";

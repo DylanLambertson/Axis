@@ -164,6 +164,15 @@ suite('Axis snapshot loader', () => {
 		client.dispose();
 	});
 
+	test('a cancelled approvals read ends the load: nothing is asked after it and the result is not a fresh snapshot', async () => {
+		const { client, loader } = setup();
+		client.replies.set('axis.approvals.pending', () => { throw new AxisDaemonCallError('E_CANCELLED'); });
+		const snapshot = await loader.load({ kind: 'ready' });
+		assert.strictEqual(snapshot.staleError, 'E_CANCELLED');
+		assert.strictEqual(client.calls.at(-1)?.method, 'pending', 'no read after the cancelled one');
+		client.dispose();
+	});
+
 	test('a failed status read fails the whole read; partial data is not merged', async () => {
 		const { client, loader } = setup();
 		client.replies.set('axis.worktrees.status', () => { throw new AxisDaemonCallError('E_BACKPRESSURE'); });

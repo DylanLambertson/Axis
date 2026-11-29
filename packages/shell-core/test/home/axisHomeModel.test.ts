@@ -97,7 +97,21 @@ suite('Axis home model (OS-8)', () => {
 		assert.strictEqual(approvalsDown.view.pendingApprovals.state, 'unavailable');
 		const wrongProject = await home({ ...DEMO_SCENARIO, 'axis.attention/1 summary': () => (DEMO_SCENARIO['axis.attention/1 summary'] as (p: object) => unknown)({ projectId: 'proj-docs' }) });
 		assert.deepStrictEqual(wrongProject.view.projects.map(p => p.attention.state), ['unavailable', 'ok'], 'a summary for another project is dropped');
-		assert.match(attentionDown.view.unavailableText, /could not be read/);
+		assert.deepStrictEqual(attentionDown.view.unavailableText, {
+			approvals: 'Approvals waiting could not be read from the service.',
+			composerRuns: 'Composer runs could not be read from the service: the workspaces below show their CLI runs only.',
+			attention: 'What needs you in this project could not be read from the service.',
+			workers: "This project's workers could not be read from the service.",
+		}, 'each part is named');
+	});
+
+	test('the approvals line is capped like the attention counts: 999 is a number, 1000 is 999+', async () => {
+		const { snapshot } = await home(DEMO_SCENARIO);
+		const line = (n: number) => { const v = homeViewOf({ ...snapshot, approvals: Array.from({ length: n }, () => snapshot.approvals![0]!) }).pendingApprovals; return v.state === 'ok' ? v.value : v.state; };
+		assert.strictEqual(line(999), '999 approvals waiting');
+		assert.strictEqual(line(1000), '999+ approvals waiting');
+		assert.strictEqual(line(1), '1 approval waiting');
+		assert.strictEqual(line(0), 'No approvals waiting');
 	});
 
 	test('a stale snapshot keeps its rows but shows every home section as unavailable', async () => {
