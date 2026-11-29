@@ -6,6 +6,7 @@ import type { HostConfig } from "./config.js";
 import type { ControlClient } from "./control/client.js";
 import { Disposables, type DisposeResult } from "./disposables.js";
 import { CHALLENGE_PAYLOAD_ALLOWLIST } from "./gate/audit-sink.js";
+import { FILES_PAYLOAD_ALLOWLIST } from "./handlers/files.js";
 import { REVIEW_PAYLOAD_ALLOWLIST } from "./handlers/review-audit.js";
 import { GIT_PAYLOAD_ALLOWLIST } from "./handlers/git-common.js";
 import { AGENT_PAYLOAD_ALLOWLIST } from "./bindings/agent.js";
@@ -42,7 +43,7 @@ import { createUptimeClock } from "./storage/uptime-clock.js";
 
 /** The part of `ControlClient` startup uses. A real `ControlClient` over a `ChannelMux` satisfies it. */
 /** Every writer's audit payload allow-list, merged: the one the host's `AuditLog` is built with (tests read this same object). */
-export const HOST_PAYLOAD_ALLOWLIST: Readonly<Record<string, readonly string[]>> = Object.freeze({ ...CHALLENGE_PAYLOAD_ALLOWLIST, ...ANCHOR_PAYLOAD_ALLOWLIST, ...REVIEW_PAYLOAD_ALLOWLIST, ...GIT_PAYLOAD_ALLOWLIST, ...RUN_PAYLOAD_ALLOWLIST, ...AGENT_PAYLOAD_ALLOWLIST, ...PROVIDERS_PAYLOAD_ALLOWLIST, ...TAINT_PAYLOAD_ALLOWLIST, ...MESSAGES_PAYLOAD_ALLOWLIST, ...FORGE_PAYLOAD_ALLOWLIST, ...PAGES_PAYLOAD_ALLOWLIST, ...TASKS_PAYLOAD_ALLOWLIST, ...INTEGRATIONS_PAYLOAD_ALLOWLIST, ...TERMINALS_PAYLOAD_ALLOWLIST });
+export const HOST_PAYLOAD_ALLOWLIST: Readonly<Record<string, readonly string[]>> = Object.freeze({ ...CHALLENGE_PAYLOAD_ALLOWLIST, ...ANCHOR_PAYLOAD_ALLOWLIST, ...REVIEW_PAYLOAD_ALLOWLIST, ...GIT_PAYLOAD_ALLOWLIST, ...RUN_PAYLOAD_ALLOWLIST, ...AGENT_PAYLOAD_ALLOWLIST, ...PROVIDERS_PAYLOAD_ALLOWLIST, ...TAINT_PAYLOAD_ALLOWLIST, ...MESSAGES_PAYLOAD_ALLOWLIST, ...FORGE_PAYLOAD_ALLOWLIST, ...PAGES_PAYLOAD_ALLOWLIST, ...TASKS_PAYLOAD_ALLOWLIST, ...INTEGRATIONS_PAYLOAD_ALLOWLIST, ...TERMINALS_PAYLOAD_ALLOWLIST, ...FILES_PAYLOAD_ALLOWLIST });
 
 export type HostControl = Pick<ControlClient, "send" | "anchorGet" | "anchorPut" | "onAnchorAck">;
 
