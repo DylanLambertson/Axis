@@ -10,6 +10,7 @@ const die = (at: string): void => {
   if (at === step) process.kill(process.pid, "SIGKILL");
 };
 const real = await openBackupStore(dir, { lock: acquireInstanceLock(dir), uid: process.getuid?.(), platform: "linux" });
+await real.sweep(() => true); // as at startup (nothing is an orphan yet); the core refuses before the sweep
 let puts = 0;
 const store = { ...real, put: async (...a: Parameters<typeof real.put>) => {
   const r = await real.put(...a);

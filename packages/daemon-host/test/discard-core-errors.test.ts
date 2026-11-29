@@ -22,7 +22,7 @@ const answer = (fn: () => unknown): string => {
     return "ok";
   } catch (e) {
     assert.ok(e instanceof AxisError, String(e));
-    assert.match(e.message, /^The discard (was refused|could not be recorded|backup store is unavailable|request is not valid)$/, "a fixed message");
+    assert.match(e.message, /^The discard (was refused|could not be recorded|is unavailable now)$/, "a fixed message");
     return String(e.detail["reason"] ?? e.code);
   }
 };

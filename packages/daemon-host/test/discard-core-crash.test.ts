@@ -27,13 +27,12 @@ test("a kill after each blob and after the intent: no journal row without its bl
     seed.db.close();
     const run = spawnSync(process.execPath, [child, dir, seed.workspace, step], { encoding: "utf8" });
     assert.equal(run.signal, "SIGKILL", `${step}: killed (${run.stderr.slice(0, 300)})`);
-    const r = await coreRig(dir, { workspace: seed.workspace });
+    const before = readdirSync(join(dir, STORE_DIR)).filter((n) => n.endsWith(".blob")).length; // as the kill left them
+    const r = await coreRig(dir, { workspace: seed.workspace }); // the next start: its sweep included
     const ops = r.journal.discardReads.list(seed.workspace).items;
     assert.equal(ops.length, step === "intent" ? 1 : 0, `${step}: the intent committed only at its end`);
     for (const o of ops) for (const f of r.journal.discardReads.privateFiles(o.operationId)) assert.ok(existsSync(join(dir, STORE_DIR, `${o.operationId}.${f.fileId}.blob`)), `${step}: every row has its blob`);
-    const before = readdirSync(join(dir, STORE_DIR)).filter((n) => n.endsWith(".blob")).length;
     assert.equal(before, step === "intent" ? 3 : Number(step.slice(-1)), `${step}: the blobs written so far`);
-    await r.store.sweep((op) => r.journal.discardReads.isLive(op));
     assert.equal(readdirSync(join(dir, STORE_DIR)).filter((n) => n.endsWith(".blob")).length, step === "intent" ? 3 : 0, `${step}: orphans swept, a committed intent's blobs kept`);
     await r.store.close();
     releaseLocks();
