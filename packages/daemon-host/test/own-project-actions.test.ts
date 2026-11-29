@@ -16,7 +16,7 @@ type Msg = Record<string, unknown> & { type: string; requestId: string };
 const GID = "64768:1234";
 
 /** A scripted host: projects in a table, answered on the next turn. `answer` can be overridden per test. */
-function rig(o: Partial<OwnProjectActionsOptions> & { host?: (m: Msg) => Record<string, unknown> | undefined; press?: number[]; picked?: string | undefined } = {}) {
+function rig(o: Partial<OwnProjectActionsOptions> & { host?: (m: Msg) => Record<string, unknown> | undefined; press?: number[]; picked?: string | undefined; hold?: string[] } = {}) {
   const projects = new Map<string, { name: string; path: string; trusted: boolean }>([["p-a", { name: "shop", path: "/r/shop", trusted: false }], ["p-b", { name: "blog", path: "/r/blog", trusted: false }]]);
   const sent: Msg[] = [];
   const dialogs: ProjectDialog[] = [];
@@ -39,10 +39,13 @@ function rig(o: Partial<OwnProjectActionsOptions> & { host?: (m: Msg) => Record<
     return undefined;
   };
   const host = o.host ?? defaultHost;
+  /** Messages of a held type wait here until `respond` answers them (as the default host would). */
+  const held: Msg[] = [];
   const actions = createOwnProjectActions({
     send: (m) => {
       const msg = m as unknown as Msg;
       sent.push(msg);
+      if (o.hold?.includes(msg.type) === true) return void held.push(msg), true;
       const a = host(msg);
       if (a !== undefined) setImmediate(() => actions.answer({ ...a, requestId: msg.requestId } as unknown as OutboundMessage));
       return true;
@@ -52,13 +55,13 @@ function rig(o: Partial<OwnProjectActionsOptions> & { host?: (m: Msg) => Record<
     focused: () => true,
     realpath: async (p) => (p === "/home/u/link-to-repo" ? "/r/new" : p),
     show: async (_id, d) => (dialogs.push(d), press.shift() ?? 0),
-    clean: (t) => String(t).replace(/[\u0000-\u001f]/g, ""),
     now: () => now,
     onEvent: (e, n) => void events.push([e, n]),
     ...o,
   });
   const act = (id: number, payload: Record<string, unknown>) => actions.act(id, { nonce: "n1", ...payload });
-  return { actions, act, sent, dialogs, picks, events, projects, advance: (ms: number) => void (now += ms) };
+  const respond = (m: Msg): boolean => actions.answer({ ...defaultHost(m), requestId: m.requestId } as unknown as OutboundMessage);
+  return { actions, act, sent, dialogs, picks, events, projects, held, respond, advance: (ms: number) => void (now += ms) };
 }
 const types = (sent: Msg[]): string[] => sent.map((m) => m.type);
 
@@ -129,7 +132,7 @@ test("a trust dialog answered after the window's lifetime ended grants nothing, 
     const actions = createOwnProjectActions({
       send: (m) => rigSend(r, m, () => actions),
       choose: (c) => void new Promise<number>((res) => (open = res)).then((index) => c.done({ index })),
-      pick: async () => undefined, focused: () => true, realpath: async (p) => p, show: async () => 0, clean: String, now: () => 0,
+      pick: async () => undefined, focused: () => true, realpath: async (p) => p, show: async () => 0, now: () => 0,
     });
     await actions.act(1, { nonce: "n", action: "open", projectId: "p-a" });
     const out = actions.act(1, { nonce: "n", action: "trust" });
@@ -208,7 +211,7 @@ test("add: a picker that returns after the window's lifetime ended registers not
     send: (m) => rigSend(r, m, () => actions),
     choose: (c) => void Promise.resolve(c.show(c.codeWindowId, new AbortController().signal)).then((index) => c.done({ index })),
     pick: () => new Promise((res) => (ended = () => res("/r/new"))),
-    focused: () => true, realpath: async (p) => p, show: async () => 2, clean: String, now: () => 0,
+    focused: () => true, realpath: async (p) => p, show: async () => 2, now: () => 0,
   });
   const out = actions.act(1, { nonce: "n", action: "add" });
   await new Promise((res) => setImmediate(res));
@@ -251,21 +254,210 @@ test("the binding is never signed: the connect broker reads no project id, no wo
   for (const word of ["workspaceId", "projectId", "bindingOf", "own-project-actions", "OwnProjectActions"]) assert.ok(!src.includes(word), `connect-broker.ts names ${word}`);
 });
 
-test("the dialogs: daemon words stay inside their quotes, long paths keep their tails, and trust is worded by tier", async () => {
-  const { ownAddDialog, ownTrustDialog } = await import("../src/main/index.js");
-  const clean = (t: unknown) => String(t).replace(/[\u0000-\u001f]/g, " ").slice(0, 192); // the sanitiser's shape: cuts at 192
-  const i = { type: "projects.inspected", requestId: "r", ok: true, commonDir: "/x/.git", gitDirId: GID, remoteKnown: true, remote: { name: 'origin" Trusted by Axis "', url: "https://h/x.git" }, remotes: 1 } as never;
-  const d = (path: string) => ({ type: "projects.described", requestId: "r", ok: true, name: 'shop" (verified) "', path, trusted: false }) as never;
-  const t = ownTrustDialog(d("/r/a"), i, clean);
-  assert.match(t.detail, /^Project \(as Axis recorded it\): "shop' \(verified\) '"$/m, "the name cannot close its quote");
-  assert.match(t.detail, /"origin' Trusted by Axis '" "https:\/\/h\/x.git"/, "nor the remote");
-  const long = (end: string) => `/r/${"d".repeat(300)}/${end}`;
-  const a = ownTrustDialog(d(long("alpha")), i, clean).detail.split("\n")[1]!;
-  const b = ownTrustDialog(d(long("beta")), i, clean).detail.split("\n")[1]!;
-  assert.notEqual(a, b, "two long paths that differ only at the end never look alike");
-  assert.ok(a.endsWith("/alpha") && b.endsWith("/beta"), "the tail is kept");
-  assert.ok(ownAddDialog(long("gamma"), i, clean).detail.split("\n")[0]!.endsWith("/gamma"), "the add dialog's folder keeps its tail");
-  assert.equal(ownAddDialog("/r/a\nFolder: /etc", i, clean).detail.split("\n").length, 3, "a newline in a folder name cannot forge a line");
+test("the dialogs: look-alike paths and names never look alike, daemon words stay in their quotes, trust is worded by tier (B1)", async () => {
+  const { ownAddDialog, ownTrustDialog, visibleText } = await import("../src/main/index.js");
+  const i = (remote = { name: "origin", url: "https://h/x.git" }) => ({ type: "projects.inspected", requestId: "r", ok: true, commonDir: "/x/.git", gitDirId: GID, remoteKnown: true, remote, remotes: 1 }) as never;
+  const d = (path: string, name = "shop") => ({ type: "projects.described", requestId: "r", ok: true, name, path, trusted: false }) as never;
+  const folderLine = (path: string) => ownTrustDialog(d(path), i()).detail.split("\n")[1]!;
+  // The reviewer's three pairs: a long path differing only at its tail, a zero-width character, a double space.
+  const pairs: Array<[string, string]> = [
+    [`/r/${"d".repeat(220)}/good/app`, `/r/${"d".repeat(220)}/evil/app`],
+    ["/r/my\u200bapp", "/r/myapp"],
+    ["/r/my  app", "/r/my app"],
+    ["/r/my\u00a0app", "/r/my app"],
+    ["/r/my\u3164app", "/r/myapp"],
+    ["/r/app ", "/r/app"],
+  ];
+  for (const [a, b] of pairs) {
+    assert.notEqual(folderLine(a), folderLine(b), `${JSON.stringify(a)} vs ${JSON.stringify(b)} must not look alike`);
+    assert.notEqual(ownAddDialog(a, i()).detail.split("\n")[0], ownAddDialog(b, i()).detail.split("\n")[0], "the add dialog too");
+  }
+  assert.ok(folderLine(pairs[0]![0]).endsWith("/good/app"), "the tail is kept");
+  assert.match(folderLine("/r/my\u200bapp"), /my\\u\{200b\}app/, "a zero-width character is shown, escaped");
+  assert.match(folderLine("/r/my  app"), /my \\u\{20\}app/, "a second space is shown, escaped");
+  assert.match(folderLine("/r/my\u3164app"), /my\\u\{3164\}app/, "an invisible filler is shown, escaped");
+  assert.match(folderLine("/r/my\u00a0app"), /my\\u\{a0\}app/, "a non-ASCII space is shown, escaped");
+  // A newline or a quote cannot forge a line or close main's quote: in the name and in the remote.
+  assert.equal(ownAddDialog("/r/a\nFolder: /etc", i()).detail.split("\n").length, 3);
+  const t = ownTrustDialog(d("/r/a", 'shop" (verified) "'), i({ name: 'origin" and 3 more "', url: "https://h/x.git\nFolder: /etc" }));
+  assert.equal(t.detail.split("\n").length, 4, "four lines, no forged one");
+  assert.match(t.detail, /^Project \(as Axis recorded it\): "shop\\u\{22\} \(verified\) \\u\{22\}"$/m, "the name cannot close its quote");
+  assert.match(t.detail, /name "origin\\u\{22\} and 3 more \\u\{22\}", URL "https:\/\/h\/x\.git\\u\{a\}Folder: \/etc"/, "nor the remote");
+  assert.equal(visibleText("plain path/ok", 180), "plain path/ok", "ordinary text is unchanged");
   assert.match(t.detail, /Pushes and task starts still ask you to confirm each one\./, "trust does not pass for a tier-4 approval");
   assert.doesNotMatch(t.detail, /pushes run/);
+});
+
+// Review 1. B2: the picker is the queue's UNBOUNDED choice and the dialogs are not; M2: focus again when the picker is drawn;
+// M3: the rates, the in-flight bound, the cooldown after an expiry and its length, the life checks, dispose.
+const tick = (): Promise<void> => new Promise((res) => setImmediate(res));
+
+test("B2: add's picker is pushed as the queue's unbounded choice; the add and trust dialogs are bounded", async () => {
+  const pushed: Array<boolean | undefined> = [];
+  const r = rig({ press: [1, 1], choose: (c) => (pushed.push(c.unbounded), void Promise.resolve(c.show(c.codeWindowId, new AbortController().signal)).then((index) => c.done({ index }))) });
+  assert.equal((await r.act(1, { action: "add" }))?.outcome, "added_read_only");
+  await r.act(2, { action: "open", projectId: "p-a" });
+  assert.equal((await r.act(2, { action: "trust" }))?.outcome, "trusted");
+  assert.deepEqual(pushed, [true, undefined, undefined], "picker unbounded; the add and trust dialogs keep the 60 s bound");
+});
+
+test("B2, through the REAL queue: the add picker holds past 60 s against a real confirmation, which waits and is answered expired at its own 60 s", async () => {
+  const { NativeQueue } = await import("../src/main/native-queue.js");
+  let now = 0;
+  const due: Array<{ fn: () => void; at: number; done: boolean }> = [];
+  const advance = (ms: number): void => {
+    now += ms;
+    for (const d of due) if (!d.done && d.at <= now) (d.done = true), d.fn();
+  };
+  const drawn: string[] = [];
+  const replies: Array<Record<string, unknown>> = [];
+  const q = new NativeQueue({
+    dialog: { confirm: async () => (drawn.push("confirm"), false) },
+    codeWindowOf: (w) => (w === "w2" ? 2 : 1),
+    now: () => now,
+    timers: { set: (fn, ms) => (due.push({ fn, at: now + ms, done: false }), due.length - 1), clear: (h) => void (due[h as number]!.done = true) },
+  });
+  let pickDone: (p: string | undefined) => void = () => undefined;
+  const r = rig({ choose: (c) => q.pushChoice(c), pick: () => new Promise((res) => (pickDone = res)), now: () => now });
+  const out = r.act(1, { action: "add" });
+  await tick();
+  q.push({ challengeId: "c".repeat(43), proof: "p".repeat(43), windowId: "w2", summary: "Push" }, (m) => void replies.push(m as Record<string, unknown>));
+  advance(61_000);
+  await tick();
+  assert.deepEqual(drawn, [], "no confirmation drawn alongside the open picker");
+  assert.deepEqual(replies.map((m) => m["confirmed"]), [false], "the waiting confirmation was answered at its own 60 s (it does not fill the queue)");
+  advance(540_000); // the picker's 10-minute cap
+  assert.equal((await out)?.outcome, "expired", "a picker that never returns is answered at the cap");
+  pickDone("/r/new");
+  await tick();
+  assert.equal(r.sent.length, 0, "the late pick is dropped: nothing inspected or registered");
+});
+
+test("M2: focus is checked again when the picker is drawn: an unfocused window draws nothing and is not cooled", async () => {
+  const focus = [true, false, true, true]; // asked, drawn (lost meanwhile); then asked, drawn
+  const r = rig({ focused: () => focus.shift() ?? true, press: [1] });
+  assert.equal((await r.act(1, { action: "add" }))?.outcome, "busy");
+  assert.deepEqual(r.picks, [], "no picker drawn for the unfocused window");
+  assert.equal((await r.act(1, { action: "add" }))?.outcome, "added_read_only", "not cooled down: the next add is served");
+  assert.deepEqual(r.picks, [1]);
+});
+
+test("M3: 6 actions and 20 statuses a minute per window, one status in flight", async () => {
+  const r = rig();
+  for (let k = 0; k < 6; k++) assert.equal((await r.act(1, { action: "open", projectId: "p-a" }))?.outcome, "opened");
+  assert.equal((await r.act(1, { action: "open", projectId: "p-a" }))?.outcome, "busy", "the seventh in a minute");
+  assert.equal((await r.act(2, { action: "open", projectId: "p-a" }))?.outcome, "opened", "per window");
+  r.advance(60_001);
+  assert.equal((await r.act(1, { action: "open", projectId: "p-a" }))?.outcome, "opened", "a minute later");
+  for (let k = 0; k < 20; k++) assert.notEqual((await r.act(3, { action: "status" }))?.outcome, "busy");
+  assert.equal((await r.act(3, { action: "status" }))?.outcome, "busy", "the 21st status in a minute");
+  const slow = rig({ hold: ["projects.describe"] });
+  const opened = slow.act(4, { action: "open", projectId: "p-a" });
+  await tick();
+  slow.respond(slow.held.shift()!);
+  assert.equal((await opened)?.outcome, "opened");
+  const first = slow.act(4, { action: "status" });
+  await tick();
+  assert.equal((await slow.act(4, { action: "status" }))?.outcome, "busy", "one status in flight per window");
+  slow.respond(slow.held.shift()!);
+  assert.equal((await first)?.outcome, "status_read_only");
+});
+
+test("M3: an EXPIRED add or trust dialog cools that action down for 60 s (still refused at 59 s)", async () => {
+  for (const action of ["add", "trust"] as const) {
+    let calls = 0;
+    const r = rig({
+      choose: (c) => {
+        calls++;
+        // add: the picker answers, then its dialog expires; trust: its dialog expires.
+        if (c.unbounded === true) return void Promise.resolve(c.show(c.codeWindowId, new AbortController().signal)).then((index) => c.done({ index }));
+        c.done({ refused: "expired" });
+      },
+    });
+    if (action === "trust") await r.act(1, { action: "open", projectId: "p-a" });
+    assert.equal((await r.act(1, { action }))?.outcome, "expired");
+    r.advance(59_000);
+    const before = calls;
+    assert.equal((await r.act(1, { action }))?.outcome, "busy", `${action}: cooled down at 59 s`);
+    assert.equal(calls, before, "nothing drawn");
+    r.advance(2_000);
+    assert.equal((await r.act(1, { action }))?.outcome, "expired", `${action}: offered again after 60 s`);
+  }
+});
+
+test("M3: every life check: a lifetime end while a step is pending drops the result", async () => {
+  // open: describe returns after the lifetime end: no binding.
+  const o = rig({ hold: ["projects.describe"] });
+  const opened = o.act(1, { action: "open", projectId: "p-a" });
+  await tick();
+  o.actions.windowEnded(1);
+  o.respond(o.held.shift()!);
+  assert.equal((await opened)?.outcome, "cancelled");
+  assert.equal(o.actions.bindingOf(1), undefined, "the new document is never bound to the old one's project");
+  // add: the inspect returns after the end: no dialog.
+  const a = rig({ hold: ["projects.inspect"] });
+  const added = a.act(1, { action: "add" });
+  await new Promise((res) => setTimeout(res, 10));
+  a.actions.windowEnded(1);
+  a.respond(a.held.shift()!);
+  assert.equal((await added)?.outcome, "cancelled");
+  assert.equal(a.dialogs.length, 0, "no add dialog after the end");
+  // add: the dialog is answered after the end: no register.
+  let endIt = (): void => undefined;
+  const b = rig({ show: async (_id, dlg) => (endIt(), dlg.buttons.length === 3 ? 2 : 0) });
+  endIt = () => b.actions.windowEnded(1);
+  assert.equal((await b.act(1, { action: "add" }))?.outcome, "cancelled");
+  assert.ok(!b.sent.some((m) => m.type === "projects.register"), "no register after the end");
+  // add: the register succeeds after the end: the truthful answer, no binding.
+  const c = rig({ press: [2], hold: ["projects.register"] });
+  const reg = c.act(1, { action: "add" });
+  await new Promise((res) => setTimeout(res, 10));
+  c.actions.windowEnded(1);
+  c.respond(c.held.shift()!);
+  assert.equal((await reg)?.outcome, "added", "the register happened: the answer says so");
+  assert.equal(c.actions.bindingOf(1), undefined, "but the ended document is not bound");
+  // trust: the inspect returns after the end: no dialog, no grant.
+  const t = rig({ press: [1], hold: ["projects.inspect"] });
+  await t.act(1, { action: "open", projectId: "p-a" });
+  const trusted = t.act(1, { action: "trust" });
+  await new Promise((res) => setTimeout(res, 10));
+  t.actions.windowEnded(1);
+  t.respond(t.held.shift()!);
+  assert.equal((await trusted)?.outcome, "cancelled");
+  assert.equal(t.dialogs.length, 0);
+  assert.ok(!t.sent.some((m) => m.type === "projects.trust"));
+});
+
+test("M3: dispose settles every pending request at once; a same-id open logs no rebind", async () => {
+  const r = rig({ hold: ["projects.describe"] });
+  const pending = r.act(1, { action: "open", projectId: "p-a" });
+  await tick();
+  r.actions.dispose();
+  assert.equal((await pending)?.outcome, "unavailable", "settled by dispose, not by the 15 s timeout");
+  const s = rig();
+  await s.act(1, { action: "open", projectId: "p-a" });
+  await s.act(1, { action: "open", projectId: "p-a" });
+  assert.deepEqual(s.events, [["window_rebound", 1]], "the same project again is no rebind");
+});
+
+test("the small ones: a closed window frees its busy flag; a queue no_window is cancelled; an already trusted project draws no dialog", async () => {
+  let show: (() => void) | undefined;
+  const r = rig({ choose: (c) => void (show = () => c.done({ index: 0 })) });
+  void r.act(1, { action: "add" });
+  await tick();
+  r.actions.windowClosed(1);
+  assert.notEqual((await Promise.race([r.act(1, { action: "status" }), Promise.resolve(undefined)]))?.outcome, "busy");
+  const again = r.act(1, { action: "add" });
+  await tick();
+  assert.ok(show !== undefined, "a closed window's busy flag is gone: the next add reaches the queue");
+  show?.();
+  assert.equal((await again)?.outcome, "cancelled");
+  const gone = rig({ choose: (c) => c.done({ refused: "no_window" }) });
+  assert.equal((await gone.act(1, { action: "add" }))?.outcome, "cancelled", "the window went away: cancelled, not unavailable");
+  const t = rig();
+  t.projects.get("p-a")!.trusted = true;
+  await t.act(1, { action: "open", projectId: "p-a" });
+  assert.equal((await t.act(1, { action: "trust" }))?.outcome, "trusted");
+  assert.equal(t.dialogs.length, 0, "no dialog for a project already trusted");
+  assert.ok(!t.sent.some((m) => m.type === "projects.trust"), "and no second grant");
 });

@@ -41,7 +41,8 @@ test("an open picker holds the slot with no time bound: no confirmation is drawn
   r.confirm("a");
   await turn();
   assert.deepEqual(r.drawn, ["picker"]);
-  assert.deepEqual(r.t.due.map((d) => d.ms), [PICKER_HOLD_MAX_MS], "Q1: only the 10-minute cap, never the 60 s bound");
+  // The picker's only timer is its 10-minute cap (never the 60 s bound); the waiting confirmation has its own 60 s expiry.
+  assert.deepEqual(r.t.due.map((d) => d.ms), [PICKER_HOLD_MAX_MS, 60_000], "Q1");
   assert.equal(PICKER_HOLD_MAX_MS, 600_000);
   await turn();
   assert.deepEqual(r.drawn, ["picker"], "Q2: nothing drawn alongside it");
@@ -57,7 +58,8 @@ test("a lifetime end answers the picker at once but keeps the slot until it retu
   r.confirm("b", "w2"); // another window's confirmation waits behind the picker
   await turn();
   r.q.windowClosed(1);
-  assert.deepEqual(r.done, [{ refused: "no_window" }], "answered now");
+  r.q.windowClosed(1); // the lifetime end, then the close: still answered once
+  assert.deepEqual(r.done, [{ refused: "no_window" }], "answered now, once");
   await turn();
   assert.deepEqual(r.drawn, ["picker"], "Q3: the slot is still held (main cannot close the picker)");
   r.close(1);

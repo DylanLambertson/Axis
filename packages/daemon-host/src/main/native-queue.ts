@@ -80,6 +80,8 @@ interface Entry {
   readonly reply: (message: unknown) => void;
   /** An unbounded choice already answered while it still holds the slot. */
   answered?: boolean;
+  /** A waiting entry given its own expiry timer (while an unbounded choice holds the slot, nothing pumps). */
+  swept?: boolean;
 }
 
 export const DEFAULT_NATIVE_TTL_MS = 60_000;
@@ -117,6 +119,7 @@ export class NativeQueue {
     if (this.size >= this.#max) return this.#answer(entry, false, "queue_full");
     this.#waiting.push(entry);
     this.#pump();
+    this.#sweepWaiting();
   }
 
   /** A main-started choice dialog in the same queue (see `ChoiceRequest`). */
@@ -126,6 +129,7 @@ export class NativeQueue {
     if (this.size >= this.#max) return this.#answer(entry, false, "queue_full");
     this.#waiting.push(entry);
     this.#pump();
+    this.#sweepWaiting();
   }
 
   /**
@@ -216,6 +220,26 @@ export class NativeQueue {
         (v) => this.#close(entry, entry.choice !== undefined ? v : v === true, undefined),
         () => this.#close(entry, false, "dialog_failed"),
       );
+      if (entry.choice?.unbounded === true) this.#sweepWaiting();
+    }
+  }
+
+  /**
+   * While an unbounded choice (the picker) holds the slot, nothing pumps, so each waiting entry gets its own timer and is answered
+   * `expired` at its 60 s lifetime: the queue never fills behind an open picker, and a confirmation fails closed in time.
+   */
+  #sweepWaiting(): void {
+    if (this.#disposed || this.#open?.choice?.unbounded !== true) return;
+    const timers = this.#o.timers ?? realTimers;
+    for (const entry of this.#waiting) {
+      if (entry.swept === true) continue;
+      entry.swept = true;
+      timers.set(() => {
+        const at = this.#waiting.indexOf(entry);
+        if (this.#disposed || at < 0) return;
+        this.#waiting.splice(at, 1);
+        this.#answer(entry, false, "expired");
+      }, Math.max(0, this.#ttl - (this.#o.now() - entry.at)));
     }
   }
 
