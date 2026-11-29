@@ -60,11 +60,17 @@ own registry for each call instead:
 - **Workspace admission: the project's repository, not the pathname.** For `{ workspaceId }` the host reads the workspace
   row, then ITS project's row (`ws.projectId`), and requires, independently of the trust flag:
   - the project binding check above (`bindingMatches`, stored `commonDir` and `gitDirId`);
-  - the workspace root's `.git` is a FILE whose `gitdir` resolves to `<commonDir>/worktrees/<name>`, and that directory's
-    `commondir` resolves back to the bound `commonDir`. This is the trust gate's own `worktreeBelongs` helper, passed to
-    files by the composition, as the terminals binding receives it; `linked: true` alone is not membership;
-  - the common directory as opened has the bound `gitDirId`, and the worktree's admin directory as opened is the one the
-    `gitdir` names (by `dev:ino`), so a repository B placed at the same paths is refused.
+  - the workspace root's `.git` is a FILE, read without following a link, whose absolute `gitdir` is exactly
+    `<commonDir>/worktrees/<name>`. A relative pointer (`worktree.useRelativePaths`) is refused: that fails closed;
+  - the admin directory is reached one no-follow name at a time from the common directory's descriptor (`worktrees`, then
+    `<name>`), so a `worktrees` link is never followed. Its own descriptor path must be `<commonDir>/worktrees/<name>` and
+    its `dev:ino` is kept and compared again in the final check;
+  - that directory's `commondir` resolves back to the bound `commonDir`, and its `gitdir` back-pointer names this root's
+    `.git`, so a plain directory cannot borrow another worktree's admin directory;
+  - the common directory as opened has the bound `gitDirId`, so a repository B placed at the same paths is refused.
+
+  This is the membership test of the trust gate's `worktreeBelongs`, REIMPLEMENTED through descriptors in the files
+  admission (that helper is path-based and does not check the back-pointer); `linked: true` alone is not membership.
 
   Refusals are as for a checkout: a legacy unbound project, a project without a binding, or a mismatch is `E_NOT_FOUND`
   `not_found`; a binding timeout, or Windows, is `E_UNAVAILABLE`. Execution callers keep their own checks unchanged.
@@ -277,7 +283,10 @@ descriptors have one owner, a fixed budget, and a settlement rule.
   - the walk's handles: at most two at once (the next component is opened, then the previous closed), and link
     classifications in a listing run ONE at a time, each with its own two.
 
-  That is at most **8 per call** (4 admission, 2 listing, 2 walk), the peak of a deep listing with internal links. Walk
+  That is at most **8 per call** (4 admission, 2 listing, 2 walk), the peak of a deep listing with internal links.
+  Admission's other opens are transient and one at a time: `worktrees` (closed once the admin directory is open) and each
+  small file read (`.git`, `commondir`, `gitdir`, at most 4 KiB, bounded by the read buffer). So admission peaks at 5, and
+  the final check, which reads small files again, runs after the listing's or read's handles are released. Walk
   handles, late opens and enumeration handles are owned and settled like the others. Each successful open is registered with the owner in the same synchronous step as its
   resolution, so a partial admission (a failure after the first open) still owns what it opened.
 - **The broker borrows.** The broker receives the anchor as an object, never a number it can keep. It cannot close the
@@ -295,8 +304,11 @@ descriptors have one owner, a fixed budget, and a settlement rule.
 
   The reply (a refusal, say) may be sent before settlement. The descriptors and the call's slot are released only after
   it. A hung file system can therefore keep a slot charged, but never starts replacement work.
-- **The budget.** All files calls share one daemon-wide limit of **32 calls in settlement or flight**. A call over the
-  limit refuses at once with `E_UNAVAILABLE` and opens nothing. So files holds at most 32 x 8 = 256 descriptors, whatever
+- **The budget.** All files calls share one daemon-wide limit of **32 calls in settlement or flight**, and one project
+  (a workspace counts as its own project) holds at most **8** of them. A call over either limit refuses at once with
+  `E_UNAVAILABLE` and opens nothing. The call's deadline or cancellation reaches admission as a signal: admission stops at
+  its next step and refuses `E_UNAVAILABLE`. A system call already in flight cannot be interrupted, so its slot stays
+  charged until it returns; the per-project limit keeps one hung mount from taking every slot. So files holds at most 32 x 8 = 256 descriptors, whatever
   the 16-per-connection and 64-connection limits allow.
 - **No inheritance.** Node opens these descriptors close-on-exec. They are never passed as child stdio, and files runs no
   child process with them open. A test checks the flag in `/proc/self/fdinfo` and that an exec'd child does not inherit
