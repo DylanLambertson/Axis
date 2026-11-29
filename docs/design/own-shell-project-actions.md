@@ -1,6 +1,6 @@
 # Own shell: project actions and trust without Code OSS (OS-3b)
 
-- **Status:** proposed (contract first, docs only). Review round 1 folded (1 blocker, 6 major, 8 minor, 4 nits). Decided under the owner's delegation: the window binding stays in main and is never signed (§3). The code gets its own security review.
+- **Status:** accepted contract (docs only). Decided under the owner's delegation: the window binding stays in main and is never signed (§3). The code gets its own security review.
 - **What it decides:** how the own shell adds, opens, trusts and stops trusting a project without Code OSS's workspace. Main draws its own folder picker, the renderer never sends a path, and the window's binding is main-local scoping that grants nothing.
 - **Builds on, and keeps:**
   - `docs/design/project-registration-and-trust.md`: the rule, the record, the dialogs' bounds, the control messages and the trust gate. Its §8 threat rows and §9 mutants are redone here (§6, §8);
@@ -44,7 +44,7 @@ The answer is `axis:projectActionResult { nonce, outcome }`, display only, throu
 - It is set only by main: by `add` (after a successful register), or by `open` with an id the daemon confirmed.
 - **It grants nothing and is never signed:** `connectApp` is unchanged, and a desktop identity carries neither `workspaceId` nor a project id (a source pin and a test, with a mutant). The daemon never reads it. It scopes only main's own work: which project `trust`, `untrust` and `status` act on, and what main's dialogs show.
 - **A rebind is a main-side table write and nothing else.** There is no epoch end, no `window.gone`, and no reconnect. The window's document, its sessions, its plugin views (a view pinned to its project keeps working when its host window shows another), its pending terminal opens and its in-flight calls are all untouched. A run of the previously bound project continues: runs are not bound to it.
-- Main writes the closed event `binding_changed` (a count, no id, no path) to its log at each change.
+- Main writes the closed event `window_rebound` (a count, no id, no path) to its log at each change. ADR 0011 called it `binding_changed`; it is renamed so it cannot be confused with the daemon's refusal reason `binding_changed` (§4), and the ADR is amended with this note.
 - The binding is pruned at the window's close and at its lifetime end (a reload, a dead renderer). The new document starts unbound and asks `open` again.
 
 ## 4. The actions
@@ -52,13 +52,14 @@ The answer is `axis:projectActionResult { nonce, outcome }`, display only, throu
 Every daemon-supplied string goes through main's sanitiser. Paths are shown with `toDisplayPath`, which keeps the tail, so two long paths that differ only at the end never look alike. Daemon text is labelled, never shown as main's own words.
 
 **`add`:**
-1. **The picker:** `dialog.showOpenDialog(win, { properties: ["openDirectory"] })`, modal on the window. Electron 45's `OpenDialogOptions` has no abort signal (checked in the pinned typings), and main never destroys a dialog's window. So the picker cannot be closed from main: at a lifetime end or after 60 s, its result is DROPPED when it returns, and nothing is inspected or registered.
-   - The picker holds the native queue's single slot while it is open, so no tier-4 confirmation is drawn at the same time. Other windows' confirmations wait, and those still waiting at their 60 s are answered expired. That starvation is RR-114.
+1. **The picker:** `dialog.showOpenDialog(win, { properties: ["openDirectory"] })`, modal on the window. It opens ONLY for the focused window; any other window is answered `busy`. Electron 45's `OpenDialogOptions` has no abort signal (checked in the pinned typings), and main never destroys a dialog's window, so the picker cannot be closed from main. Its result is DROPPED when it returns only after a lifetime end or a binding change; then nothing is inspected or registered. A slow browse is not cut off: there is no 60 s limit on the picker.
+   - The picker holds the native queue's single slot while it is open, so no tier-4 confirmation is drawn at the same time. That hold has no bound: it lasts until the user closes the picker, and other windows' confirmations waiting meanwhile are answered expired at their 60 s. That starvation is RR-114, mitigated by opening the picker only for the focused window.
    - A picker Cancel is `cancelled` and starts the per-window `add` cooldown.
 2. Main takes its own `realpath` of the chosen folder. That is the path it sends, and the path the dialog shows (the symlink's target, never the spelling clicked).
 3. `projects.inspect { path }`. The daemon already refuses a path that is not its own realpath (`projects/binding.ts`).
 4. The add dialog, through the queue: the message "Add this repository to Axis?"; the folder; the remote (the daemon's text, labelled and sanitised); and main's own sentence "Trusting lets CLI runs, commits and pushes run in its workspaces. Only trust code you know." The buttons are Cancel (index 0, the default and the cancel answer) · Add read-only (1) · Add and trust to run (2). The button-to-`trusted` mapping is pinned by a test (index 1 sends `trusted: false`, index 2 sends `true`; an off-by-one is a mutant).
-5. `projects.register { path, commonDir, gitDirId, trusted }`. **`gitDirId` is new:** `projects.inspected` returns it, and the daemon refuses `binding_changed` when either `commonDir` or `gitDirId` differs at register. A `.git` swapped between the dialog and the register (the same path, a new inode) is therefore refused, and the user is never left with a repository other than the one whose remote they saw.
+5. `projects.register { path, commonDir, gitDirId, trusted }`. **`gitDirId` is new:** `projects.inspected` returns it, and the daemon refuses `binding_changed` when either `commonDir` or `gitDirId` differs at register. A `.git` swapped between the dialog and the register (the same path, a new inode) is therefore refused, and the user is never left with a repository other than the one whose remote they saw. The journal already refuses a trust grant whose `gitDirId` differs (`records.ts`).
+   - **A legitimate change of `gitDirId`** (a `git init` over the folder, a re-clone, a backup restore): the comparison is NOT relaxed. Such a project goes read-only and can never be trusted again under its row: `trust` answers `refused`, and re-adding the folder answers `opened`, binding the window to the old row. The recovery is removing the project and adding it again, which is a separate ticket (a remove action, recorded in the plan for OS-9).
 6. On success: bind the window (§3) and answer `added` or `added_read_only`. If the window's lifetime ended after the register succeeded, the bind is skipped, and the answer is still the truthful `added` (or `added_read_only`), dropped by `reply()` if the document is gone.
 
 **Outcomes of the picked folder:**
@@ -77,11 +78,11 @@ Every daemon-supplied string goes through main's sanitiser. Paths are shown with
 
 **`trust`** (on the window's bound project; no binding: `no_folder`):
 1. `projects.describe`;
-2. `projects.inspect` of the daemon-returned path, which re-derives `commonDir` and `gitDirId`;
+2. `projects.inspect` of the daemon-returned path, which re-derives `commonDir` and `gitDirId`; the inspected row's project id must equal the bound id, or the action is `refused` before any dialog;
 3. the trust dialog: the daemon's name, the path (`toDisplayPath`), the remote line (as the existing trust dialog shows it), and main's sentence; Cancel · Trust to run;
 4. `projects.trust { projectId, path, commonDir, gitDirId, trusted: true }`, refused `binding_changed` on a difference.
 
-**`untrust`:** `projects.trust { projectId, path, trusted: false }`, with no dialog: it only lowers privilege. Because `open` takes any registered id, a compromised renderer can untrust EVERY registered project, and so stop their runs, not only its own window's. That widened reach is RR-114.
+**`untrust`:** `projects.trust { projectId, path, trusted: false }`, with no dialog: it only lowers privilege. Because `open` takes any registered id, a compromised renderer can untrust EVERY registered project, and so stop their runs and end their terminals (DC-3a's revoke), not only its own window's. That widened reach is RR-114.
 
 **`status`:** the bound project's `status_trusted`, `status_read_only` or `status_not_registered`, with `projectId` only on the first two.
 
@@ -104,12 +105,12 @@ Every daemon-supplied string goes through main's sanitiser. Paths are shown with
 | A renderer binds the window to another project | n/a | `open` needs the daemon's confirmation, and the binding grants nothing and is never signed |
 | A renderer raises dialogs repeatedly | The per-folder cooldown | Per-window cooldowns after a picker Cancel or any grant Cancel, plus the rates |
 | A plugin view's trust question | Its host window's Workspace Trust | `trust.check` is asked for the view's HOST window in that window's epoch (a test) |
-| The picker stays over a new document, or holds the queue | n/a | Its result is dropped; RR-114 |
+| The picker stays over a new document, or holds the queue | n/a | Opened only for the focused window; its result is dropped after a lifetime end or a rebind; the hold lasts until the user closes it (RR-114) |
 | `untrust` of any registered project | Only its window's folder | Any registered id (RR-114) |
 
 **RR-114** (main's register, pending owner acceptance) records:
-- the unabortable picker over a new document, and its hold on the shared queue (other windows' confirmations can expire);
-- the widened `untrust` reach;
+- the unabortable picker over a new document, and its unbounded hold on the shared queue, until the user closes it (other windows' confirmations can expire);
+- the widened `untrust` reach (runs and terminals of any registered project);
 - the click fatigue on an always-offered "Add and trust to run".
 
 ## 7. Messages and schemas
@@ -120,7 +121,7 @@ Every daemon-supplied string goes through main's sanitiser. Paths are shown with
 | `projects.described` (host → main) | `{ type, requestId, ok: true, name, path, trusted } \| { type, requestId, ok: false, code }` | `path` per `absolutePathSchema`, `name` per the journal's name rule, `code` per `errorCodeSchema` |
 | `projects.inspected` | gains `gitDirId` | |
 | `projects.register`, `projects.trust` (grant) | gain `gitDirId` | Refused `binding_changed` on a `commonDir` or `gitDirId` difference |
-| main's log | `binding_changed` (a count) | Closed event, per ADR 0011 |
+| main's log | `window_rebound` (a count) | Closed event (ADR 0011's `binding_changed`, renamed) |
 | identity | **no change** | A desktop identity never carries `workspaceId` or a project id |
 
 ## 8. Tests (each with a mutant)
@@ -140,11 +141,11 @@ Every daemon-supplied string goes through main's sanitiser. Paths are shown with
   - a `.git` swapped between the dialog and the register is refused (mutant: `gitDirId` not compared).
 - **The trust dialog** shows the daemon's text with a tail-keeping path; T1 is never set by an id alone.
 - **`describe`:** reachable only through `sendProject`; strict schema; an unknown or malformed id is answered without echoing it.
-- **The plugin-view T3:** a plugin view's `trust.check` is asked for its host window and its epoch.
+- **The plugin-view T3:** a plugin view's `trust.check` is asked for its HOST window (the gate sends no epoch for a plugin view); the host window's lifetime is enforced by `plugins/window-lifetimes.ts`, so a plugin call after its host window ended is refused (a test, with a mutant).
 - **Cooldowns:** cycling project ids does not dodge the per-window cooldown.
 - **The tier-4 cases, in the keyring job** (the pipeline issues the tier-4 approval BEFORE the handler's trust gate):
   - **(a)** an ended epoch: no call is served and no dialog is drawn (the accept guard). Mutant: the guard dropped;
-  - **(b)** T1 false on a live window (a registered, untrusted project): the confirmation is drawn, then the gate refuses `untrusted` and nothing runs. That is today's order, and a pre-check before the approval is OS-3b's code-PR decision, to be recorded either way. Mutant: T1 ignored;
+  - **(b)** T1 false on a live window (a registered, untrusted project): **refused BEFORE the approval is issued**, so no dialog is drawn that cannot succeed (it would train click-through). The pre-check reads the trust record (T1) and the revokes (T4) in the method's `ApprovalContentHook` (`packages/daemon/src/types.ts`; the pipeline runs it before `manager.issue`, and a throw refuses with no challenge and no dialog), for every trust-gated tier-4 method (`axis.tasks/1.start` first). The gate after the click stays as the second line. Mutants: the pre-check removed (a dialog is drawn); T1 ignored;
   - **(c)** T3 flips false between the spent confirmation and the gate: the window's epoch ends during the confirmation, through the smoke's dialog hook, and the gate refuses. This is the case that exercises main's `trust.check`. Mutant: T3 ignored;
   - and a registered, trusted project's `tasks.start` reaches `native.confirm`.
 - **The pins:** `trust-model.ts` not in `main.cjs`; `admitNewHome` unwired; the Code OSS overlay's own folder source.
