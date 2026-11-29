@@ -34,11 +34,11 @@ test("classifySpecifier: the allowlist is relative, zod, declared @axis subpaths
   }
 });
 
-test("the restricted-module table matches test/packages/imports.test.mjs", () => {
-  const text = readFileSync(new URL("../packages/imports.test.mjs", import.meta.url), "utf8");
+test("the restricted-module table matches test/packages/imports-rules.mjs", () => {
+  const text = readFileSync(new URL("../packages/imports-rules.mjs", import.meta.url), "utf8");
   for (const [spec, importers] of RESTRICTED_SUBPATHS) {
     const m = new RegExp(`\\["${spec.replace(/[/]/g, "\\/")}", new Set\\(\\[([^\\]]*)\\]\\)\\]`).exec(text);
-    assert.ok(m, `${spec} is no longer restricted in imports.test.mjs`);
+    assert.ok(m, `${spec} is no longer restricted in imports-rules.mjs`);
     assert.deepEqual([...importers].sort(), m[1].split(",").map((s) => s.trim().replace(/"/g, "")).filter(Boolean).sort(), spec);
   }
   for (const r of RESTRICTED_MODULES.filter((m) => m.importers.size > 0)) assert.ok(RESTRICTED_SUBPATHS.has([...RESTRICTED_SUBPATHS.keys()].find((k) => k.startsWith(`@axis/${r.pkg}/`))), r.file);
@@ -246,7 +246,7 @@ test("the daemon host's review handler is the one exact file outside the daemon 
   }
   assert.throws(() => classifySpecifier(spec, "providers", exportsOf, "handlers/review.ts"), (e) => typeof e === "string");
   assert.deepEqual([...RESTRICTED_FILE_EXCEPTIONS.get(spec).get("daemon-host")], ["handlers/review.ts"]);
-  const text = readFileSync(new URL("../packages/imports.test.mjs", import.meta.url), "utf8");
+  const text = readFileSync(new URL("../packages/imports-rules.mjs", import.meta.url), "utf8");
   assert.ok(text.includes('["@axis/journal/daemon-principal", ["src/handlers/review.ts"]]'), "matches HOST_FILE_RULES");
 });
 
@@ -270,7 +270,7 @@ test("the daemon host's run trust minter is the one exact file outside the daemo
   }
   assert.throws(() => classifySpecifier(spec, "providers", exportsOf, "gate/run-trust.ts"), (e) => typeof e === "string");
   assert.deepEqual([...RESTRICTED_FILE_EXCEPTIONS.get(spec).get("daemon-host")], ["gate/run-trust.ts"]);
-  const text = readFileSync(new URL("../packages/imports.test.mjs", import.meta.url), "utf8");
+  const text = readFileSync(new URL("../packages/imports-rules.mjs", import.meta.url), "utf8");
   assert.ok(text.includes('["@axis/runs/daemon-attestation", ["src/gate/run-trust.ts"]]'), "matches HOST_FILE_RULES");
   const P = (rel) => `${STAGE_ROOT}/${rel}`;
   const manifest = { zod: null, files: ["runs/daemon-attestation.ts", "daemon-host/gate/run-trust.ts", "daemon-host/bindings/runs.ts"].map((p) => ({ path: p })) };
