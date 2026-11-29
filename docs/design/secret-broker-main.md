@@ -39,10 +39,10 @@ thread runs no budget timer, answers no `info`, serves no other name and no wind
 `encrypt` under a 30 ms budget answering `ok` at 92.6 ms. A timer around a synchronous call cannot fix that; only a call that
 returns while the keyring works can.
 
-- **The `SecretCipher` port becomes asynchronous:** `status(): Promise<{ available, backend, protection }>` (the readiness
-  below), `encrypt(plain):
-  Promise<Uint8Array>`, `decrypt(data): Promise<string>`. The store, its fake cipher and its tests change with it, in the same
-  pull request as the adapter.
+- **The `SecretCipher` port becomes asynchronous:** `status(): Promise<{ available, backend }>` (`backend` any string; the
+  store maps it onto the closed list), `encrypt(plain): Promise<Uint8Array>` and `decrypt(data): Promise<{ plain, reencrypt? }>`.
+  Protection is not the port's: the store's readiness derives it from the probe below (`secret-readiness.ts`). The store, its
+  fake cipher and its tests change first, in their own pull request; the `safeStorage` adapter follows in the next.
 - **Readiness is one shared step whose waiters are bounded.** Electron starts ONE asynchronous encryptor, lazily, and holds every availability,
   encrypt and decrypt call until it is ready (`electron_api_safe_storage.cc`). The adapter makes that explicit: readiness is
   `isAsyncEncryptionAvailable()` followed by ONE probe, `encryptStringAsync` of a fixed non-secret string, both asked once per

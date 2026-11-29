@@ -107,14 +107,24 @@ const absolutePathSchema = z
  * The project messages (docs/design/project-registration-and-trust.md §5.1). Main sends them only after its own native dialog;
  * the host re-derives every binding itself. `commonDir` is the repository's `.git` as main's inspection showed it.
  */
+/**
+ * The repository's `.git` identity, `<dev>:<ino>` (`projects/binding.ts`). OS-3b: main echoes the inspected value at register
+ * and at a trust grant, so a `.git` swapped between main's dialog and the write (the same path, a new inode) is refused.
+ */
+// The journal's own bound (records.ts GIT_DIR_ID): a 64-bit device or inode is at most 20 digits.
+export const gitDirIdSchema = z.string().regex(/^[0-9]{1,30}:[0-9]{1,30}$/);
+
 export const projectsInspectSchema = z.strictObject({ type: z.literal("projects.inspect"), requestId: requestIdSchema, path: absolutePathSchema });
 export const projectsRegisterSchema = z.strictObject({
   type: z.literal("projects.register"),
   requestId: requestIdSchema,
   path: absolutePathSchema,
   commonDir: absolutePathSchema,
+  gitDirId: gitDirIdSchema,
   trusted: z.boolean(),
 });
+/** OS-3b: a read of one registered project, for main's `open` and trust dialog. Main sends it only through `sendProject`. */
+export const projectsDescribeSchema = z.strictObject({ type: z.literal("projects.describe"), requestId: requestIdSchema, projectId: scopeIdSchema });
 export const projectsTrustSchema = z
   .strictObject({
     type: z.literal("projects.trust"),
@@ -122,9 +132,10 @@ export const projectsTrustSchema = z
     projectId: scopeIdSchema,
     path: absolutePathSchema,
     commonDir: absolutePathSchema.optional(),
+    gitDirId: gitDirIdSchema.optional(),
     trusted: z.boolean(),
   })
-  .refine((m) => m.trusted === (m.commonDir !== undefined), "a grant carries the binding, a revoke none");
+  .refine((m) => m.trusted === (m.commonDir !== undefined) && m.trusted === (m.gitDirId !== undefined), "a grant carries the binding, a revoke none");
 
 export const shutdownSchema = z.strictObject({ type: z.literal("shutdown") });
 
@@ -167,6 +178,7 @@ export const inboundMessageSchema = z.discriminatedUnion("type", [
   projectsInspectSchema,
   projectsRegisterSchema,
   projectsTrustSchema,
+  projectsDescribeSchema,
   shutdownSchema,
   windowGoneSchema,
 ]);
@@ -231,6 +243,7 @@ const projectsInspectedSchema = z.union([
     requestId: requestIdSchema,
     ok: z.literal(true),
     commonDir: absolutePathSchema,
+    gitDirId: gitDirIdSchema,
     registered: z.strictObject({ projectId: scopeIdSchema, trusted: z.boolean() }).optional(),
     /** False when the remotes could not be read safely: the dialog says "remote unknown". */
     remoteKnown: z.boolean(),
@@ -244,6 +257,19 @@ const projectsInspectedSchema = z.union([
     code: errorCodeSchema,
     reason: reasonCodeSchema.optional(),
   }),
+]);
+
+/** OS-3b: the answer to `projects.describe`. An unknown id answers `E_NOT_FOUND` and no journal `E_UNAVAILABLE`; neither echoes the id. */
+const projectsDescribedSchema = z.union([
+  z.strictObject({
+    type: z.literal("projects.described"),
+    requestId: requestIdSchema,
+    ok: z.literal(true),
+    name: displayTextSchema(256),
+    path: absolutePathSchema,
+    trusted: z.boolean(),
+  }),
+  z.strictObject({ type: z.literal("projects.described"), requestId: requestIdSchema, ok: z.literal(false), code: errorCodeSchema }),
 ]);
 
 const fatalSchema = z.strictObject({ type: z.literal("fatal"), code: errorCodeSchema, reason: reasonCodeSchema.optional() });
@@ -268,6 +294,7 @@ export const outboundMessageSchema = z.union([
   settingsGetSchema,
   projectsResultSchema,
   projectsInspectedSchema,
+  projectsDescribedSchema,
   fatalSchema,
   logSchema,
 ]);
