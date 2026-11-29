@@ -6,7 +6,7 @@ import { AxisDaemonCallError, isUsable, type AxisCallErrorCode, type AxisDaemonS
 import { type AxisDaemonApi } from '../daemon/axisDaemonApi.js';
 import { type IAxisApprovalCard } from '../approvals/axisApprovals.js';
 import { MAX_POLLED_PROJECTS } from './axisDaemonNotice.js';
-import { type IAxisCliRun, type IAxisProjectInfo, type IAxisWorktreeInfo } from './axisWorkspaceData.js';
+import { type IAxisAttentionInfo, type IAxisCliRun, type IAxisComposerRun, type IAxisProjectInfo, type IAxisWorkerInfo, type IAxisWorktreeInfo } from './axisWorkspaceData.js';
 import { attentionOf, orderEntries, type IAxisWorkspaceEntry } from './axisWorkspaceModel.js';
 import { displayName, lastPathSegment } from './displayText.js';
 
@@ -15,6 +15,18 @@ import { displayName, lastPathSegment } from './displayText.js';
  * daemon is not usable, or no read has worked yet: the view shows its loading, disconnected or empty state).
  */
 export type AxisDataOrigin = 'daemon' | 'none';
+
+/**
+ * A part of the snapshot read on its own (home v0, OS-8): `ok` with its value, or `unavailable` when its read failed, so
+ * a failure in one part never empties the others and a partial snapshot is never shown as complete.
+ */
+export type AxisSection<T> = { readonly state: 'ok'; readonly value: T } | { readonly state: 'unavailable' };
+
+/** A section per project, in the snapshot's project order. */
+export interface IAxisProjectSection<T> {
+	readonly projectId: string;
+	readonly section: AxisSection<T>;
+}
 
 /** Everything the dashboard shows, read at one time. */
 export interface IAxisSnapshot {
@@ -28,6 +40,12 @@ export interface IAxisSnapshot {
 	readonly truncatedProjects: boolean;
 	/** Set when the last daemon read failed; the rows are the last good ones, or none. */
 	readonly staleError: AxisCallErrorCode | undefined;
+	/** Each project's workers. */
+	readonly workers: readonly IAxisProjectSection<readonly IAxisWorkerInfo[]>[];
+	/** What needs the user, per project. */
+	readonly attention: readonly IAxisProjectSection<IAxisAttentionInfo>[];
+	/** Composer runs of every project (the daemon lists them together). */
+	readonly composerRuns: AxisSection<readonly IAxisComposerRun[]>;
 }
 
 /** Same data, ignoring object identity. Used so an unchanged poll does not redraw the dashboard. */
@@ -41,12 +59,32 @@ export function sameSnapshot(a: IAxisSnapshot | undefined, b: IAxisSnapshot): bo
  * to it.
  */
 export function workspaceKeyOf(worktree: IAxisWorktreeInfo): string {
+	if (worktree.origin === 'local') {
+		return `local:${worktree.projectId}`;
+	}
 	return worktree.id ?? `external:${worktree.projectId}:${worktree.path}`;
 }
 
 /** A snapshot with no rows, for a daemon that is not usable or has not answered yet. */
 export function emptySnapshot(staleError?: AxisCallErrorCode): IAxisSnapshot {
-	return { origin: 'none', projects: [], entries: [], approvals: undefined, notRegistered: false, truncatedProjects: false, staleError };
+	return { origin: 'none', projects: [], entries: [], approvals: undefined, notRegistered: false, truncatedProjects: false, staleError, workers: [], attention: [], composerRuns: UNAVAILABLE };
+}
+
+const UNAVAILABLE = Object.freeze({ state: 'unavailable' }) as AxisSection<never>;
+
+/**
+ * A section read on its own: its value, or `unavailable` when the read fails. A cancelled read is not a failed one: it
+ * rethrows, so the whole load takes the stale path and a cancelled load is never kept as a good read.
+ */
+async function section<T>(read: () => Promise<T>): Promise<AxisSection<T>> {
+	try {
+		return { state: 'ok', value: await read() };
+	} catch (error) {
+		if (error instanceof AxisDaemonCallError && error.code === 'E_CANCELLED') {
+			throw error;
+		}
+		return UNAVAILABLE;
+	}
 }
 
 /** The row with the status read's counts in place of its own: a count the status read does not carry is dropped. */
@@ -70,8 +108,8 @@ function buildEntries(projects: readonly IAxisProjectInfo[], worktrees: Readonly
 				key,
 				project,
 				worktree,
-				// The daemon lists no row for a project's main checkout (OS-5 note in the plan), so no row is one.
-				isLocalCheckout: false,
+				// The repository's own checkout is the daemon's `local` row (DC-7), listed first when asked for.
+				isLocalCheckout: worktree.origin === 'local',
 				label: displayName(lastPathSegment(worktree.path)),
 				runs: workspaceRuns,
 				attention: attentionOf(worktree, workspaceRuns),
@@ -104,7 +142,16 @@ export class AxisSnapshotLoader {
 			const staleError = error instanceof AxisDaemonCallError ? error.code : 'E_INTERNAL';
 			// The last good rows stay on screen, marked stale; their approvals do not: a card from an old read must not be
 			// answerable (OS-5 review B1), so `approvals` is unknown until a read works again.
-			return this.lastDaemon ? { ...this.lastDaemon, approvals: undefined, staleError } : emptySnapshot(staleError);
+			// Nor do the home's sections: each says unavailable until a read works again. The rows stay with their CLI run
+			// states and change counts as last read; `staleError` marks them, and the home view says they are not current.
+			return this.lastDaemon ? {
+				...this.lastDaemon,
+				approvals: undefined,
+				staleError,
+				workers: this.lastDaemon.workers.map(w => ({ projectId: w.projectId, section: UNAVAILABLE })),
+				attention: this.lastDaemon.attention.map(a => ({ projectId: a.projectId, section: UNAVAILABLE })),
+				composerRuns: UNAVAILABLE,
+			} : emptySnapshot(staleError);
 		}
 	}
 
@@ -113,7 +160,7 @@ export class AxisSnapshotLoader {
 		const projects = all.slice(0, MAX_POLLED_PROJECTS);
 		const worktrees = new Map<string, readonly IAxisWorktreeInfo[]>();
 		for (const project of projects) {
-			worktrees.set(project.id, await this.api.listWorktrees(project.id));
+			worktrees.set(project.id, await this.api.listWorktrees(project.id, { includeLocal: true }));
 		}
 		const ids = [...worktrees.values()].flat().map(w => w.id).filter((id): id is string => id !== undefined);
 		const status = new Map((ids.length ? await this.api.statusOf(ids) : []).map(w => [w.id, w]));
@@ -125,6 +172,15 @@ export class AxisSnapshotLoader {
 		}
 		const runs = projects.length ? await this.api.listCliRuns() : [];
 		const approvals = await this.api.pendingApprovals().catch(() => undefined);
+		const workers: IAxisProjectSection<readonly IAxisWorkerInfo[]>[] = [];
+		const attention: IAxisProjectSection<IAxisAttentionInfo>[] = [];
+		for (const project of projects) {
+			// A project's two reads at once; projects one after another, so a poll never sends more than two at a time.
+			const [w, a] = await Promise.all([section(() => this.api.listWorkers(project.id)), section(() => this.api.attentionOf(project.id))]);
+			workers.push({ projectId: project.id, section: w });
+			attention.push({ projectId: project.id, section: a });
+		}
+		const composerRuns = projects.length ? await section(() => this.api.listComposerRuns()) : { state: 'ok' as const, value: [] };
 		return {
 			origin: 'daemon',
 			projects,
@@ -133,6 +189,9 @@ export class AxisSnapshotLoader {
 			notRegistered: all.length === 0,
 			truncatedProjects: all.length > projects.length,
 			staleError: undefined,
+			workers,
+			attention,
+			composerRuns,
 		};
 	}
 }
