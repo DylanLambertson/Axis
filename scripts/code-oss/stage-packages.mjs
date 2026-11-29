@@ -103,7 +103,8 @@ export function zodClosure(zodDir, read = (rel) => readRegular(join(zodDir, rel)
  * Subpaths a package exports that map to a staged src file: `{ ".": "index", "./daemon-principal": "daemon-principal" }`.
  * The lint must resolve exactly as the bundler does, so only the two shapes every package uses are modelled: a string, or an object
  * whose keys are `types` and `default` only. Any other condition (`import`, `node`, ...), an array, a null or a non-string target,
- * and any `*` pattern is refused outright rather than guessed at (RR-6, fail closed).
+ * and any `*` pattern is refused outright rather than guessed at (RR-6, fail closed). One shape is left out instead: a subpath
+ * whose ONLY condition is `test` (PV-N0c-2's conformance list), which no production bundler resolves, so it is never staged.
  */
 export function stageableExports(name, pkgJson, srcFiles) {
   const out = {};
@@ -112,6 +113,7 @@ export function stageableExports(name, pkgJson, srcFiles) {
     if (key.includes("*")) fail(`${at}: pattern exports are not supported by the staging lint`);
     if (key !== "." && !key.startsWith("./")) fail(`${at}: not a subpath key`);
     let target = val;
+    if (val !== null && typeof val === "object" && !Array.isArray(val) && Object.keys(val).length === 1 && Object.hasOwn(val, "test")) continue;
     if (typeof val !== "string") {
       if (val === null || typeof val !== "object" || Array.isArray(val)) fail(`${at}: only a string or a { types, default } object is supported`);
       const extra = Object.keys(val).filter((k) => k !== "types" && k !== "default");
