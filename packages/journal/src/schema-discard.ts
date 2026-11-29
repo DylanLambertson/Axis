@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+import type { Migration } from "@axis/audit";
+import { CONSISTENT_WITH, FILE_STATES, FILE_TRANSITIONS, forbiddenChangeSql, OPERATION_STATES, OPERATION_TRANSITIONS, RELEASE_STATES, RELEASE_TRANSITIONS, RESERVED_RETURN, sqlIn } from "./discard-states.js";
+import { SQL_RULES } from "./schema-pages.js";
+
+/*
+ * The discard journal (ticket DC-4c; docs/design/discard-hunks.md sections 5, 9 and 10): schema version 22, forward-only.
+ * Rows only: the backup BYTES are blob files in the daemon's backup store, published before these rows (section 9.1).
+ *
+ * - `discard_operations`: one discard or restore. At most one UNRESOLVED operation per workspace (open, or its release
+ *   pending), by a partial unique index. A restore names its source discard in the same workspace. The release is once and
+ *   forward only, only for a terminal operation; a released operation holds no bytes.
+ * - `discard_operation_files`: one file of an operation, with its JOURNAL-PRIVATE path (never on the wire, in an audit row or
+ *   a log), its before and after digests, its blob size and its state. `reserved` only on a discard's file, by an open
+ *   restore of that discard, and it goes back only to the state it was reserved from.
+ * - `discard_sequence`: the journal sequence of operations and observations (`observedAt`), never reused after pruning.
+ * - Every state change is checked by triggers built from the transition tables of `discard-states.ts`.
+ * - Bounds: 200 files per operation, 16 MiB per operation, 1 MiB per file, 10,000 operations per workspace.
+ */
+
+const { time } = SQL_RULES;
+const id22 = (c: string): string => `length(${c}) = 22 AND ${c} NOT GLOB '*[^A-Za-z0-9_-]*'`;
+const digest = (c: string): string => `length(${c}) = 71 AND substr(${c}, 1, 7) = 'sha256:' AND substr(${c}, 8) NOT GLOB '*[^0-9a-f]*'`;
+/** A fixed message, never caller data; a quote in it would end the SQL string, so none is allowed. */
+const abort = (msg: string): string => {
+  if (msg.includes("'")) throw new Error("a trigger message holds no quote");
+  return `BEGIN SELECT RAISE(ABORT, '${msg}'); END;`;
+};
+
+export const DISCARD_LIMITS = Object.freeze({
+  filesPerOperation: 200,
+  operationBytes: 16 * 1024 * 1024,
+  fileBytes: 1024 * 1024,
+  operationsPerWorkspace: 10_000,
+  hunksPerOperation: 100_000,
+  pathChars: 4096,
+});
+const L = DISCARD_LIMITS;
+/**
+ * 1 when the operation row `o` may be deleted by history pruning (section 9.4): terminal, without bytes (released, or a
+ * restore that never held any), and no restore of it left. Pruning deletes a discard's restores first, then the discard.
+ */
+const PRUNABLE = (o: string): string =>
+  `(${o}.state <> 'open' AND ${o}.release <> 'pending' AND (${o}.release = 'done' OR ${o}.bytes = 0)
+     AND NOT EXISTS (SELECT 1 FROM discard_operations r WHERE r.source_operation_id = ${o}.id))`;
+
+export const DISCARD_MIGRATION: Migration = {
+  version: 22,
+  sql: `
+    CREATE TABLE discard_sequence (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      n  INTEGER NOT NULL CHECK (n >= 0)
+    ) STRICT;
+    INSERT INTO discard_sequence (id, n) VALUES (1, 0);
+    CREATE TRIGGER discard_sequence_forward BEFORE UPDATE ON discard_sequence WHEN NEW.n <= OLD.n OR NEW.id <> OLD.id
+      ${abort("the discard sequence only moves forward")}
+    CREATE TRIGGER discard_sequence_kept BEFORE DELETE ON discard_sequence ${abort("the discard sequence is kept")}
+
+    CREATE TABLE discard_operations (
+      id                  TEXT PRIMARY KEY CHECK (${id22("id")}),
+      workspace_id        TEXT NOT NULL REFERENCES agent_workspaces(id),
+      kind                TEXT NOT NULL CHECK (kind IN ('discard', 'restore')),
+      source_operation_id TEXT REFERENCES discard_operations(id),
+      seq                 INTEGER NOT NULL UNIQUE CHECK (seq >= 1),
+      state               TEXT NOT NULL CHECK (state IN ${sqlIn(OPERATION_STATES)}),
+      release             TEXT NOT NULL CHECK (release IN ${sqlIn(RELEASE_STATES)}),
+      secret_in_backup    INTEGER NOT NULL CHECK (secret_in_backup IN (0, 1)),
+      file_count          INTEGER NOT NULL CHECK (file_count BETWEEN 1 AND ${L.filesPerOperation}),
+      hunk_count          INTEGER NOT NULL CHECK (hunk_count BETWEEN 1 AND ${L.hunksPerOperation}),
+      bytes               INTEGER NOT NULL CHECK (bytes BETWEEN 0 AND ${L.operationBytes}),
+      lost_change_count   INTEGER NOT NULL CHECK (lost_change_count BETWEEN 0 AND ${L.filesPerOperation}),
+      created_at          TEXT NOT NULL CHECK (${time("created_at")}),
+      updated_at          TEXT NOT NULL CHECK (${time("updated_at")}),
+      CHECK ((kind = 'restore') = (source_operation_id IS NOT NULL)),
+      CHECK (release = 'none' OR state <> 'open'),
+      CHECK (release <> 'done' OR bytes = 0)
+    ) STRICT;
+    CREATE UNIQUE INDEX discard_one_unresolved ON discard_operations (workspace_id) WHERE state = 'open' OR release = 'pending';
+    CREATE INDEX discard_by_workspace ON discard_operations (workspace_id, seq);
+    CREATE INDEX discard_by_source ON discard_operations (source_operation_id) WHERE source_operation_id IS NOT NULL;
+
+    CREATE TRIGGER discard_operation_new BEFORE INSERT ON discard_operations
+      WHEN NEW.state <> 'open' OR NEW.release <> 'none'
+        OR (SELECT count(*) FROM discard_operations WHERE workspace_id = NEW.workspace_id) >= ${L.operationsPerWorkspace}
+        OR (NEW.kind = 'restore' AND NOT EXISTS (SELECT 1 FROM discard_operations s
+              WHERE s.id = NEW.source_operation_id AND s.kind = 'discard' AND s.workspace_id = NEW.workspace_id))
+      ${abort("a new operation is open, unreleased, within the history bound, and a restore names a discard of its workspace")}
+    CREATE TRIGGER discard_operation_fixed BEFORE UPDATE OF id, workspace_id, kind, source_operation_id, seq, secret_in_backup, file_count, hunk_count, created_at ON discard_operations
+      ${abort("the operation identity and counts are fixed")}
+    CREATE TRIGGER discard_operation_state BEFORE UPDATE OF state ON discard_operations
+      WHEN ${forbiddenChangeSql(OPERATION_TRANSITIONS, "state")}
+        OR (NEW.state <> OLD.state AND EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.id AND state IN ('pending', 'replacing')))
+        OR (NEW.state = 'done' AND OLD.state <> 'done' AND EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.id AND state <> 'written'))
+      ${abort("the operation state change is not allowed")}
+    CREATE TRIGGER discard_operation_release BEFORE UPDATE OF release ON discard_operations
+      WHEN ${forbiddenChangeSql(RELEASE_TRANSITIONS, "release")}
+        OR (NEW.release = 'pending' AND OLD.release = 'none' AND (
+              EXISTS (SELECT 1 FROM discard_operation_files WHERE operation_id = NEW.id AND state = 'reserved')
+           OR EXISTS (SELECT 1 FROM discard_operations r WHERE r.source_operation_id = NEW.id AND r.state = 'open')))
+      ${abort("a release is not allowed")}
+    CREATE TRIGGER discard_operation_bytes BEFORE UPDATE OF bytes ON discard_operations
+      WHEN NEW.bytes <> OLD.bytes AND NOT (NEW.bytes = 0 AND NEW.release = 'done' AND OLD.release = 'pending')
+      ${abort("the operation bytes leave only at its release")}
+
+    CREATE TRIGGER discard_operation_pruned BEFORE DELETE ON discard_operations
+      WHEN ${PRUNABLE("OLD")} = 0
+      ${abort("only a terminal operation without bytes, with no restore left, is pruned")}
+
+    CREATE TABLE discard_operation_files (
+      operation_id    TEXT NOT NULL REFERENCES discard_operations(id),
+      file_id         TEXT NOT NULL CHECK (${id22("file_id")}),
+      path            TEXT NOT NULL CHECK (instr(path, char(0)) = 0 AND length(path) BETWEEN 1 AND ${L.pathChars}),
+      before_digest   TEXT NOT NULL CHECK (${digest("before_digest")}),
+      after_digest    TEXT NOT NULL CHECK (${digest("after_digest")}),
+      bytes           INTEGER NOT NULL CHECK (bytes BETWEEN 0 AND ${L.fileBytes}),
+      state           TEXT NOT NULL CHECK (state IN ${sqlIn(FILE_STATES)}),
+      reserved_from   TEXT CHECK (reserved_from IS NULL OR reserved_from IN ${sqlIn(RESERVED_RETURN)}),
+      reserved_by     TEXT REFERENCES discard_operations(id),
+      consistent_with TEXT CHECK (consistent_with IS NULL OR consistent_with IN ${sqlIn(CONSISTENT_WITH)}),
+      observed_at     INTEGER CHECK (observed_at IS NULL OR observed_at >= 1),
+      CHECK ((state = 'reserved') = (reserved_from IS NOT NULL AND reserved_by IS NOT NULL)),
+      CHECK ((consistent_with IS NULL) = (observed_at IS NULL)),
+      PRIMARY KEY (operation_id, file_id),
+      UNIQUE (operation_id, path)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX discard_files_by_reserver ON discard_operation_files (reserved_by) WHERE reserved_by IS NOT NULL;
+
+    CREATE TRIGGER discard_file_new BEFORE INSERT ON discard_operation_files
+      WHEN NEW.state <> 'pending' OR NEW.reserved_by IS NOT NULL OR NEW.consistent_with IS NOT NULL
+        OR NOT EXISTS (SELECT 1 FROM discard_operations WHERE id = NEW.operation_id AND state = 'open')
+        OR (SELECT count(*) FROM discard_operation_files WHERE operation_id = NEW.operation_id) >= ${L.filesPerOperation}
+      ${abort("a new file is pending, of an open operation, within its bound")}
+    CREATE TRIGGER discard_file_pruned BEFORE DELETE ON discard_operation_files
+      WHEN (SELECT ${PRUNABLE("o")} FROM discard_operations o WHERE o.id = OLD.operation_id) = 0
+      ${abort("a file row leaves only with its prunable operation")}
+    CREATE TRIGGER discard_file_fixed BEFORE UPDATE OF operation_id, file_id, path, before_digest, after_digest, bytes ON discard_operation_files
+      ${abort("the file identity, path, digests and size are fixed")}
+    CREATE TRIGGER discard_file_state BEFORE UPDATE OF state ON discard_operation_files
+      WHEN ${forbiddenChangeSql(FILE_TRANSITIONS, "state")}
+        OR (OLD.state = 'reserved' AND NEW.state IN ${sqlIn(RESERVED_RETURN)} AND NEW.state <> OLD.reserved_from)
+        OR (NEW.state = 'reserved' AND NOT EXISTS (SELECT 1 FROM discard_operations o JOIN discard_operations r ON r.id = NEW.reserved_by
+              WHERE o.id = NEW.operation_id AND o.kind = 'discard' AND o.state <> 'open' AND o.release = 'none'
+                AND r.kind = 'restore' AND r.state = 'open' AND r.source_operation_id = o.id))
+      ${abort("the file state change is not allowed")}
+    CREATE TRIGGER discard_file_reservation BEFORE UPDATE OF reserved_from, reserved_by ON discard_operation_files
+      WHEN NOT ((NEW.state = 'reserved' AND OLD.state <> 'reserved') OR (OLD.state = 'reserved' AND NEW.state <> 'reserved'))
+      ${abort("a reservation is set and cleared only with the state")}
+  `,
+};
