@@ -20,6 +20,23 @@ test("dist/app holds main, preload, the page, its stylesheet and script, and the
   }
 });
 
+test("the production renderer has no development entry, and the development bundle does (it is built from dev-main.tsx on the fake)", async () => {
+  const prod = Object.keys(meta.renderer.inputs);
+  assert.ok(prod.some((i) => i.endsWith("renderer/main.tsx")), "the production entry");
+  assert.deepEqual(prod.filter((i) => /dev-main/.test(i)), [], "no development entry in production");
+  const devOut = mkdtempSync(join(tmpdir(), "axis-desktop-dev-bundle-"));
+  try {
+    const dev = (await bundle(devOut, { dev: true })).renderer;
+    const inputs = Object.keys(dev.inputs);
+    assert.ok(inputs.some((i) => i.endsWith("renderer/dev-main.tsx")), "the development bundle is built from dev-main.tsx");
+    assert.ok(inputs.some((i) => /shell-core\/dist\/src\/testing\//.test(i)), "and carries the fake, so the production check above is not vacuous");
+    assert.match(readFileSync(join(devOut, "renderer", "renderer.js"), "utf8"), /Sample data from the development scenario/);
+  } finally {
+    rmSync(devOut, { recursive: true, force: true });
+  }
+  assert.doesNotMatch(readFileSync(join(out, "renderer", "renderer.js"), "utf8"), /Sample data from the development scenario|onerror=alert|billing-service/, "no development text in production");
+});
+
 test("the renderer bundle carries no test or development code: nothing of @axis/shell-core/testing (the fake daemon, OS-5b)", () => {
   const inputs = Object.keys(meta.renderer.inputs);
   assert.ok(inputs.some((i) => i.includes("packages/shell-core/dist/src/")), "shell-core is bundled, so the check is not vacuous");
@@ -166,6 +183,23 @@ test("the production main bundle holds no smoke mode or probe; the smoke bundle 
   } finally {
     rmSync(smokeOut, { recursive: true, force: true });
   }
+});
+
+test("npm run dev starts the development bundle on throwaway state: profile and data roots under one temporary root", async () => {
+  const { devLaunch } = await import("../scripts/dev.mjs");
+  const { axisDataRoots } = await import("@axis/daemon-host/main");
+  const pkg = JSON.parse(readFileSync(join(appDir, "package.json"), "utf8"));
+  assert.equal(pkg.scripts.dev, "node scripts/dev.mjs", "the dev script goes through the launcher");
+  const root = join(tmpdir(), "axis-dev-example");
+  const { env, args, dirs } = devLaunch(root, { HOME: "/home/real", USERPROFILE: "C:\\Users\\real", XDG_DATA_HOME: "/home/real/.local/share", LOCALAPPDATA: "C:\\Users\\real\\AppData\\Local", DISPLAY: ":0" });
+  assert.equal(env.DISPLAY, ":0", "the rest of the environment is kept");
+  assert.ok(dirs.every((d) => d.startsWith(root)));
+  assert.deepEqual(args, [`--user-data-dir=${join(root, "profile")}`, join(appDir, "dist", "dev-app", "main.cjs")]);
+  for (const platform of ["linux", "darwin"]) {
+    const roots = axisDataRoots(platform, env, env.HOME);
+    assert.ok(roots.dataDir.startsWith(root) && roots.worktreeRoot.startsWith(root), `${platform}: ${roots.dataDir}`);
+  }
+  assert.equal(env.LOCALAPPDATA, join(root, "data"), "win32 data roots follow LOCALAPPDATA");
 });
 
 /**
