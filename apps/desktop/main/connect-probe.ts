@@ -30,7 +30,7 @@ export const pageConnect = (nonce: string, keep = false): string => `new Promise
   window.axis.connect(n);
 })`;
 
-/** Evaluated in the page: the two channels that are closed until their tickets. */
+/** Evaluated in the page: the terminal channel (closed until DC-3b) and a project status (OS-3b: an unbound window has no folder). */
 export const PAGE_CLOSED_CHANNELS = `new Promise((res) => {
   const got = {};
   const t = setTimeout(() => res(got), 5000);
@@ -38,11 +38,11 @@ export const PAGE_CLOSED_CHANNELS = `new Promise((res) => {
     const d = e.data;
     if (!d || !d.data) return;
     if (d.channel === "axis:terminalPortResult" && d.data.nonce === "t1") got.terminalPort = d.data.error;
-    if (d.channel === "axis:projectActionResult" && d.data.nonce === "p1") got.projectAction = d.data.error;
+    if (d.channel === "axis:projectActionResult" && d.data.nonce === "p1") got.projectAction = d.data.outcome ?? d.data.error;
     if (got.terminalPort !== undefined && got.projectAction !== undefined) { clearTimeout(t); res(got); }
   });
   window.axis.terminalPort("t1", "term-1");
-  window.axis.projectAction("p1", "add");
+  window.axis.projectAction("p1", "status");
 })`;
 
 /** Evaluated in the page: a request on the kept port, then whether it was answered (or the port closed) within 2 s. */

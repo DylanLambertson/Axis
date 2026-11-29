@@ -80,6 +80,8 @@ const MAIN_DAEMON_HOST_INPUTS = [
   "src/main/connect-broker.js",
   "src/main/index.js",
   "src/main/native-queue.js",
+  // OS-3b: the own shell's project actions (never the overlay's project-actions.js).
+  "src/main/own-project-actions.js",
   "src/main/pty-handover-acked.js",
   "src/main/pty-handover.js",
   "src/main/pty-launch.js",

@@ -106,6 +106,8 @@ export interface SeamDeps<P> {
   readonly windows?: SeamWindows;
   /** OS-3.2b: the native dialog (native-dialog.ts). Without it every `native.confirm` is refused at once. */
   readonly dialog?: NativeDialogPort;
+  /** OS-3b: the host's answers to main's project messages (late-bound: main's project actions are made after the seam). */
+  readonly onProjectAnswer?: Parameters<typeof createMainAnswers>[0]["onProjectAnswer"];
 }
 
 export interface SeamWindows {
@@ -292,6 +294,7 @@ export function startMainSeam<P>(deps: SeamDeps<P>): MainSeam | undefined {
     // No settings store yet (OS-4): every setting is unset, so main answers `settings.result` with `null` and the daemon applies its own
     // defaults (`axis.git.runHooks` off; no `axis.cliAgents` entry, so a CLI run is refused).
     settings: { inspect: () => ({}) },
+    ...(deps.onProjectAnswer === undefined ? {} : { onProjectAnswer: deps.onProjectAnswer }),
     platform: config.platform,
     now: deps.now,
     onEvent: (e) => log.warn(`axis daemon: ${e.event}${"reason" in e ? ` reason=${e.reason}` : ""}`),
