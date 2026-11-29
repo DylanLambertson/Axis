@@ -169,7 +169,9 @@ which must then fail it. No kill is manufactured by disabling the cancellation c
    - **If the timeout wins,** the handler answers `internal` with "effect possible" (the key is marked unknown, §2.1), and its
      result row is written with reason `internal` and no `changed`. It does NOT clear `disconnecting` or release the lock: both
      stay until the remove actually settles (fail closed: reads are refused `not_connected`, a connect commit waits). When the
-     late remove settles, `disconnecting` clears; nothing is answered or written again.
+     late remove settles, `disconnecting` clears; nothing is answered or written again. The bound (8 s, inside the method's 10 s
+     timeout, pinned) includes any wait for the lock: a disconnect that gives up while it still waits never starts its own
+     work, so no removal runs later unobserved.
    - **A requirement on every `SecretBackend`:** each operation settles within a bound. A backend that breaks it (none in
      production) leaves that one integration refused until the daemon restarts, which resets the in-memory record; no other
      integration is affected.
@@ -183,7 +185,8 @@ which must then fail it. No kill is manufactured by disabling the cancellation c
    `failure`, payload `{ integrationId, projectId, actorKind: "user", phase: "done", reason }` and, ONLY when `reason` is `ok`,
    `changed` (the boolean `remove` returned). For `reason: "internal"` there is no `changed` key: the change is unknown, and no
    value is derived from an earlier metadata read. If the row cannot be written, the answer is `audit_unavailable` (the removal
-   stands; the key is kept as unknown).
+   stands; the key is kept as unknown), except when the outcome is already unknown: then `internal` is answered whether or not
+   the row was written, since both keep the key unknown.
 8. Describe and answer (§2).
 
 - **Allowed keys and values** (pinned): `integrationId` (a registry id), `projectId`, `actorKind: "user"`, `phase`
