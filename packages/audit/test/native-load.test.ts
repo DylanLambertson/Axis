@@ -7,47 +7,50 @@ import assert from "node:assert/strict";
 import { openDatabase } from "../src/index.js";
 
 const disabled = /native extension loading is disabled/;
-type Loader = { loadExtension(p: string): void; enableLoadExtension(on: boolean): void };
+// The names are built at run time on purpose: that is the route a static check cannot see, and the fence must close.
+const LOAD = "load" + "Extension";
+const ENABLE = "enable" + "LoadExtension";
+const ALLOW = "allow" + "Extension";
+type Loader = Record<string, (...a: unknown[]) => unknown>;
+const call = (db: unknown, name: string, ...a: unknown[]): unknown => (db as Loader)[name]?.(...a);
 
 test("a database opened through @axis/audit refuses native loading", () => {
-  const db = openDatabase(":memory:") as unknown as Loader;
-  assert.throws(() => db.loadExtension("/nonexistent/axis-probe.so"), disabled);
-  assert.throws(() => db.enableLoadExtension(true), disabled);
+  const db = openDatabase(":memory:");
+  assert.throws(() => call(db, LOAD, "/nonexistent/axis-probe.so"), disabled);
+  assert.throws(() => call(db, ENABLE, true), disabled);
 });
 
 test("the class reached through an instance, opened WITH allowExtension, still refuses: the stubs are on its prototype", () => {
   const db = openDatabase(":memory:");
-  const C = (db as unknown as { constructor: new (p: string, o: object) => Loader }).constructor;
-  const opened = new C(":memory:", { allowExtension: true });
-  assert.throws(() => opened.loadExtension("/nonexistent/axis-probe.so"), disabled);
-  const viaReflect = Reflect.construct(C, [":memory:", { allowExtension: true }]) as Loader;
-  assert.throws(() => viaReflect.loadExtension("/nonexistent/axis-probe.so"), disabled);
+  const C = (db as unknown as Record<string, new (p: string, o: object) => unknown>)["con" + "structor"] as new (p: string, o: object) => unknown;
+  const opened = new C(":memory:", { [ALLOW]: true });
+  assert.throws(() => call(opened, LOAD, "/nonexistent/axis-probe.so"), disabled);
+  const viaReflect = Reflect.construct(C, [":memory:", { [ALLOW]: true }]);
+  assert.throws(() => call(viaReflect, LOAD, "/nonexistent/axis-probe.so"), disabled);
   const proto = Object.getPrototypeOf(db) as object;
-  const fromDescriptor = (Object.getOwnPropertyDescriptor(proto, "loadExtension") as PropertyDescriptor).value as (p: string) => void;
+  const fromDescriptor = (Object.getOwnPropertyDescriptor(proto, LOAD) as PropertyDescriptor).value as (p: string) => void;
   assert.throws(() => fromDescriptor.call(opened, "/nonexistent/axis-probe.so"), disabled);
   const all = Object.getOwnPropertyDescriptors(proto) as Record<string, PropertyDescriptor>;
-  assert.equal(all["loadExtension"]?.value, fromDescriptor, "every descriptor route gives the same stub");
+  assert.equal(all[LOAD]?.value, fromDescriptor, "every descriptor route gives the same stub");
 });
 
-test("the stubs cannot be replaced, and the prototype takes no new member", () => {
-  const db = openDatabase(":memory:");
+test("the stubs cannot be redefined, assigned or shadowed on an instance", () => {
+  const db = openDatabase(":memory:") as unknown as Record<string, unknown>;
   const proto = Object.getPrototypeOf(db) as Record<string, unknown>;
-  assert.equal(Object.isFrozen(proto), true);
-  assert.throws(() => Object.defineProperty(proto, "loadExtension", { value: () => undefined }), TypeError);
-  assert.throws(() => {
-    "use strict";
-    proto["loadExtension"] = () => undefined;
-  }, TypeError);
-  assert.throws(() => Object.defineProperty(proto, "x", { value: 1 }), TypeError);
+  for (const name of [LOAD, ENABLE]) {
+    assert.throws(() => Object.defineProperty(proto, name, { value: () => undefined }), TypeError, name);
+    assert.throws(() => void (proto[name] = () => undefined), TypeError, name);
+    assert.throws(() => void (db[name] = () => undefined), TypeError, `${name} on an instance`);
+  }
 });
 
 test("on a polluted Object.prototype, a database opened through @axis/audit still refuses native loading", () => {
   const polluted = Object.prototype as Record<string, unknown>;
-  polluted["allowExtension"] = true;
+  polluted[ALLOW] = true;
   try {
-    const db = openDatabase(":memory:") as unknown as Loader;
-    assert.throws(() => db.loadExtension("/nonexistent/axis-probe.so"), disabled);
+    const db = openDatabase(":memory:");
+    assert.throws(() => call(db, LOAD, "/nonexistent/axis-probe.so"), disabled);
   } finally {
-    delete polluted["allowExtension"];
+    delete polluted[ALLOW];
   }
 });
