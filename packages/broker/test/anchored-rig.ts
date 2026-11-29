@@ -70,6 +70,8 @@ export interface TraceOptions {
   readonly onLstat?: { readonly name: string; readonly run: () => void };
   /** Called inside each readlink (after the owner's live() check of that lookup), with the call's number. */
   readonly onReadlink?: (n: number) => void;
+  /** The root directory opened for the sync (`<anchor>/.`) fails with a raw error carrying a descriptor path. */
+  readonly failRootOpen?: boolean;
   readonly anchor?: Anchor;
 }
 export function traced(o: TraceOptions = {}) {
@@ -91,6 +93,7 @@ export function traced(o: TraceOptions = {}) {
     lstat: (p) => (o.onLstat !== undefined && p.endsWith(`/${o.onLstat.name}`) && o.onLstat.run(), nodeBrokerFs.lstat(rec(p))),
     readlink: (p) => (o.onReadlink?.(++readlinks), (nodeBrokerFs.readlink as NonNullable<BrokerFs["readlink"]>)(rec(p))),
     async openDir(p) {
+      if (o.failRootOpen === true && p.endsWith("/.")) throw Object.assign(new Error(`EIO: i/o error, open '${p}'`), { code: "EIO" });
       const d = await (nodeBrokerFs.openDir as NonNullable<BrokerFs["openDir"]>)(rec(p));
       const base: BrokerDir = { stat: () => d.stat(), fdPath: () => d.fdPath(), names: () => d.names(), childBase: () => d.childBase(), lstatChild: (r) => d.lstatChild(r), close: () => d.close() };
       if (o.noDirSync === true) return base;
