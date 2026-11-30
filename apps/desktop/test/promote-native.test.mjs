@@ -63,6 +63,7 @@ function rig(t, over = {}) {
         line(`native build: pty.node sha256 ${over.printed?.[id] ?? sha(node[id])}`),
         line(`native build: log sha256 ${sha(log[id])}`),
         line(`native build: image ${over.image?.[id] ?? IMAGE}; tools ${JSON.stringify(over.tools?.[id] ?? REAL.build.tools)}`),
+        line(over.patch?.[id] ?? `native build: patch original ${REAL.patch.originalSha256} patch ${REAL.patch.patchSha256} patched ${REAL.patch.patchedSha256}`),
       ].join("\n") + "\n");
     }
     if (a0 === "run" && a1 === "download") {
@@ -97,7 +98,9 @@ test("two push runs to main of distinct commits with the same inputs and pty.nod
   assert.equal(out.attestationPath, join(r.attestationsDir, `linux-x64-${hash}.json`));
   assert.deepEqual(JSON.parse(readFileSync(out.attestationPath, "utf8")), {
     kind: "axis.native-build/1", repository: REPO, workflow: WORKFLOW_PATH, platform: "linux-x64", file: "build/Release/pty.node", sha256: hash, image: IMAGE,
-    tools: REAL.build.tools, nodeRelease: REAL.builder.nodeRelease, headers: { file: REAL.headers.file, sha256: REAL.headers.sha256 },
+    tools: REAL.build.tools, nodeRelease: REAL.builder.nodeRelease,
+    patch: { file: "src/unix/pty.cc", originalSha256: REAL.patch.originalSha256, patchSha256: REAL.patch.patchSha256, patchedSha256: REAL.patch.patchedSha256 },
+    headers: { file: REAL.headers.file, sha256: REAL.headers.sha256 },
     package: { name: "node-pty", version: REAL.package.version, integrity: REAL.package.integrity },
     runs: [
       { runId: "1001", attempt: 1, commit: C1, logSha256: sha("log one"), buildScriptBlob: "1".repeat(40), workflowBlob: "2".repeat(40) },
@@ -148,6 +151,8 @@ test("the run must have built exactly the promoted inputs: the manifest and lock
     ["another node-addon-api in the lock at the commit", { lockAt: { [C2]: lockOf((l) => (l.packages["node_modules/node-addon-api"].version = "8.0.0")) } }, /the lock at .* is not the one promoted/],
     ["another image on the SECOND run only", { image: { "1002": `${REAL.build.image}@sha256:${"0".repeat(64)}` } }, /not the manifest's image/],
     ["other tools logged", { tools: { "1002": { ...REAL.build.tools, make: "4.4" } } }, /other tools/],
+    ["another patched result logged", { patch: { "1002": `native build: patch original ${REAL.patch.originalSha256} patch ${REAL.patch.patchSha256} patched ${"0".repeat(64)}` } }, /another source change/],
+    ["no patch line (an unpatched build)", { patch: { "1001": "native build: something else" } }, /exactly once/],
     ["a record line twice", { log: (id, std) => std + std }, /exactly once/],
     ["a record line outside the build job", { log: (id, std) => std.replaceAll(`${JOB}\t`, "Other job\t") }, /exactly once/],
   ]) {

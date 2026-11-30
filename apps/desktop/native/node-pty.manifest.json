@@ -33,6 +33,14 @@
       "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.xz"
     }
   },
+  "patch": {
+    "comment": "OS-3p RR-120: the one reviewed change to the pinned source, a backport of node-pty 1.2.0-beta.18's close-on-exec of every fd above 2 in the forkpty child (scripts/native-patch.mjs). The build refuses a changed original, a changed patch text or a different result.",
+    "file": "src/unix/pty.cc",
+    "source": "apps/desktop/native/pty-close-fds.inc",
+    "originalSha256": "5e1005d6bdcfbe97b486ee415419fe7adae99035047f07340fbad36419e0bae6",
+    "patchSha256": "8eef7dc4fa9bb280e533a4796cd717e8bf9bde18d273dfe825ce0a827148c734",
+    "patchedSha256": "97380f16bee69e5fa49f0253f9f6efdc5531933ebed2e478a60b7c6ad5950ef5"
+  },
   "runtimeFiles": [
     {
       "path": "package.json",

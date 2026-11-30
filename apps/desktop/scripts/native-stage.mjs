@@ -42,6 +42,9 @@ export function readManifest(path) {
   if (!HEX64.test(m?.headers?.sha256 ?? "") || typeof m.headers.file !== "string") refuse("manifest: headers");
   if (m?.builder?.name !== "node-gyp" || typeof m.builder.version !== "string" || !HEX64.test(m.builder.packageJsonSha256 ?? "")) refuse("manifest: builder");
   if (typeof m?.nodeAddonApi?.version !== "string" || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(m.nodeAddonApi.integrity ?? "")) refuse("manifest: node-addon-api");
+  // The one source change (RR-120): exactly this file and this patch text, with all three hashes.
+  const p = m?.patch;
+  if (p?.file !== "src/unix/pty.cc" || p.source !== "apps/desktop/native/pty-close-fds.inc" || ![p.originalSha256, p.patchSha256, p.patchedSha256].every((h) => HEX64.test(h ?? ""))) refuse("manifest: patch");
   // An allowlist of exact names, never a denylist of bad ones.
   const RUNTIME = /^(package\.json|lib\/[A-Za-z0-9_]+\.js)$/;
   const NATIVE = /^(prebuilds\/(darwin|linux)-(arm64|x64)\/(pty\.node|spawn-helper)|build\/Release\/pty\.node)$/;
