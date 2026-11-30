@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { renderToStaticMarkup } from "react-dom/server";
 import { emptySnapshot, screenStateOf, storageNotice, type AxisDaemonStatus, type IAxisSnapshot } from "@axis/shell-core";
 import { BRAND } from "@axis/ui";
+import { AxisFakeDaemonClient, DEMO_SCENARIO } from "@axis/shell-core/testing";
 import { App } from "../renderer/App.js";
 import { DecisionCard } from "../renderer/components/DecisionCard.js";
 import { Notice } from "../renderer/components/Notice.js";
@@ -32,8 +33,13 @@ test("the frame: banner, project navigation, main and one polite live region; on
   assert.equal(count(html, 'aria-live="polite"'), 1);
   assert.equal(count(html, 'aria-current="page"'), 2, "the rail item and the breadcrumb");
   assert.match(html, /aria-current="page" tabindex="0"><span class="axis-rail__icon" aria-hidden="true">[^<]+<\/span><span>Workspaces<\/span>/);
-  assert.equal(count(html, 'class="axis-rail__item" tabindex="-1"') + count(html, 'class="axis-rail__item" aria-current="page" tabindex="0"'), 5, "one tab stop in the rail (four core items and the files module's)");
-  assert.match(html, /class="axis-rail__item" tabindex="-1"><span class="axis-rail__icon" aria-hidden="true">[^<]+<\/span><span>Files<\/span>/, "the files module's rail item");
+  const items = (h: string) => count(h, 'class="axis-rail__item" tabindex="-1"') + count(h, 'class="axis-rail__item" aria-current="page" tabindex="0"');
+  assert.equal(items(html), 4, "one tab stop in the rail; no client, so no module item (OS-3.2b rail rule)");
+  const fake = new AxisFakeDaemonClient(DEMO_SCENARIO);
+  const connected = renderToStaticMarkup(<App initialHash="#/workspaces" isMac={false} client={fake} />);
+  fake.dispose();
+  assert.equal(items(connected), 5, "with a connected client: the four core items and the files module's");
+  assert.match(connected, /class="axis-rail__item" tabindex="-1"><span class="axis-rail__icon" aria-hidden="true">[^<]+<\/span><span>Files<\/span>/, "the files module's rail item");
   assert.ok(html.includes(`>${BRAND.productName}<`), "the brand comes from BRAND");
 });
 
@@ -114,4 +120,11 @@ test("platformOf: macOS from navigator.platform or the user agent", () => {
   assert.equal(platformOf({ platform: "", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)" }), "mac");
   assert.equal(platformOf({ platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64)" }), "other");
   assert.equal(platformOf({ platform: "Win32", userAgent: "" }), "other");
+});
+
+test("OS-3.2b rail rule: the module items show from the start while the first connect runs (a connecting client)", () => {
+  const fake = new AxisFakeDaemonClient(DEMO_SCENARIO, { status: { kind: "connecting" } });
+  const html = renderToStaticMarkup(<App initialHash="#/home" isMac={false} client={fake} />);
+  fake.dispose();
+  assert.match(html, /<span>Files<\/span>/, "Files is in the rail while connecting for the first time");
 });

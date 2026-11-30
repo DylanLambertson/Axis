@@ -67,6 +67,9 @@ export interface ConnectBrokerOptions<P> {
   readonly burst?: number;
   readonly refillPerMinute?: number;
   readonly maxWindows?: number;
+  /** The free-refusal bucket (OS-3.2b): how many `not_ready` refusals a window may have refunded, and its refill. */
+  readonly freeBurst?: number;
+  readonly freeRefillPerSecond?: number;
 }
 
 export type ConnectOutcome<P> = { readonly ok: true; readonly port: P; readonly windowId: string } | { readonly ok: false; readonly reason: ConnectRefusal };
@@ -75,6 +78,17 @@ const NONCE = /^[A-Za-z0-9-]{1,64}$/;
 const DEFAULT_BURST = 5;
 const DEFAULT_REFILL_PER_MINUTE = 10;
 const DEFAULT_MAX_WINDOWS = 256;
+/**
+ * The free-refusal bucket (OS-3.2b). A connect that passed every check and found no host yet (`not_ready`: the daemon is still
+ * starting) gives its rate token back, so a page connecting while the daemon starts does not spend the budget it needs once
+ * the daemon is up. That free path is bounded on its own: 20 refunds a window at once, then 1 a second. 20 covers a page's
+ * own start-up retries (its backoff makes about 8 attempts in the first 15 s) with room for a reload; 1 a second keeps a page
+ * that loops on purpose to one free refusal a second of main's work (a channel made and closed), after which its refusals
+ * spend tokens again and `rate_limited` applies. Invariant per window: tokens = burst - spends + refunds + refill, never above
+ * the burst; a refund is one step (`#refund`), taken only from the free bucket, only for `not_ready`.
+ */
+const DEFAULT_FREE_BURST = 20;
+const DEFAULT_FREE_REFILL_PER_SECOND = 1;
 
 /** The identity's window id for a code window. */
 export const windowIdOf = (codeWindowId: number): string => `w${codeWindowId}`;
@@ -102,6 +116,9 @@ export function isWorkbenchFrame(url: string | undefined, expected: readonly str
 interface Bucket {
   tokens: number;
   at: number;
+  /** The free-refusal bucket: refunds left, refilled from `freeAt`. */
+  free: number;
+  freeAt: number;
 }
 
 /**
@@ -122,6 +139,8 @@ export class ConnectBroker<P> {
   readonly #burst: number;
   readonly #refillMs: number;
   readonly #maxWindows: number;
+  readonly #freeBurst: number;
+  readonly #freeRefillMs: number;
   readonly #buckets = new Map<number, Bucket>();
   /** Windows that hold at least one brokered connection: window id -> code window id. */
   readonly #windows = new Map<string, number>();
@@ -131,6 +150,8 @@ export class ConnectBroker<P> {
     this.#burst = options.burst ?? DEFAULT_BURST;
     this.#refillMs = 60_000 / (options.refillPerMinute ?? DEFAULT_REFILL_PER_MINUTE);
     this.#maxWindows = options.maxWindows ?? DEFAULT_MAX_WINDOWS;
+    this.#freeBurst = options.freeBurst ?? DEFAULT_FREE_BURST;
+    this.#freeRefillMs = 1000 / (options.freeRefillPerSecond ?? DEFAULT_FREE_REFILL_PER_SECOND);
   }
 
   /** Check the sender and broker a connection. Never throws. */
@@ -170,8 +191,14 @@ export class ConnectBroker<P> {
   }
 
   #broker(id: number, trusted: boolean, windowEpoch: number | undefined, refused: (reason: ConnectRefusal) => ConnectOutcome<P>): ConnectOutcome<P> {
-    // Past every check: the window may now learn why the service is not there (its closed reason, nothing else).
-    const notReady = (): ConnectOutcome<P> => refused(this.#stopped() ?? "not_ready");
+    // Past every check: the window may now learn why the service is not there (its closed reason, nothing else). A plain
+    // `not_ready` (no host yet; not a stop) gives the rate token back, from the free-refusal bucket while it lasts.
+    const notReady = (): ConnectOutcome<P> => {
+      const stopped = this.#stopped();
+      if (stopped !== undefined) return refused(stopped);
+      this.#refund(id);
+      return refused("not_ready");
+    };
     const windowId = windowIdOf(id);
     let pair: PortPair<P>;
     try {
@@ -215,7 +242,7 @@ export class ConnectBroker<P> {
     let b = this.#buckets.get(id);
     if (b === undefined) {
       if (this.#buckets.size >= this.#maxWindows && !this.#evictFull(now)) return false;
-      b = { tokens: this.#burst, at: now };
+      b = { tokens: this.#burst, at: now, free: this.#freeBurst, freeAt: now };
       this.#buckets.set(id, b);
     }
     const elapsed = Math.max(0, now - b.at);
@@ -226,10 +253,22 @@ export class ConnectBroker<P> {
     return true;
   }
 
+  /** One refund, in one step: a free-refusal token for one rate token, never past the burst. Nothing when the free bucket is empty. */
+  #refund(id: number): void {
+    const b = this.#buckets.get(id);
+    if (b === undefined) return;
+    const now = this.#o.now();
+    b.free = Math.min(this.#freeBurst, b.free + Math.max(0, now - b.freeAt) / this.#freeRefillMs);
+    b.freeAt = Math.max(b.freeAt, now);
+    if (b.free < 1) return;
+    b.free -= 1;
+    b.tokens = Math.min(this.#burst, b.tokens + 1);
+  }
+
   /** Drop the oldest bucket that has refilled completely (forgetting it changes nothing). None: the table is full, refuse. */
   #evictFull(now: number): boolean {
     for (const [id, b] of this.#buckets) {
-      if (b.tokens + Math.max(0, now - b.at) / this.#refillMs >= this.#burst) {
+      if (b.tokens + Math.max(0, now - b.at) / this.#refillMs >= this.#burst && b.free + Math.max(0, now - b.freeAt) / this.#freeRefillMs >= this.#freeBurst) {
         this.#buckets.delete(id);
         return true;
       }

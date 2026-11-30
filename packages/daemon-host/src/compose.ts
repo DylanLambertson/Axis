@@ -426,7 +426,9 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
       offPort?.();
     };
     cleanups.push(() => offConnect?.());
-    cleanups.push(control.onWindowGone((m) => (endWindowEpoch(windowEpochs, daemon, m.windowId, m.epoch), windowLifetimes.gone(m.windowId), terminals?.registry.windowGone(m.windowId))));
+    // OS-3.2b: the host logs each ended lifetime with how many of its sessions it closed (the epoch is ended first, logger or not).
+    const ended = (m: { windowId: string; epoch: number }, closed: number): void => logger?.info("window.gone", { windowId: m.windowId, epoch: m.epoch, count: closed });
+    cleanups.push(control.onWindowGone((m) => (ended(m, endWindowEpoch(windowEpochs, daemon, m.windowId, m.epoch)), windowLifetimes.gone(m.windowId), terminals?.registry.windowGone(m.windowId))));
     cleanups.push(control.onTrustSet((m) => {
       try {
         services.trust.set({ windowId: m.windowId, ...(m.workspaceId === undefined ? {} : { workspaceId: m.workspaceId }) }, m.trusted);

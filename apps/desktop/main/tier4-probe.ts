@@ -11,16 +11,20 @@
 // - "close" (E1): main closes the window; the dialog is aborted and answered false; main then quits.
 // Main prints one line `AXIS_DESKTOP_TIER4 <json>`.
 
+import { HOLD_BRIDGE_CLOSE } from "./connect-probe.js";
+
 export const TIER4_MARKER = "AXIS_DESKTOP_TIER4";
 
 /** Evaluated in the page: connect, hello with axis.messages, then one request; resolves its answer (or why there is none). */
 export const pageRequest = (nonce: string, method: string): string => `new Promise((res) => {
   const n = ${JSON.stringify(nonce)};
-  const t = setTimeout(() => res({ timeout: true }), 20000);
+  ${HOLD_BRIDGE_CLOSE}
+  const t = setTimeout(() => (release(undefined), res({ timeout: true })), 20000);
   addEventListener("message", (e) => {
     const d = e.data;
     if (!d || d.channel !== "axis:connectResult" || !d.data || d.data.nonce !== n) return;
     const port = e.ports[0];
+    release(port);
     if (!port) { clearTimeout(t); res({ connect: d.data.error === undefined ? "no_port" : d.data.error }); return; }
     window.__axisTier4Port = port;
     port.onmessage = (m) => {

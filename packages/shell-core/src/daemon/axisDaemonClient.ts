@@ -10,8 +10,11 @@ import { Event } from '../base/event.js';
  * the shell codes against this interface only.
  */
 
-/** Why the supervisor will not restart the daemon (`FailureReason` of `@axis/daemon-host`, plus the `pty_required` refusal). */
-export type AxisDaemonFailureReason = 'lock_held' | 'bad_config' | 'pty_required' | 'degraded' | 'crash_loop';
+/**
+ * Why the supervisor will not restart the daemon (`FailureReason` of `@axis/daemon-host`, plus the `pty_required` refusal).
+ * `pty_unavailable` (OS-3h): the own shell's terminal process failed for good, so main did not start the daemon.
+ */
+export type AxisDaemonFailureReason = 'lock_held' | 'bad_config' | 'pty_required' | 'pty_unavailable' | 'degraded' | 'crash_loop';
 
 /** The closed daemon state the shell shows. */
 export type AxisDaemonStatus =
@@ -21,7 +24,7 @@ export type AxisDaemonStatus =
 	| { readonly kind: 'failed'; readonly reason: AxisDaemonFailureReason }
 	| { readonly kind: 'down' };
 
-const FAILURE_REASONS: ReadonlySet<string> = new Set<AxisDaemonFailureReason>(['lock_held', 'bad_config', 'pty_required', 'degraded', 'crash_loop']);
+const FAILURE_REASONS: ReadonlySet<string> = new Set<AxisDaemonFailureReason>(['lock_held', 'bad_config', 'pty_required', 'pty_unavailable', 'degraded', 'crash_loop']);
 
 /** An own data property of `value`, or undefined: a getter is never run. A Proxy trap that throws throws here; the caller catches it. */
 function ownData(value: object, key: string): unknown {
