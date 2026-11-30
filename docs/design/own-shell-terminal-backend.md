@@ -200,7 +200,30 @@ It cross-references RR-2 (escaped process groups) and RR-99 (a terminal's workin
 | A load failure and a restart keep the closed reasons and the old instance's charges | The loader's error echoed; availability claimed without a load; the instance budget reset; a switch after kill without the old handle's exit |
 | The native and notices checks cannot pass by omission | The native suite skipped for a missing toolchain; an input hash bypassed; winpty's nested notices omitted; an unlicensed ConPTY file shipped |
 
-The CI job: the desktop smoke job gains the build step before `npm run smoke`. The runner image has `make`, `g++` and Python, so the job installs nothing more.
+**The conformance job as built (P5).** `Native conformance (node-pty, linux-x64, advisory)` in `.github/workflows/native-build.yml`, after the build job and with its triggers (pull_request, push to main). It is the ONLY place the built `pty.node` runs.
+- **Setup:** the job uses THIS run's artifact, never a release asset, with a read-only token and no secrets. It runs the Electron of the pinned version (asserted by both levels), with no display (headless, no window), under `umask 022`. The job has a 10-minute limit, each step its own, and every shell's group is killed in a `finally` and then checked gone.
+- **Stage** (`apps/desktop/conformance/stage.mjs`):
+  - the artifact's hash must equal the expected one: the first build's constant in `conformance/expected.mjs` until the promotion, which deletes it (a test fails while a promoted manifest and the constant coexist), and then the manifest's entry;
+  - only then, while unpromoted, a scratch manifest is written outside the repository. The bundle built from it is stamped as a TEST bundle, which `assertShippable` refuses; OS-21's packaging must call it;
+  - three test bundles are staged through the real bundle and staging code: good; tampered (one byte of the staged module flipped); extra (an added `build/Debug/pty.node`);
+  - the good tree must be exactly the loader's list (directories 0700, files 0644);
+  - the module must match its pins exactly: NEEDED `libc.so.6`, `libgcc_s.so.1` and `libstdc++.so.6`; no RPATH or RUNPATH; SONAME `pty.node`; the newest symbols GLIBC_2.34 and GLIBCXX_3.4.22. So the run-time floor is glibc 2.34.
+- **Level 1** (`conformance/main.cjs` and `level1.mjs`): an Electron main forks the staged `pty.cjs` with the product's fork options, does the acknowledged control hand-over, and drives the real pty entry through `@axis/pty-process`'s own client. For the good tree it checks:
+  - the spawn;
+  - exactly one native module mapped in the pty process, the staged path with the verified inode, and none in main;
+  - output over a granted, attached data connection;
+  - resize (`stty size`);
+  - the shell's fds (exactly 0, 1 and 2 on its pts);
+  - no internet socket in the pty process;
+  - `exit 7` reported as 7;
+  - SIGTERM reaching a background child in the shell's group, and SIGKILL ending the shell;
+  - unread input refused once the measured queue passes its bound (the 1.1.0 queue shape);
+  - git exec still working.
+
+  For the tampered and extra trees it checks the closed `spawn_failed` twice, exactly one stderr line `native terminal backend unavailable`, no module mapped, the process alive, and exec working. A separate step runs the tampered tree with the load checks and must see it fail at the `spawn` check, so level 1 cannot pass vacuously.
+- **Level 2** (`conformance/abi.mjs`, `ELECTRON_RUN_AS_NODE=1`): node-pty through the real `entryLoader` only. It pins `_writeStream._writeQueue`, `createNodePtySpawn`'s pending counters and its group, and exit-code and signal reporting.
+- **Still open from the table above** (P6 or the tickets named there): the data-versus-control byte separation in the desktop smoke, revoke before kill, the late-spawn slot accounting, a restart keeping the instance's charges, the notices rows, and macOS (OS-21).
+- **Until P6:** the job is advisory. P6 makes it required, a branch protection change that is the owner's.
 
 ## 10. Notices
 

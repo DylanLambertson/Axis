@@ -1,0 +1,160 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+// OS-3p P5: the native conformance's own parsers and guards (conformance/checks.mjs, expected.mjs, stage.mjs's refusals), and
+// the scratch-manifest bundle's TEST stamp (scripts/bundle.mjs). No native code runs here: the job in CI is the real run. The
+// readelf and objdump fixtures are those tools' output for the built module e333c757…. Mutants: scripts/mutation/os-3p-conform.mjs.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { ConformanceError, PINNED, checkBinary, checkChildFds, checkLoaded, checkNoNetwork, checkSession, checkTree, compareVersions, inetInodes, maxVersions, parseDynamic } from "../conformance/checks.mjs";
+import { FIRST_BUILD_SHA256, expectedHash, staleConstant } from "../conformance/expected.mjs";
+import { outsideRepo, stage } from "../conformance/stage.mjs";
+import { TEST_BUNDLE_MARKER, assertShippable, bundle } from "../scripts/bundle.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const F = (n) => readFileSync(join(here, "fixtures", "conformance", n), "utf8");
+const DYN = F("readelf-d.txt");
+const OBJ = F("objdump-T.txt");
+const fails = (re) => (e) => e instanceof ConformanceError && re.test(e.message);
+const tmp = (t) => {
+  const d = mkdtempSync(join(tmpdir(), "axis-conform-"));
+  t.after(() => rmSync(d, { recursive: true, force: true }));
+  return d;
+};
+
+test("the built module's facts: exactly the pinned libraries, no RPATH or RUNPATH, its SONAME, the newest symbol versions", () => {
+  assert.deepEqual(checkBinary({ dynamic: DYN, objdump: OBJ }), { needed: PINNED.needed, glibcMax: "2.34", glibcxxMax: "3.4.22" });
+  const line = (type, v) => ` 0x000000000000001d (${type})             Library: [${v}]`;
+  for (const [what, dyn, obj, re] of [
+    ["another library", `${DYN}\n${line("NEEDED", "libssl.so.3")}`, OBJ, /NEEDED/],
+    ["a missing library", DYN.replace(/.*libgcc_s.*\n/, ""), OBJ, /NEEDED/],
+    ["a RUNPATH", `${DYN}\n${line("RUNPATH", "$ORIGIN")}`, OBJ, /RPATH or RUNPATH/],
+    ["an RPATH", `${DYN}\n${line("RPATH", "/opt/lib")}`, OBJ, /RPATH or RUNPATH/],
+    ["another SONAME", DYN.replace("[pty.node]", "[other.node]"), OBJ, /SONAME/],
+    ["a newer glibc", DYN, `${OBJ}\n0000000000000000      DF *UND*  0000000000000000 (GLIBC_2.38)  foo`, /GLIBC 2.38/],
+    ["an older newest glibc", DYN, OBJ.replaceAll("GLIBC_2.34", "GLIBC_2.17"), /GLIBC 2.32/],
+    ["a newer libstdc++", DYN, `${OBJ}\n0000000000000000      DF *UND*  0000000000000000 (GLIBCXX_3.4.30) bar`, /GLIBCXX 3.4.30/],
+    ["no dynamic section", "", OBJ, /no dynamic section/],
+  ]) assert.throws(() => checkBinary({ dynamic: dyn, objdump: obj }), fails(re), what);
+  assert.deepEqual(parseDynamic(DYN).needed.sort(), PINNED.needed);
+  assert.deepEqual(maxVersions("GLIBC_2.9 GLIBC_2.34 GLIBC_2.4 GLIBCXX_3.4.9 GLIBCXX_3.4.22"), { GLIBC: "2.34", GLIBCXX: "3.4.22" }, "numerically, not as text");
+  assert.equal(compareVersions("2.9", "2.34"), -1);
+  assert.equal(compareVersions("3.4", "3.4.0"), 0);
+});
+
+test("the maps: exactly one native module mapped, the staged path, with the verified inode", () => {
+  const P = "/run/x/good/native/node-pty/build/Release/pty.node";
+  const map = (path, inode) => `7f0000000000-7f0000001000 r--p 00000000 08:01 ${inode}                   ${path}`;
+  const lib = map("/usr/lib/x86_64-linux-gnu/libc.so.6", 5);
+  checkLoaded([lib, map(P, 42), map(P, 42)].join("\n"), P, 42);
+  for (const [what, maps, re] of [
+    ["nothing mapped", lib, /none/],
+    ["another inode", map(P, 43), /inode 43, not 42/],
+    ["a second module", [map(P, 42), map("/tmp/evil/pty.node", 7)].join("\n"), /mapped are/],
+    ["the module from elsewhere", map("/other/build/Release/pty.node", 42), /mapped are/],
+    ["a deleted file", `${map(P, 42)} (deleted)`, /mapped are|inode/],
+  ]) assert.throws(() => checkLoaded(maps, P, 42), fails(re), what);
+});
+
+test("the fds a shell inside the terminal sees: exactly 0, 1 and 2 on one pts, plus ls's own listing", () => {
+  const l = (fd, to) => `lrwx------ 1 runner runner 64 Nov 29 10:00 ${fd} -> ${to}`;
+  const good = ["total 0", l(0, "/dev/pts/3"), l(1, "/dev/pts/3"), l(2, "/dev/pts/3"), l(3, "/proc/4242/fd")].join("\n");
+  assert.equal(checkChildFds(good), "/dev/pts/3");
+  for (const [what, listing] of [
+    ["a leaked socket", `${good}\n${l(4, "socket:[123]")}`],
+    ["a leaked pipe", `${good}\n${l(9, "pipe:[77]")}`],
+    ["another pts", good.replace("1 -> /dev/pts/3", "1 -> /dev/pts/9")],
+    ["not a pts", good.replaceAll("/dev/pts/3", "/dev/null")],
+    ["no stdin", good.replace(/.* 0 -> .*\n/, "")],
+    ["no listing fd", good.replace(/.*\/proc\/4242\/fd/, "")],
+  ]) assert.throws(() => checkChildFds(listing), fails(/fds:/), what);
+});
+
+test("the session: the shell leads its session and group, with a controlling terminal; a comm with spaces and parentheses parses", () => {
+  assert.deepEqual(checkSession("4242 (sh) S 4200 4242 4242 34816 4242 4194560 0 0"), { pid: 4242, pgrp: 4242, session: 4242, ttyNr: 34816 });
+  assert.equal(checkSession("77 (a (b) c) S 1 77 77 34817 0").pid, 77);
+  for (const [what, stat] of [["not the group leader", "4242 (sh) S 4200 4200 4242 34816"], ["not the session leader", "4242 (sh) S 4200 4242 1 34816"], ["no terminal", "4242 (sh) S 4200 4242 4242 0"], ["unreadable", "garbage"]]) {
+    assert.throws(() => checkSession(stat), fails(/session|stat/), what);
+  }
+});
+
+test("no network: the process's sockets are Unix sockets only, none in its internet tables", () => {
+  const tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:B3A9 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 713514473 1 0000000000000000 100 0 0 10 0\n";
+  assert.deepEqual(inetInodes(tcp), [713514473]);
+  assert.equal(checkNoNetwork(["socket:[11]", "socket:[12]", "/dev/null", "pipe:[3]"], [tcp]), 2);
+  assert.throws(() => checkNoNetwork(["socket:[713514473]"], [tcp]), fails(/network: internet sockets 713514473/));
+  assert.throws(() => inetInodes("no header"), fails(/no inode column/));
+});
+
+test("the staged tree is exactly the list: no other entry, directories 0700, files 0644, nothing missing", (t) => {
+  const list = { runtime: [{ path: "package.json" }, { path: "lib/index.js" }], native: [{ path: "build/Release/pty.node" }] };
+  const make = (edit) => {
+    const root = join(tmp(t), "node-pty");
+    for (const p of ["package.json", "lib/index.js", "build/Release/pty.node"]) {
+      mkdirSync(dirname(join(root, p)), { recursive: true, mode: 0o700 });
+      writeFileSync(join(root, p), "x", { mode: 0o644 });
+    }
+    for (const d of ["", "lib", "build", "build/Release"]) chmodSync(join(root, d), 0o700);
+    edit?.(root);
+    return root;
+  };
+  assert.deepEqual(checkTree(make(), list), ["build/Release/pty.node", "lib/index.js", "package.json"]);
+  for (const [what, edit, re] of [
+    ["an extra file", (r) => writeFileSync(join(r, "lib/x.js"), "x", { mode: 0o644 }), /unexpected entry lib\/x.js/],
+    ["an extra directory", (r) => mkdirSync(join(r, "build/Debug"), { mode: 0o700 }), /unexpected entry build\/Debug/],
+    ["a file of another mode", (r) => chmodSync(join(r, "lib/index.js"), 0o664), /mode 664/],
+    ["a directory of another mode", (r) => chmodSync(join(r, "lib"), 0o755), /mode 755/],
+    ["a missing file", (r) => rmSync(join(r, "lib/index.js")), /missing/],
+    ["a link", (r) => { rmSync(join(r, "package.json")); symlinkSync("/etc/hostname", join(r, "package.json")); }, /unexpected entry package.json/],
+  ]) assert.throws(() => checkTree(make(edit), list), fails(re), what);
+  assert.throws(() => checkTree(make(), { runtime: [], native: [] }), fails(/empty/));
+});
+
+test("the expected hash: the first build's constant until the promotion; the promotion must delete the constant", () => {
+  const raw = JSON.parse(readFileSync(join(here, "..", "native", "node-pty.manifest.json"), "utf8"));
+  const source = readFileSync(join(here, "..", "conformance", "expected.mjs"), "utf8");
+  assert.equal(staleConstant(raw, source), false, "the committed manifest and expected.mjs agree (the promotion commit must delete the constant)");
+  assert.equal(expectedHash({ native: { "linux-x64": "unpromoted" } }), FIRST_BUILD_SHA256);
+  const h = "e".repeat(64);
+  const promoted = { native: { "linux-x64": [{ path: "build/Release/pty.node", sha256: h }] } };
+  assert.equal(expectedHash(promoted), h, "after the promotion, the manifest's entry");
+  assert.equal(staleConstant(promoted, source), true, "a promoted manifest with the constant still here fails the check above");
+  assert.equal(staleConstant(promoted, source.replaceAll("FIRST_BUILD_SHA256", "X")), false);
+  for (const v of [[], [{ sha256: h }, { sha256: h }], undefined, "other"]) assert.equal(expectedHash({ native: { "linux-x64": v } }), undefined, JSON.stringify(v));
+  assert.equal(source.match(/[0-9a-f]{64}/g).length, 1, "the constant is in exactly one place");
+});
+
+test("the stage refuses before anything is staged: another umask, a work directory in the repository, an unexpected hash", async (t) => {
+  const art = tmp(t);
+  mkdirSync(join(art, "artifact"));
+  writeFileSync(join(art, "artifact", "pty.node"), "not the expected module");
+  const repo = join(here, "..", "..", "..");
+  assert.equal(outsideRepo(join(repo, "dist", "x")), false);
+  assert.equal(outsideRepo(repo), false);
+  assert.equal(outsideRepo("relative/dir"), false);
+  assert.equal(outsideRepo("relative/dir", "/no-such-repo"), false, "a relative path, even one that resolves outside, is refused");
+  assert.equal(outsideRepo(join(tmpdir(), "x")), true);
+  await assert.rejects(stage({ artifact: art, work: join(tmp(t), "w"), umask: 0o002 }), fails(/umask is 2/));
+  await assert.rejects(stage({ artifact: art, work: join(repo, "apps", "desktop", "dist", "conformance-x"), umask: 0o022 }), fails(/outside the repository/));
+  const w = join(tmp(t), "w");
+  await assert.rejects(stage({ artifact: art, work: w, umask: 0o022 }), fails(/expected e333c757/));
+  assert.equal(existsSync(join(w, "scratch-manifest.json")), false, "no scratch manifest before the hash matched");
+});
+
+test("a bundle from another manifest is stamped as a TEST bundle, which assertShippable refuses; manifestPath has no CLI or env", async (t) => {
+  const plain = join(tmp(t), "plain");
+  await bundle(plain, {});
+  assertShippable(plain);
+  const scratch = join(tmp(t), "m.json");
+  writeFileSync(scratch, readFileSync(join(here, "..", "native", "node-pty.manifest.json")));
+  const test1 = join(tmp(t), "test");
+  await bundle(test1, { manifestPath: scratch });
+  assert.ok(existsSync(join(test1, TEST_BUNDLE_MARKER)));
+  assert.throws(() => assertShippable(test1), /test bundle .* must never ship/);
+  const src = readFileSync(join(here, "..", "scripts", "bundle.mjs"), "utf8");
+  const cli = src.slice(src.indexOf('if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url))'));
+  assert.ok(cli.length > 0 && !/manifest/i.test(cli), "the command line cannot set it");
+  assert.deepEqual(src.match(/process\.env(?:\.[A-Za-z_]+|\[[^\]]*\])?/g) ?? [], ["process.env.NODE_ENV"], "nor the environment (only the renderer's NODE_ENV define)");
+});
