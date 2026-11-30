@@ -14,6 +14,9 @@ export interface FileStat {
   readonly ctime: string;
   /** Permission bits (`mode & 0o7777`), where the file system reports them. */
   readonly mode?: number;
+  /** The owner and group, where the file system reports them (the discard refuses a file it would give another owner). */
+  readonly uid?: number;
+  readonly gid?: number;
 }
 /** How a file is opened. No mode truncates: truncation happens only after the open was verified. */
 export type OpenMode = "read" | "overwrite" | "create" | "upsert";
@@ -71,11 +74,11 @@ export interface BrokerFs {
   syncDir?(path: string): Promise<void>;
 }
 
-type Stats = { dev: bigint; ino: bigint; mode: bigint; nlink: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean };
+type Stats = { dev: bigint; ino: bigint; mode: bigint; nlink: bigint; size: bigint; uid: bigint; gid: bigint; mtimeNs: bigint; ctimeNs: bigint; isFile(): boolean; isDirectory(): boolean; isSymbolicLink(): boolean };
 
 function toStat(s: Stats): FileStat {
   const kind: FileKind = s.isSymbolicLink() ? "symlink" : s.isDirectory() ? "dir" : s.isFile() ? "file" : "other";
-  return { id: `${s.dev}:${s.ino}`, kind, nlink: Number(s.nlink), size: Number(s.size), mtime: String(s.mtimeNs), ctime: String(s.ctimeNs), mode: Number(s.mode & 0o7777n) };
+  return { id: `${s.dev}:${s.ino}`, kind, nlink: Number(s.nlink), size: Number(s.size), mtime: String(s.mtimeNs), ctime: String(s.ctimeNs), mode: Number(s.mode & 0o7777n), uid: Number(s.uid), gid: Number(s.gid) };
 }
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;

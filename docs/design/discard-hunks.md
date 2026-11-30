@@ -127,9 +127,8 @@ A new review round per call, as `build`. Each check refuses the whole call befor
 - **Only the selected files** are written.
 - **The real index is never staged into or written.** Classification reads are allowed, and the index file is byte for
   byte unchanged.
-- **Edge cases:**
-  - extended attributes and ACLs are not kept (RR-102);
-  - network file systems have no all-or-nothing guarantee (RR-103).
+- **Edge cases** (the rules: `discard-file-system.md`): a discard of a file carrying extended attributes, ACLs or an
+  SELinux context loses them on that file (RR-102); network file systems have no all-or-nothing guarantee (RR-103).
 
 ## 5. File states: what is known, and what is only consistent
 
@@ -487,7 +486,7 @@ Allocation, checked 2026-11-29 against main and the open branches: RR-102 to RR-
 RR-106 and RR-115 DC-1a's; RR-108 and RR-109 PV-N2's; RR-110 DC-3b's; RR-111 OS-3p's; RR-112 OS-7's; RR-114 OS-3b's. Each
 number is rechecked when the code registers it.
 
-- **RR-102:** xattrs and ACLs are not kept; undo is of bytes.
+- **RR-102:** xattrs, ACLs and SELinux contexts are not kept; undo is of bytes.
 - **RR-103:** late races and platform limits:
   - the broker's outside-lock window (an atomic save lost unseen, an in-place edit lost and reported, a late parent swap);
   - macOS's path-based walk and no `F_FULLFSYNC` for the working-tree swap;
