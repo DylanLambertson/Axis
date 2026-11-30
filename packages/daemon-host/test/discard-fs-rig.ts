@@ -38,6 +38,16 @@ export interface Hooks {
   readonly onTempWrite?: (data: Uint8Array) => void;
   /** Runs after each read of a file (a file growing while it is read). */
   readonly afterRead?: (path: string) => void;
+  /** Runs right before each read of a file, with how many reads of that handle came before (a change before a re-read). */
+  readonly beforeRead?: (path: string, before: number) => void;
+  /** Runs right before a file is opened (a swap between the lookup and the open). */
+  readonly beforeOpen?: (path: string, mode: string) => void;
+  /** A directory's sync fails (after a rename: possibly written). */
+  readonly failDirSync?: boolean;
+  /** The fstat of an opened file whose path matches reports this group offset (a group change no lstat saw). */
+  readonly fstatGidOffset?: { readonly match: (path: string) => boolean; readonly offset: number };
+  /** Runs after a directory is opened. */
+  readonly afterOpenDir?: (path: string) => void;
 }
 const enospc = (): Error => Object.assign(new Error("no space"), { code: "ENOSPC" });
 const isTemp = (p: string): boolean => /\.axis-swap-[0-9a-f]{32}\.tmp$/.test(p);
@@ -48,17 +58,24 @@ export function hooked(h: Hooks): BrokerFs {
   return {
     ...base,
     async open(p, mode) {
+      h.beforeOpen?.(p, mode);
       const f = await base.open(p, mode);
       h.afterOpen?.(p);
       const temp = isTemp(p);
+      const shift = h.fstatGidOffset !== undefined && h.fstatGidOffset.match(p) ? h.fstatGidOffset.offset : 0;
+      let reads = 0;
       const wrapped: BrokerFile = {
         ...f,
-        stat: () => f.stat(),
+        stat: async () => {
+          const st = await f.stat();
+          return shift === 0 || st.gid === undefined ? st : { ...st, gid: st.gid + shift };
+        },
         fdPath: () => f.fdPath(),
         close: () => f.close(),
         truncate: (n) => f.truncate(n),
         ...(f.chmod ? { chmod: (m: number) => (f.chmod as (m: number) => Promise<void>)(m) } : {}),
         async read(max) {
+          h.beforeRead?.(p, reads++);
           const b = await f.read(max);
           h.afterRead?.(p);
           return b;
@@ -80,6 +97,16 @@ export function hooked(h: Hooks): BrokerFs {
       if (h.failRename === true) throw Object.assign(new Error("io"), { code: "EIO" });
       await (base.rename as NonNullable<BrokerFs["rename"]>)(a, b);
       h.afterRename?.(b);
+    },
+    async openDir(p) {
+      const dir = await (base.openDir as NonNullable<BrokerFs["openDir"]>)(p);
+      h.afterOpenDir?.(p);
+      if (h.failDirSync !== true) return dir;
+      return {
+        stat: () => dir.stat(), fdPath: () => dir.fdPath(), names: () => dir.names(), childBase: () => dir.childBase(),
+        lstatChild: (raw: Buffer) => dir.lstatChild(raw), close: () => dir.close(),
+        sync: async () => Promise.reject(Object.assign(new Error("io"), { code: "EIO" })),
+      };
     },
     async unlink(p) {
       if (isTemp(p) && h.failTempRemoval === true) throw Object.assign(new Error("busy"), { code: "EBUSY" });

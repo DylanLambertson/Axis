@@ -10,7 +10,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { contentDigest } from "../src/bindings/files-fs.js";
-import { createObserve, SWEEP_GRACE_MS, sweepTemps } from "../src/bindings/discard-fs-observe.js";
+import { SWEEP_GRACE_MS } from "../src/bindings/discard-fs-observe.js";
 import { discardWorld, skip } from "./discard-fs-rig.js";
 
 const CHILD = fileURLToPath(new URL("./discard-fs-crash-child.js", import.meta.url));
@@ -35,8 +35,8 @@ for (const [point, expected, leftover] of [
     const later = Date.now() + 10 * SWEEP_GRACE_MS;
     for (const restart of [1, 2]) {
       const d = w.make({ now: () => later });
-      assert.equal(await createObserve(d)("w", "f.txt", w.signal), contentDigest(Buffer.from(expected)), `restart ${restart}: observed`);
-      assert.equal(await sweepTemps(d, "w", ["f.txt"], w.signal), restart === 1 && leftover ? 1 : 0, `restart ${restart}: swept`);
+      assert.equal(await d.observe("w", "f.txt", w.signal), contentDigest(Buffer.from(expected)), `restart ${restart}: observed`);
+      assert.equal(await d.sweepTemps("w", ["f.txt"], w.signal), restart === 1 && leftover ? 1 : 0, `restart ${restart}: swept`);
       assert.deepEqual(temps(), []);
       assert.equal(readFileSync(join(w.wt, "f.txt"), "utf8"), expected);
     }

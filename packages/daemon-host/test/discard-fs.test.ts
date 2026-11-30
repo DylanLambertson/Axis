@@ -21,7 +21,7 @@ async function why(p: Promise<unknown>): Promise<string> {
     return e.reason;
   }
 }
-const intake = (d: DiscardFs, signal: AbortSignal, paths: string[]) => d.withWorkspace("w", signal, (c) => d.intake(c, paths));
+const intake = (d: DiscardFs, signal: AbortSignal, paths: string[]) => d.withWorkspace("w", signal, (c) => c.intake(paths));
 const temps = (dir: string): string[] => readdirSync(dir).filter((n) => n.startsWith(".axis-swap-"));
 
 test("intake reads each file through the anchor: its bytes, their digest and its dev:ino; nothing is written", { skip }, async () => {
@@ -98,7 +98,7 @@ test("a directory the daemon cannot write is not_writable at intake; a read-only
   } finally {
     chmodSync(join(w.wt, "ro"), 0o755);
   }
-  const out = await d.withWorkspace("w", w.signal, async (c) => d.replace(c, (await d.intake(c, ["lock.txt"]))[0] as never, enc("new\n")));
+  const out = await d.withWorkspace("w", w.signal, async (c) => c.replace((await c.intake(["lock.txt"]))[0] as never, enc("new\n")));
   assert.deepEqual(out, { kind: "written", lostChange: false });
   assert.equal(readFileSync(join(w.wt, "lock.txt"), "utf8"), "new\n");
   assert.equal(statSync(join(w.wt, "lock.txt")).mode & 0o777, 0o444);
@@ -110,7 +110,7 @@ test("the replace writes the planned bytes, keeps the mode, reads them back, and
   chmodSync(join(w.wt, "x.sh"), 0o755);
   const index = w.index();
   const d = w.make();
-  const out = await d.withWorkspace("w", w.signal, async (c) => d.replace(c, (await d.intake(c, ["x.sh"]))[0] as never, enc("echo old\n")));
+  const out = await d.withWorkspace("w", w.signal, async (c) => c.replace((await c.intake(["x.sh"]))[0] as never, enc("echo old\n")));
   assert.deepEqual(out, { kind: "written", lostChange: false });
   assert.equal(readFileSync(join(w.wt, "x.sh"), "utf8"), "echo old\n");
   assert.equal(statSync(join(w.wt, "x.sh")).mode & 0o777, 0o755);
@@ -123,20 +123,20 @@ test("the compare-and-swap: a file changed, or swapped for another inode with th
   writeFileSync(join(w.wt, "c.txt"), "one\n");
   const d = w.make();
   const changed = await d.withWorkspace("w", w.signal, async (c) => {
-    const [f] = await d.intake(c, ["c.txt"]);
+    const [f] = await c.intake(["c.txt"]);
     writeFileSync(join(w.wt, "c.txt"), "theirs\n");
-    return d.replace(c, f as never, enc("plan\n"));
+    return c.replace(f as never, enc("plan\n"));
   });
-  assert.deepEqual(changed, { kind: "not_placed" });
+  assert.deepEqual(changed, { kind: "not_placed", tempLeft: false });
   assert.equal(readFileSync(join(w.wt, "c.txt"), "utf8"), "theirs\n");
   const swapped = await d.withWorkspace("w", w.signal, async (c) => {
-    const [f] = await d.intake(c, ["c.txt"]);
+    const [f] = await c.intake(["c.txt"]);
     // The same bytes in a NEW inode: created before the old one goes, so its number cannot be reused.
     writeFileSync(join(w.wt, "c.new"), "theirs\n");
     renameSync(join(w.wt, "c.new"), join(w.wt, "c.txt"));
-    return d.replace(c, f as never, enc("plan\n"));
+    return c.replace(f as never, enc("plan\n"));
   });
-  assert.deepEqual(swapped, { kind: "not_placed" }, "the dev:ino check at the rename");
+  assert.deepEqual(swapped, { kind: "not_placed", tempLeft: false }, "the dev:ino check at the rename");
   assert.equal(readFileSync(join(w.wt, "c.txt"), "utf8"), "theirs\n");
   assert.deepEqual(temps(w.wt), []);
 });
@@ -147,8 +147,8 @@ test("the owner rule is checked again at the rename, through the handles", { ski
   let calls = 0;
   // The daemon's identity as seen by intake (one call), then a different group by the time of the rename.
   const d = w.make({ ids: () => (++calls <= 1 ? me : { uid: me.uid, gid: me.gid + 1 }) });
-  const out = await d.withWorkspace("w", w.signal, async (c) => d.replace(c, (await d.intake(c, ["o.txt"]))[0] as never, enc("p\n")));
-  assert.deepEqual(out, { kind: "not_placed" });
+  const out = await d.withWorkspace("w", w.signal, async (c) => c.replace((await c.intake(["o.txt"]))[0] as never, enc("p\n")));
+  assert.deepEqual(out, { kind: "not_placed", tempLeft: false });
   assert.equal(readFileSync(join(w.wt, "o.txt"), "utf8"), "o\n");
 });
 
@@ -156,7 +156,7 @@ test("a writer appending in the residual window, after the last check and before
   const w = discardWorld();
   writeFileSync(join(w.wt, "r.txt"), "base\n");
   const d = w.make({ fs: hooked({ beforeRename: (to) => appendFileSync(to, "late\n") }) });
-  const out = await d.withWorkspace("w", w.signal, async (c) => d.replace(c, (await d.intake(c, ["r.txt"]))[0] as never, enc("plan\n")));
+  const out = await d.withWorkspace("w", w.signal, async (c) => c.replace((await c.intake(["r.txt"]))[0] as never, enc("plan\n")));
   assert.deepEqual(out, { kind: "written", lostChange: true }, "never silent");
   assert.equal(readFileSync(join(w.wt, "r.txt"), "utf8"), "plan\n");
 });
@@ -166,8 +166,8 @@ test("disk full at the temporary write or sync, or a failed removal of it: not p
     const w = discardWorld();
     writeFileSync(join(w.wt, "f.txt"), "orig\n");
     const d = w.make({ fs: hooked(h) });
-    const out = await d.withWorkspace("w", w.signal, async (c) => d.replace(c, (await d.intake(c, ["f.txt"]))[0] as never, enc("plan\n")));
-    assert.deepEqual(out, { kind: "not_placed" }, JSON.stringify(h));
+    const out = await d.withWorkspace("w", w.signal, async (c) => c.replace((await c.intake(["f.txt"]))[0] as never, enc("plan\n")));
+    assert.deepEqual(out, { kind: "not_placed", tempLeft: h.failTempRemoval === true }, JSON.stringify(h));
     assert.equal(readFileSync(join(w.wt, "f.txt"), "utf8"), "orig\n");
     assert.equal(temps(w.wt).length, h.failTempRemoval === true ? 1 : 0, "a temporary file is left only when its removal failed");
   }
@@ -190,10 +190,10 @@ test("a rename that fails is possibly written; a read-back that differs from the
   const w = discardWorld();
   writeFileSync(join(w.wt, "f.txt"), "orig\n");
   const failing = w.make({ fs: hooked({ failRename: true }) });
-  const failed = await failing.withWorkspace("w", w.signal, async (c) => failing.replace(c, (await failing.intake(c, ["f.txt"]))[0] as never, enc("plan\n")));
+  const failed = await failing.withWorkspace("w", w.signal, async (c) => c.replace((await c.intake(["f.txt"]))[0] as never, enc("plan\n")));
   assert.deepEqual(failed, { kind: "possibly_written", lostChange: false });
   // A writer that changes the NEW file right after the rename: the read-back is not the plan.
   const late = w.make({ fs: hooked({ afterRename: (to) => writeFileSync(to, "someone else\n") }) });
-  const out = await late.withWorkspace("w", w.signal, async (c) => late.replace(c, (await late.intake(c, ["f.txt"]))[0] as never, enc("plan\n")));
+  const out = await late.withWorkspace("w", w.signal, async (c) => c.replace((await c.intake(["f.txt"]))[0] as never, enc("plan\n")));
   assert.deepEqual(out, { kind: "possibly_written", lostChange: false });
 });

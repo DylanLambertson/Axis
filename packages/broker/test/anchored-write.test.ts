@@ -226,16 +226,19 @@ test("beforeRename sees the replaced file and its parent through their handles, 
   const w = arena();
   mkdirSync(join(w.wt, "d"));
   writeFileSync(join(w.wt, "d/a.txt"), "old");
-  const seen: Array<{ id: string; uid?: number; gid?: number; parentId: string }> = [];
+  const mode = statSync(join(w.wt, "d/a.txt")).mode & 0o777;
+  const seen: Array<{ id: string; uid?: number; gid?: number; parentId: string; tempMode?: number | undefined; tempOwner?: Array<number | undefined> }> = [];
   await replaceAnchored(w.deps(), "wt1", "d/a.txt", Buffer.from("new"), {
     base: dg("old"),
     maxBytes: 1024,
-    beforeRename: (replaced, parent) => void seen.push({ id: replaced.id, ...(replaced.uid === undefined ? {} : { uid: replaced.uid }), ...(replaced.gid === undefined ? {} : { gid: replaced.gid }), parentId: parent.id }),
+    beforeRename: (replaced, parent, temp) => void seen.push({ id: replaced.id, ...(replaced.uid === undefined ? {} : { uid: replaced.uid }), ...(replaced.gid === undefined ? {} : { gid: replaced.gid }), parentId: parent.id, tempMode: temp.mode, tempOwner: [temp.uid, temp.gid] }),
   });
   const before = statSync(join(w.wt, "d"), { bigint: true });
   assert.equal(seen.length, 1);
   assert.equal(seen[0]?.parentId, `${before.dev}:${before.ino}`, "the parent's own identity");
   assert.deepEqual([seen[0]?.uid, seen[0]?.gid], [process.getuid?.(), process.getgid?.()], "the owner and group are reported");
+  assert.equal(seen[0]?.tempMode, mode, "the temporary file already has the replaced file's mode");
+  assert.deepEqual(seen[0]?.tempOwner, [process.getuid?.(), process.getgid?.()], "and the owner the rename will give the name");
   writeFileSync(join(w.wt, "d/a.txt"), "old");
   const refused = replaceAnchored(w.deps(), "wt1", "d/a.txt", Buffer.from("new"), {
     base: dg("old"),
@@ -251,6 +254,14 @@ test("beforeRename sees the replaced file and its parent through their handles, 
   let calls = 0;
   await replaceAnchored(w.deps(), "wt1", "d/new.txt", Buffer.from("n"), { base: ABSENT, maxBytes: 1024, beforeRename: () => void calls++ });
   assert.equal(calls, 0);
+});
+
+test("nodeBrokerFs reports a gid that is not the uid: a system file whose owner and group differ", { skip }, async (t) => {
+  const candidates = ["/etc/shadow", "/etc/gshadow", "/usr/bin/crontab", "/usr/bin/chage", "/var/mail", "/var/log/btmp", "/var/cache/man"];
+  const found = candidates.map((p) => ({ p, s: (() => { try { return statSync(p); } catch { return undefined; } })() })).find((c) => c.s !== undefined && c.s.uid !== c.s.gid);
+  if (found === undefined) return t.skip("no file with a different owner and group on this system");
+  const st = await nodeBrokerFs.lstat(found.p);
+  assert.deepEqual([st.uid, st.gid], [found.s?.uid, found.s?.gid], found.p);
 });
 
 test("nodeBrokerFs reports the owner and group of a file", { skip }, async () => {

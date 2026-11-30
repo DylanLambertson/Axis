@@ -30,10 +30,12 @@ export interface AnchoredReplaceOptions {
   readonly signal?: AbortSignal;
   /**
    * The caller's last check of a replace (not a create), immediately before the rename: the replaced file's `fstat`
-   * through the descriptor `checkBase` opened through the parent handle, and the parent directory's `fstat` through its
-   * handle. Never a path lookup. Throwing a `BrokerError` refuses with nothing placed; the temporary file is removed.
+   * through the descriptor `checkBase` opened through the parent handle, the parent directory's `fstat` through its
+   * handle, and the temporary file's own `fstat` (taken after its mode was set and it was synced: the owner and group the
+   * rename will give the name). Never a path lookup. Throwing a `BrokerError` refuses with nothing placed; the temporary
+   * file is removed.
    */
-  readonly beforeRename?: (replaced: FileStat, parent: FileStat) => void;
+  readonly beforeRename?: (replaced: FileStat, parent: FileStat, temp: FileStat) => void;
 }
 
 /**
@@ -140,6 +142,7 @@ async function place(deps: ContainDeps, s: Spot, ops: Ops, data: Uint8Array, bas
       await tmp.file.chmod(s.before.mode & 0o777); // created 0600; the permission bits of the replaced file, never setuid/setgid
     }
     await syncFile(tmp.file);
+    const tempStat = await tmp.file.stat();
     open = false;
     await tmp.file.close();
     cancelled(o.signal);
@@ -170,7 +173,7 @@ async function place(deps: ContainDeps, s: Spot, ops: Ops, data: Uint8Array, bas
     } else {
       cur = await checkBase(deps, at(s.name), s.before as FileStat, base, max);
       if (cur.stat.mode !== s.before?.mode) throw stale(); // the mode given to the temporary file is still the file's
-      if (o.beforeRename !== undefined) o.beforeRename(cur.stat, await s.dir.stat());
+      if (o.beforeRename !== undefined) o.beforeRename(cur.stat, await s.dir.stat(), tempStat);
       await parentStill();
       notClosing();
       phase = "placing";

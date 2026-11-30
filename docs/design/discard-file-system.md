@@ -16,10 +16,23 @@ Each discard, observation or sweep is one call, as an `axis.files` call is:
 The handles are owned by the call's `Admission` through `admittedWritableFs`, the writable sibling of axis.files'
 read-only `admittedFs`. axis.files never gets the writable one.
 
+**What leaves the module is four functions:** `withWorkspace`, whose callback gets only `intake` and `replace`, then
+`observe` and `sweepTemps`. The writable file system and the call's descriptors stay inside, so the handler cannot reach
+them.
+
+**A settle mid-call** (carried over from DC-4a): the writable file system registers each rename as a pending lookup, and
+that refuses once the call's settlement has begun. A settle starting between the broker's last check and its rename would
+answer `possibly_written` for a rename that never happened: wrong only in the safe direction. Nothing settles a call
+mid-way today (`Admission` has no deadline timer), so this is a note for whoever adds one.
+
 ## 2. Intake: what is refused before anything is backed up
 
 Each selected file is read through the anchored walk. The refusals, each a closed reason:
 - **`symlink`:** a link in any component of the path, or the file itself (the real segments differ from the requested ones).
+- **`unsafe_path`:** the git directory, or a path the broker refuses lexically (`..`, an absolute path, a backslash).
+  Other protected paths (`.github/`, `package.json`, a nested `.gitmodules`) are NOT refused: the discard rewrites only
+  files review lists as modified, and only with the user's own committed text, so which files may be reviewed and
+  discarded is review's policy, not this module's.
 - **`hard_link`:** more than one link.
 - **`alias`:** two selections on one `dev:ino`.
 - **`too_large`:** a file over the per-file bound (section 9.3), refused by its size before it is read. The handler answers
@@ -32,6 +45,10 @@ Each selected file is read through the anchored walk. The refusals, each a close
 - **`not_found`** and **`changed`:** the file is gone, or changed while it was read.
 
 A read-only FILE (mode 0444) in a writable directory is replaced with its mode kept, as `git checkout` does.
+
+**Memory.** Intake reads at most a file's own size plus one byte (one byte more shows a file that grew while it was read)
+and copies the bytes out at their own length, so 200 small files hold their content, never 200 times the per-file
+bound.
 
 **The owner rule.** A rename gives the file the temporary file's owner and group, so a file is replaced only when that
 changes neither:
@@ -47,15 +64,17 @@ get the daemon's own group. The rule is checked at intake, and again through the
 
 The replace is DC-4a's anchored durable replace (`replaceAnchored`):
 - its compare-and-swap base is the digest of the bytes intake read;
-- its `beforeRename` hook gets the replaced file's `fstat` through the parent handle and the parent's `fstat`, and refuses
-  unless they show the same `dev:ino` as at intake, one link, and the owner rule;
-- then the result is read back.
+- its `beforeRename` hook gets the replaced file's `fstat` through the parent handle, the parent's `fstat`, and the
+  temporary file's own `fstat`. It refuses unless they show the same `dev:ino` as at intake, one link, the owner rule,
+  and the temporary file's ACTUAL owner and group equal to the replaced file's (no prediction is trusted at the rename);
+- then the result is read back through the anchor, with no link followed.
 
 The outcomes:
 - **`written`,** with `lostChange` when the broker saw an in-place change to the old file in the residual window;
 - **`possibly_written`,** with `lostChange`, when the rename or the directory sync failed, or the read-back differs;
-- **`not_placed`,** a refusal before the rename (stale, swapped, the owner rule, disk full at the temporary write or sync,
-  a removal of the temporary file that failed). The file is unchanged and stays `replacing` until the settle observes it.
+- **`not_placed`,** a refusal before the rename (stale, swapped, the owner rule, disk full at the temporary write or
+  sync). The file is unchanged and stays `replacing` until the settle observes it. `tempLeft` says the temporary file
+  could not be removed; the sweep removes it once the operation is settled.
 
 **The residual window** (broker `swap.ts` item 4, RR-103): a writer outside the project mutex acting between the last
 check and the rename. A change it makes in place to the old file is seen and reported as `lostChange`; a rename it makes
@@ -87,7 +106,9 @@ A process killed mid-write leaves a temporary file next to the target (`.axis-sw
 DC-4a, then `.tmp`). `sweepTemps` removes them for one settled or ended operation, under the project mutex, with hard
 limits:
 - **Where:** only the directories of THAT operation's own journal paths, at most 200, each opened through the anchor with
-  no link followed, and on the root's own device (never across a mount).
+  no link followed, on the root's own device AND with the root's own mount id (`mnt_id` in `/proc/self/fdinfo`), so
+  neither another file system nor a bind mount of the same one is entered. The paths are spelled through the one
+  `parentDir` function intake uses.
 - **How much:** at most 4,096 entries examined per directory, so a huge directory never stalls the settle.
 - **What it removes:** a file only when it meets every condition:
   - its name is exactly the pattern;
@@ -97,12 +118,15 @@ limits:
   - it is older than 60 seconds (a grace against a live temporary file of a writer that does not hold the mutex).
 - **What it reports:** the count, for the settle's outcome row (`sweptCount`). No path is recorded.
 
-Leftovers outside a discard's directories, such as a composer write killed mid-write, are not swept by this. They stay
-visible as untracked files (RR-103).
+Not swept: leftovers outside a discard's directories (a composer write killed mid-write), and a leftover past the first
+4,096 entries of its directory. They stay visible as untracked files (RR-103). Residual: an entry is checked and then
+removed by name through the directory's handle; a same-user process that puts another file at that exact name in
+between has it removed instead (RR-103).
 
 ## 6. Tests
 
-`discard-fs.test.ts`, `discard-fs-observe.test.ts` and `discard-fs-crash.test.ts` cover, on a real linked worktree:
+`discard-fs.test.ts`, `discard-fs-observe.test.ts`, `discard-fs-guards.test.ts` and `discard-fs-crash.test.ts` cover, on a
+real linked worktree:
 - every intake refusal;
 - the owner rule's cases: a setgid directory, a supplementary group in a plain directory, another user, root, and an
   unreported owner;

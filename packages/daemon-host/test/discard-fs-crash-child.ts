@@ -18,8 +18,8 @@ const fs = hooked({
 const journal = { getProject: (id: string) => (id === "p" ? project : undefined), getWorkspace: (id: string) => (id === "w" ? { projectId: "p", worktreePath: wt, state: "READY" } : undefined) };
 const d = createDiscardFs({ journal, limit: new FilesCallLimit(), platform: "linux", maxFileBytes: 1 << 20, fs });
 await d.withWorkspace("w", new AbortController().signal, async (c) => {
-  const [f] = await d.intake(c, [path]);
+  const [f] = await c.intake([path]);
   process.stdout.write("intake\n");
-  return d.replace(c, f as never, Buffer.from(plan));
+  return c.replace(f as never, Buffer.from(plan));
 });
 process.stdout.write("finished\n");
