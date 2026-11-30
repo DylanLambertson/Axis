@@ -147,7 +147,8 @@ test("OS-20 part 2 (OS-3.2b): only the bridge holds the daemon connection; it ha
   assert.equal(bridge.match(/addEventListener\("message"/g)?.length, 2);
   // The connected client, the port client and the port: named in the shell's renderer only by the bridge (shell-core defines
   // them). The app gets the reconnecting client from the bridge as an IAxisDaemonClient; modules reach it only through the
-  // host's per-module pair check.
+  // host's per-module pair check. A name check, not a type check: a computed namespace access (`ns["Axis" + "..."]`) would get
+  // past it; R1 and review cover that, as for every source pin here.
   const NAMES = /\b(AxisRendererPortClient|AxisReconnectingDaemonClient|IAxisRendererPort|IAxisConnectedClient|connectOnce)\b/;
   const outside = FILES.filter((f) => !f.startsWith("packages/shell-core/src/") && f !== PORT_MODULES[0] && NAMES.test(read(f)));
   assert.deepEqual(outside, []);

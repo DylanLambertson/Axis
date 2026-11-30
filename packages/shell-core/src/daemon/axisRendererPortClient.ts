@@ -15,12 +15,14 @@
 // - An answer is `{ v: 1, id, ok: true, result }` or `{ v: 1, id, ok: false, error }` with exactly those keys. The client keeps
 //   an error's CODE only, from the closed set (anything else is `E_INTERNAL`); its message is never kept, so no daemon text
 //   can reach the page through an error.
-// - Ids are `c<n>`, unique per connection. At most 64 calls wait at once (more is `E_BACKPRESSURE`, a closed busy, never a
-//   hang); each waits at most the welcome's `maxTimeoutMs` plus 5 s (`E_TIMEOUT`, and a cancel is sent). An abort sends one
+// - Ids are `c<n>`, unique per connection. At most 64 calls wait at once, or the welcome's `maxInFlight` when it is lower (the
+//   real daemon's is 16): more is `E_BACKPRESSURE`, a closed busy, never a hang, and nothing is sent the daemon would refuse; each waits at most the welcome's `maxTimeoutMs` plus 5 s (`E_TIMEOUT`, and a cancel is sent). An abort sends one
 //   cancel and fails the call `E_CANCELLED`. A close fails every waiting call `unavailable`, once.
 // - The daemon answers a call this side cancelled or timed out once more (E_CANCELLED, or its late answer): that one answer is
 //   expected and dropped uncounted (the last 64 such ids are kept). Any other frame for no waiting call (a second answer, an
-//   unknown id) is dropped and counted; past 64 such frames the connection is closed rather than read forever. A malformed frame naming a waiting call fails that call `invalid_reply`.
+//   unknown id) is dropped and counted; past 64 such frames since the last good answer the connection is closed rather than read
+//   forever (a good answer resets the count, so strays spread over a long healthy session never add up). A pushed event frame
+//   (axis.events) is not expected: this client asks for no subscription; the events slice must read them before this count. A malformed frame naming a waiting call fails that call `invalid_reply`.
 // - A call to a contract the welcome did not select is `E_VERSION_UNSUPPORTED` and nothing is sent.
 
 import { toCallErrorCode, type AxisCallErrorCode } from './axisDaemonClient.js';
@@ -131,6 +133,7 @@ const int = (v: unknown, min: number, max: number): v is number => typeof v === 
 export interface IAxisWelcome {
 	readonly contracts: ReadonlyMap<string, number>;
 	readonly maxTimeoutMs: number;
+	readonly maxInFlight: number;
 }
 
 /** A `welcome` frame, or undefined. */
@@ -152,7 +155,7 @@ export function parseWelcomeFrame(frame: unknown): IAxisWelcome | undefined {
 		}
 		selected.set(c.id, c.version);
 	}
-	return { contracts: selected, maxTimeoutMs: limits.maxTimeoutMs };
+	return { contracts: selected, maxTimeoutMs: limits.maxTimeoutMs, maxInFlight: limits.maxInFlight };
 }
 
 /** An answer frame: its id and outcome (an error as its closed code only), or undefined. */
@@ -262,7 +265,7 @@ export class AxisRendererPortClient implements IAxisConnectedClient {
 		if (!METHOD.test(method) || !isFrame(payload)) {
 			return Promise.reject(new AxisPortError('E_INVALID_ARGUMENT'));
 		}
-		if (this.#waiting.size >= AXIS_PORT_MAX_PENDING) {
+		if (this.#waiting.size >= Math.min(AXIS_PORT_MAX_PENDING, this.#welcome.maxInFlight)) {
 			return Promise.reject(new AxisPortError('E_BACKPRESSURE'));
 		}
 		const { signal } = options;
@@ -348,6 +351,7 @@ export class AxisRendererPortClient implements IAxisConnectedClient {
 			}
 			return;
 		}
+		this.#dropped = 0; // a good answer: strays before it do not add up
 		waiting.settle(answer.ok ? { ok: true, result: answer.result } : { ok: false, error: { code: answer.code } });
 	}
 

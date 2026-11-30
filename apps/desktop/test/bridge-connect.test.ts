@@ -4,7 +4,9 @@
 // the port wrapped (never handed out), the hello over it, its close reported, and the one window listener detached when idle.
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { CONNECT_RESULT_CHANNEL, PROJECT_RESULT_CHANNEL, connectOnce, preloadDaemonClient } from "../renderer/data/bridge.js";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { CONNECT_RESULT_CHANNEL, PROJECT_RESULT_CHANNEL, connectOnce, preloadDaemonClient, wrapPort } from "../renderer/data/bridge.js";
 
 const ORIGIN = "axis-app://shell";
 const WELCOME = { type: "welcome", protocolVersion: 1, contracts: [{ id: "axis.projects", version: 1 }, { id: "axis.audit", version: 1 }], limits: { maxMessageBytes: 1_048_576, maxInFlight: 16, maxTimeoutMs: 30_000 } };
@@ -67,7 +69,6 @@ test("a nonce of 32 hex characters per attempt; one attempt at a time; the hello
     port.answer(WELCOME);
     const client = (await first) as { call: unknown; close: unknown };
     assert.equal(typeof client.call, "function");
-    assert.equal(Object.values(client).some((v) => v === port), false, "the port is not on the client");
     assert.equal(f.listeners.size, 1, "one window listener, kept from the first connect on (a stray answer's port is always closed)");
     port.farClose();
     assert.deepEqual(closes, [1], "the port's close is reported once");
@@ -110,6 +111,9 @@ test("refusals: a stopped reason as itself, a malformed one as refused, no port 
       [{ error: "stopped_pty_unavailable" }, 0, "stopped_pty_unavailable"],
       [{ error: "<img src=x onerror=alert(1)>" }, 0, "refused"],
       [{ error: 7 }, 0, "refused"],
+      [{ error: "stopped_crash_loop" }, 1, "stopped_crash_loop"],
+      [{ error: "a".repeat(40) }, 0, "a".repeat(40)],
+      [{ error: "a".repeat(41) }, 0, "refused"],
       [{ pty: "x" }, 0, "bad_answer"],
       [{ pty: "x" }, 2, "bad_answer"],
       [{ pty: "x", extra: 1 }, 1, "bad_answer"],
@@ -157,4 +161,44 @@ test("a frame carrying a port over the daemon port: the port is closed, never ad
   });
   await onWindow({ location: { origin: ORIGIN } }, () => assert.equal(preloadDaemonClient(), undefined));
   await onWindow({ axis: { get connect() { throw new Error("getter"); } }, location: { origin: ORIGIN } }, () => assert.equal(preloadDaemonClient(), undefined, "an accessor is not run"));
+});
+
+test("the port wrapper is the four calls only, frozen, and holds no reference to the port; the nonce comes from crypto", () => {
+  const port = fakePort();
+  const wrapper = wrapPort(port as unknown as MessagePort);
+  assert.deepEqual(Object.keys(wrapper).sort(), ["close", "onClose", "onMessage", "send"]);
+  assert.ok(Object.isFrozen(wrapper));
+  assert.ok(Object.values(wrapper).every((v) => typeof v === "function"), "nothing but functions: the port stays in the closure");
+  wrapper.send({ a: 1 });
+  assert.deepEqual(port.posted, [{ a: 1 }]);
+  const source = readFileSync(fileURLToPath(new URL("../../../renderer/data/bridge.ts", import.meta.url)), "utf8");
+  assert.match(source, /const connectNonce = \(\): string => Array\.from\(crypto\.getRandomValues\(new Uint8Array\(16\)\)/, "16 bytes from crypto.getRandomValues");
+  assert.doesNotMatch(source, /Math\.random\(\)\.toString|Date\.now\(\)\.toString/);
+});
+
+test("a successful answer clears the attempt's timer: a later attempt is not ended by it", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const f = fakePage();
+    await onWindow(f.page, async () => {
+      let closes = 0;
+      const first = connectOnce(f.page.axis.connect, () => void closes++);
+      const port = fakePort();
+      f.answer({ nonce: f.nonces[0], pty: "x" }, [port]);
+      port.answer(WELCOME);
+      await first;
+      mock.timers.tick(5_000);
+      port.farClose(); // the connection ends at 5 s; a new attempt starts
+      const second = connectOnce(f.page.axis.connect, () => undefined);
+      mock.timers.tick(5_001); // past the FIRST attempt's 10 s
+      const port2 = fakePort();
+      f.answer({ nonce: f.nonces[1], pty: "x" }, [port2]);
+      assert.equal(port2.closed, 0, "the second attempt still takes its answer");
+      port2.answer(WELCOME);
+      assert.equal(await outcome(second), "resolved");
+      assert.equal(closes, 1);
+    });
+  } finally {
+    mock.timers.reset();
+  }
 });

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // OS-3.2b: the renderer's port client on a scripted port and manual timers: the welcome, the answers, the bounds, cancel,
 // timeout, close, dropped frames, and a hostile-frame suite. The same behaviour against the real daemon host, side by side
-// with the protocol's own client, is packages/daemon-host/test/renderer-port-conformance.test.ts.
+// with the protocol's own client, is test/packages/renderer-port-conformance.test.mjs.
 
 import assert from 'node:assert';
 import { suite, test } from 'node:test';
@@ -268,5 +268,54 @@ suite('Axis renderer port client (OS-3.2b)', () => {
 			deliver({ v: 1, id: 'c101', ok: true, result: {} });
 		}
 		assert.strictEqual(closes(), 1, 'repeated answers still close it past the cap');
+	});
+
+	test('the welcome\'s maxInFlight caps the waiting calls when it is lower than 64 (the real daemon says 16)', async () => {
+		const p = scriptedPort();
+		const opening = AxisRendererPortClient.open(p.port, { contracts: CONTRACTS, timers: manualTimers() });
+		p.deliver({ ...structuredClone(WELCOME), limits: { ...WELCOME.limits, maxInFlight: 16 } });
+		const client = await opening;
+		const calls = Array.from({ length: 16 }, () => client.call('axis.projects', 'list', {}));
+		const sent = p.sent.length;
+		assert.strictEqual(await code(client.call('axis.projects', 'list', {})), 'E_BACKPRESSURE', 'the 17th is busy here, not sent');
+		assert.strictEqual(p.sent.length, sent);
+		void calls;
+	});
+
+	test('strays spread over a long healthy session never close it: a good answer resets the count', async () => {
+		const { client, deliver, closes } = await opened();
+		for (let round = 0; round < 5; round++) {
+			for (let i = 0; i < AXIS_PORT_MAX_DROPPED; i++) {
+				deliver({ v: 1, id: `stray-${round}-${i}`, ok: true, result: {} });
+			}
+			const call = client.call('axis.projects', 'list', {});
+			deliver({ v: 1, id: `c${round + 1}`, ok: true, result: {} });
+			await call;
+		}
+		assert.strictEqual(closes(), 0, '5 x 64 strays, each run followed by a good answer');
+	});
+
+	test('more than 64 abandoned calls: the oldest ids are forgotten (bounded), the newest 64 answers are still expected', async () => {
+		const { client, deliver, closes } = await opened();
+		for (let i = 0; i < 100; i++) {
+			const ac = new AbortController();
+			const call = client.call('axis.projects', 'list', {}, { signal: ac.signal });
+			ac.abort();
+			await call.catch(() => undefined);
+		}
+		// The late answers of the newest 64 (c37 to c100) are expected: none counts.
+		for (let i = 37; i <= 100; i++) {
+			deliver({ v: 1, id: `c${i}`, ok: false, error: { code: 'E_CANCELLED' } });
+		}
+		assert.strictEqual(closes(), 0);
+		// The 36 oldest were forgotten (the set holds 64): their answers count, and 29 more strays pass the cap of 64.
+		for (let i = 1; i <= 36; i++) {
+			deliver({ v: 1, id: `c${i}`, ok: false, error: { code: 'E_CANCELLED' } });
+		}
+		assert.strictEqual(closes(), 0, '36 counted, under the cap');
+		for (let i = 0; i < 29; i++) {
+			deliver({ v: 1, id: `x${i}`, ok: true, result: {} });
+		}
+		assert.strictEqual(closes(), 1, 'the forgotten ids counted toward the cap: the set is bounded at 64');
 	});
 });

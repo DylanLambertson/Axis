@@ -60,8 +60,7 @@ export interface RendererIpcDeps<P, E extends RendererIpcEvent> {
 
 /**
  * A refused connect is logged at most once a second per window and reason, with the count since the last line (OS-3.2b). The
- * refusals after a window's last line are carried until its next refusal (or are dropped with the window): the log is a
- * development aid, unpackaged only (main.ts), so a bounded line rate matters more than the last count.
+ * refusals after a window's last line are carried to its next line, or written when the window closes.
  */
 export const REFUSAL_LOG_INTERVAL_MS = 1000;
 
@@ -131,7 +130,11 @@ export function registerRendererIpc<P, E extends RendererIpcEvent>(deps: Rendere
 
   deps.registry.onClosed((id) => {
     deps.broker.windowClosed(id);
-    for (const key of [...refusalLog.keys()]) if (key.startsWith(`${id}:`)) refusalLog.delete(key);
+    for (const [key, entry] of [...refusalLog]) {
+      if (!key.startsWith(`${id}:`)) continue;
+      if (entry.pending > 0) emit("refused", IPC_CHANNELS.connect, key.slice(key.indexOf(":") + 1), entry.pending);
+      refusalLog.delete(key);
+    }
   });
 
   deps.ipcMain.on(IPC_CHANNELS.connect, (event, ...args) => {

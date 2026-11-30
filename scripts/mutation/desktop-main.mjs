@@ -48,7 +48,7 @@ const M = [
   ["i", "S4 bypassCSP", "bypassCSP: false", "bypassCSP: true"],
   ["i", "S5 credentials", 'u.username === "" && ', ""],
   ["r", "R1 unregistered", 'if (entry === undefined)\n            return "not_app_window";', ""],
-  ["r", "R2 prefix frame", "sender.frameUrl !== entry.appUrl", "!sender.frameUrl.startsWith(entry.appUrl)"],
+  ["r", "R2 prefix frame", "withoutFragment(frameUrl) !== entry.appUrl", "!frameUrl.startsWith(entry.appUrl)"],
   ["r", "R3 subframe", 'if (sender.isMainFrame !== true)\n            return "not_main_frame";', ""],
   ["r", "R4 destroyed", 'if (sender.destroyed !== false)\n            return "destroyed";', ""],
   ["r", "R6 id reuse", "id: this.#next++", "id: this.#byId.size + 1"],

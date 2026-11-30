@@ -121,3 +121,10 @@ test("platformOf: macOS from navigator.platform or the user agent", () => {
   assert.equal(platformOf({ platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64)" }), "other");
   assert.equal(platformOf({ platform: "Win32", userAgent: "" }), "other");
 });
+
+test("OS-3.2b rail rule: the module items show from the start while the first connect runs (a connecting client)", () => {
+  const fake = new AxisFakeDaemonClient(DEMO_SCENARIO, { status: { kind: "connecting" } });
+  const html = renderToStaticMarkup(<App initialHash="#/home" isMac={false} client={fake} />);
+  fake.dispose();
+  assert.match(html, /<span>Files<\/span>/, "Files is in the rail while connecting for the first time");
+});

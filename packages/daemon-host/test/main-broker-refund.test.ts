@@ -65,6 +65,14 @@ test("a stop, an earlier refusal and a success still spend; the check order is u
   limited.set("none");
   assert.equal(reason(limited.broker.connectApp(1, 1, "b")), "rate_limited", "rate_limited before not_ready: nothing refunded");
   assert.equal(limited.channels(), 5);
+  // A rate_limited refusal gives nothing back: with the host up, the next attempt is still limited (the app path and Code OSS's).
+  limited.set("up");
+  assert.equal(reason(limited.broker.connectApp(1, 1, "c")), "rate_limited", "no refund from a rate_limited refusal");
+  const oss = rig();
+  oss.set("up");
+  for (let i = 0; i < 5; i++) assert.equal(reason(oss.broker.connect(good, `o${i}`)), "ok");
+  assert.equal(reason(oss.broker.connect(good, "o5")), "rate_limited");
+  assert.equal(reason(oss.broker.connect(good, "o6")), "rate_limited", "still limited after a rate_limited");
 });
 
 test("a refund never lifts the bucket past its burst", () => {
@@ -98,4 +106,40 @@ test("a hostile loop: 10,000 attempts over ten simulated minutes cost main a bou
   assert.ok(admitted <= 20 + 600 + 5 + 100, `${admitted} admitted`);
   assert.equal(channels(), admitted);
   assert.ok(admitted < 10_000 / 10, "most of the flood is refused before any work");
+});
+
+test("the free bucket never holds more than 20, however long the window was idle; it refills in fractions; a clock going back gives nothing", () => {
+  const idle = rig();
+  idle.broker.connectApp(1, 1, "first"); // the window's buckets exist
+  idle.tick(3_600_000); // an hour idle
+  let free = 0;
+  while (reason(idle.broker.connectApp(1, 1, `f${free}`)) === "not_ready") free++;
+  assert.equal(free, 25, "20 free refunds (the first attempt's refund came back in the hour) and the burst of 5, never 3,600");
+  // Retries faster than one a second still refill the free bucket in fractions.
+  const quick = rig({ freeBurst: 1, freeRefillPerSecond: 1 });
+  assert.equal(reason(quick.broker.connectApp(1, 1, "q0")), "not_ready"); // uses the one free refund
+  const seen: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    quick.tick(250);
+    seen.push(reason(quick.broker.connectApp(1, 1, `q${i + 1}`))!);
+  }
+  assert.ok(seen.filter((s) => s === "not_ready").length >= 3, `fractions add up: ${seen}`);
+  // A clock that goes back adds nothing to either bucket.
+  let now = 10_000;
+  const back = rig({ now: () => now, freeBurst: 1 });
+  back.set("up");
+  for (let i = 0; i < 5; i++) assert.equal(reason(back.broker.connectApp(1, 1, `b${i}`)), "ok");
+  now = 0;
+  assert.equal(reason(back.broker.connectApp(1, 1, "b5")), "rate_limited", "no tokens from a clock going back");
+  now = 5_000;
+  assert.equal(reason(back.broker.connectApp(1, 1, "b6")), "rate_limited", "nor on its way forward again before the last time seen");
+});
+
+test("the bucket table drops only windows whose both buckets are full (256 windows)", () => {
+  const { broker, tick, set } = rig();
+  for (let w = 0; w < 256; w++) broker.connectApp(w, 1, `w${w}`); // 256 windows, each with a refunded (free bucket spent by one)
+  assert.equal(reason(broker.connectApp(999, 1, "new")), "rate_limited", "no window can be dropped yet: each one's free bucket is not full");
+  tick(1000); // one second: every free bucket refills its one
+  assert.equal(reason(broker.connectApp(999, 1, "new2")), "not_ready", "now a full window is dropped for the new one");
+  set("up");
 });

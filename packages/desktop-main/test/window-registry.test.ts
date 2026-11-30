@@ -30,6 +30,7 @@ test("checkAppSender: the ordered window checks", () => {
     "AXIS-APP://shell/index.html", "axis-app://SHELL/index.html", "axis-app://shell:1/index.html", "axis-app://u@shell/index.html",
     "axis-app://shell/%69ndex.html", "axis-app://shell/./index.html", "axis-app://shell/x/../index.html", "axis-app://shell//index.html",
     " axis-app://shell/index.html", "axis-app://shell/index.html ", "#/home", "#", "", "##", undefined, null, 7, {},
+    new String(APP_URL), { toString: () => APP_URL }, [APP_URL],
     "https://x/index.html", "https://x/index.html#axis-app://shell/index.html", "file:///index.html", "data:text/html,x#axis-app://shell/index.html",
     "blob:axis-app://shell/abc", "about:blank#", "javascript:void 0#x",
     `${APP_URL}#${"a".repeat(2048 - APP_URL.length)}`, // 2,049 characters: over the cap, never compared
@@ -135,4 +136,14 @@ test("OS-3.2b: a navigation to a NEW document with the same URL base is a fresh 
   assert.equal(r.checkAppSender(sender("4:token-a")), "stale_document", "the old document, though its URL is the same");
   assert.equal(r.checkAppSender(sender("4:token-b")), w.id);
   assert.equal(r.checkAppSender(sender("4:token-b", APP_URL)), w.id, "the new document with no fragment");
+});
+
+test("OS-3.2b: the frame URL is read once: a getter answering two different URLs cannot pass", () => {
+  const r = new WindowRegistry();
+  const w = r.add(11)!;
+  r.setDocument(w.id, DOC);
+  let reads = 0;
+  const sender = { webContentsId: 11, isMainFrame: true, destroyed: false, document: DOC, get frameUrl() { reads++; return reads === 1 ? "x" : APP_URL; } } as unknown as AppSender;
+  assert.equal(r.checkAppSender(sender), "bad_frame");
+  assert.equal(reads, 1, "one read");
 });

@@ -364,7 +364,7 @@ jobs:
     # not part of the gate (each mutant reruns test files), so CI runs them on every change.
     name: Mutation (own shell main and hand-over)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -408,6 +408,8 @@ jobs:
         run: node scripts/mutation/anchor-async.mjs "$PWD"
       - name: The native dialog (OS-3.2b)
         run: node scripts/mutation/os-3-2b.mjs "$PWD"
+      - name: The renderer's daemon client and the connect budget (OS-3.2b)
+        run: node scripts/mutation/os-3-2b-client.mjs "$PWD"
       - name: The project actions, host side (OS-3b)
         run: node scripts/mutation/os-3b.mjs "$PWD"
       - name: The project actions, main side (OS-3b)

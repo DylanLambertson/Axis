@@ -174,7 +174,8 @@ export class WindowRegistry {
   checkAppSender(sender: AppSender): number | AppSenderRefusal {
     const entry = this.byWebContents(sender.webContentsId);
     if (entry === undefined) return "not_app_window";
-    if (typeof sender.frameUrl !== "string" || withoutFragment(sender.frameUrl) !== entry.appUrl) return "bad_frame";
+    const frameUrl: unknown = sender.frameUrl; // read once: a getter cannot answer two different URLs
+    if (typeof frameUrl !== "string" || withoutFragment(frameUrl) !== entry.appUrl) return "bad_frame";
     if (sender.isMainFrame !== true) return "not_main_frame";
     if (sender.destroyed !== false) return "destroyed";
     const st = this.#state.get(entry.id);

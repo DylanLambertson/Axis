@@ -24,7 +24,7 @@ test("each status, from shown and from hidden", () => {
   }
 });
 
-test("a reconnect loop does not blink: hidden through connecting and down, back on ready only", () => {
+test("a reconnect loop does not blink: hidden through connecting and down, back on ready or degraded, never on connecting", () => {
   let shown = true;
   const seen: boolean[] = [];
   for (const s of ["connecting", "ready", "connecting", "down", "connecting", "down", "connecting", "degraded", "ready", "degraded"] as const) {

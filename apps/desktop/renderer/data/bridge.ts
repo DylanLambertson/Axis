@@ -10,11 +10,16 @@
 // - Project actions (OS-9): main's answer is read strictly by @axis/shell-core's client (readOwnProjectAnswer); nothing here
 //   reads or shows its text.
 // - The daemon connection (OS-3.2b): `preloadDaemonClient` returns the shell's reconnecting client and nothing else. Each
-//   attempt asks main for a port with a fresh nonce (16 random bytes, hex), one attempt at a time; main's answer is accepted
+//   attempt asks main for a port with a fresh nonce (16 random bytes, hex), one attempt at a time (from the ask to main's
+//   answer; the protocol's hello over the port then runs within the reconnecting client's welcome bound); main's answer is accepted
 //   once, for that nonce only, with exactly one port, and read through own data only. A refusal is its closed reason
 //   (`stopped_<reason>` says why the service stopped); no answer within the welcome bound is a failed attempt (main drops a
 //   stale document's connect silently). The port is wrapped here and the wrapper never hands it out; the renderer port client
 //   speaks the protocol over it. Its close (a reload, a crash, a daemon restart: main's window.gone) reconnects.
+//
+// The preload re-posts main's connect answer to the whole page (window.postMessage with the port): every `message` listener in
+// the page sees it, in whatever order, as it could call window.axis.connect itself and get its own port. That is no new
+// exposure (RR-112: a script in the page is trusted code), and it is why this file closes every port that is not its own.
 //
 // What this is NOT: a security boundary. The preload exposes its functions to every script in the page and checks nothing
 // itself (main checks the sender, the payload, one action per window and the bound id, and draws every dialog), so a script
@@ -135,8 +140,8 @@ const connectNonce = (): string => Array.from(crypto.getRandomValues(new Uint8Ar
 /** The reasons main may give, as the reconnecting client reads them (anything else is a plain refusal). */
 const REASON = /^[a-z_]{1,40}$/;
 
-/** The DOM port as the four calls the client makes; the port object never leaves this closure. */
-function wrapPort(port: MessagePort): IAxisRendererPort {
+/** The DOM port as the four calls the client makes; the port object never leaves this closure. Exported for the bridge's tests. */
+export function wrapPort(port: MessagePort): IAxisRendererPort {
   const messages = new Set<(data: unknown) => void>();
   const closes = new Set<() => void>();
   let closed = false;

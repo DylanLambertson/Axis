@@ -279,6 +279,8 @@ The contract is agreed with the N0c work before slice 3.3 is coded, and it depen
 | The packaging fuses and the launch test (G-28) | OS-21 |
 | Stripping the smoke hooks from packaged builds | Done in OS-3.2b (smoke-only bundle) |
 | Monaco's Trusted Types policy for its workers | OS-18 |
+| Pushed `axis.events` frames on the renderer's daemon port: the OS-3.2b port client asks for no subscription and counts any other frame as dropped (closing past 64 since a good answer), so the events slice reads them first | the events slice |
+| The terminal port's answer (`axis:terminalPortResult`): the bridge closes every port on that channel today (main answers not_available); the terminal data broker reads it inside `bridge.ts` | DC-3b |
 | The openExternal rate limit and loopback flagging | after OS-3 |
 | The production renderer's daemon client: the connect path in `renderer/data/bridge.ts` (one window listener for both result channels, a fresh nonce per attempt, main's answer taken once with exactly one port, every other port closed), the zod-free `AxisRendererPortClient` over the port, the reconnecting client in `main.tsx`, the rail's module items following the connection, and the real-main client smoke | Done in OS-3.2b PR A |
 | The real-main click smoke for Add, Trust to run and Stop trusting through `main/projects-probe.ts`'s scripted dialog port (OS-9 clicks them against the development bundle's fake main only) | OS-3.2b PR C |
