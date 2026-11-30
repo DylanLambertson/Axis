@@ -44,6 +44,12 @@ export const PLUGIN_DENY_METHODS: ReadonlySet<string> = new Set([
   "axis.review/1.complete",
   "axis.review/1.hunks",
   "axis.review/1.build",
+  // The discard methods (DC-4d): also under the axis.worktrees/ contract deny; named so the list stands on its own.
+  "axis.worktrees/1.discardHunks",
+  "axis.worktrees/1.restoreBackup",
+  "axis.worktrees/1.releaseBackup",
+  "axis.worktrees/1.discardOperations",
+  "axis.worktrees/1.discardOperation",
   "axis.messages/1.pause",
   "axis.messages/1.resume",
   "axis.messages/1.settings",
