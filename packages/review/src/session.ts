@@ -140,6 +140,9 @@ export class ReviewSession {
     if (parsed.hunks.length === 0) return fileLevel("no_content_change");
     // The proof that makes a partial accept safe: all hunks together must rebuild the new file exactly (design §4).
     const oldText = expectComplete(await git(["cat-file", "blob", f.oldOid]), "read a file version");
+    // The old side too: a REMOVED line whose bytes are not valid UTF-8 decodes to U+FFFD, and a partial accept (or a
+    // discard) that keeps it would write the replacement character, not the original bytes. Both sides must round-trip.
+    if (blobOid(oldText, f.oldOid.length) !== f.oldOid) return fileLevel("not_reproducible");
     const all = applyHunks(oldText, parsed.hunks, new Set(parsed.hunks.map((h) => h.index)));
     if (all === null || blobOid(all, f.newOid.length) !== f.newOid) return fileLevel("not_reproducible");
     return { kind: "hunks", hunks: parsed.hunks };
@@ -283,9 +286,9 @@ export class ReviewSession {
    * The file as it would be with the hunks `hunkIds` discarded and every other hunk kept (docs/design/discard-hunks.md
    * section 4): the complement `applyHunks(old, hunks, all minus S)`, by the applier `build` uses, never `build` itself, and
    * no decision of this review is read or changed. Only a modified regular text file with hunks, its mode unchanged:
-   * anything else is `not_hunk_discardable`. A cut hunk needs its id in `acknowledged` (`truncated_hunk`). The old side
-   * must hash back to its object id, as all hunks together must rebuild the new side: a removed line that did not decode
-   * exactly would otherwise come back wrong. Returns the complement's bytes; nothing is written.
+   * anything else is `not_hunk_discardable`. A cut hunk needs its id in `acknowledged` (`truncated_hunk`). Hunks exist only
+   * for a file whose two sides both round-trip (the load's self-check), so the complement is exact. Returns a fresh copy of
+   * the complement's bytes; nothing is written, to the work tree or to the object store.
    */
   discardPlan(path: string, hunkIds: readonly string[], options: { readonly acknowledged?: readonly string[] } = {}): Promise<{ readonly bytes: Uint8Array; readonly hunkCount: number }> {
     return mapUnexpected(async () => {
@@ -299,9 +302,10 @@ export class ReviewSession {
       const ids = new Set(hunkIds);
       if (ids.size === 0 || ids.size !== hunkIds.length) throw invalid("name each hunk to discard once");
       const acked = new Set(options.acknowledged ?? []);
+      const byId = new Map(loaded.hunks.map((h) => [hunkId(h), h] as const));
       const discard = new Set<number>();
       for (const id of ids) {
-        const h = loaded.hunks.find((x) => hunkId(x) === id);
+        const h = byId.get(id);
         if (h === undefined) throw notFound("that hunk is not part of this review");
         if (hunkTruncated(h, this.#limits) && !acked.has(id)) {
           throw denied("a line of this hunk is longer than the view shows; discard it only after acknowledging that", "truncated_hunk");
@@ -309,12 +313,11 @@ export class ReviewSession {
         discard.add(h.index);
       }
       const oldText = expectComplete(await this.#git(["cat-file", "blob", f.oldOid]), "read a file version");
-      if (blobOid(oldText, f.oldOid.length) !== f.oldOid) throw conflict("the original text does not read back exactly", "not_hunk_discardable");
       const kept = new Set(loaded.hunks.filter((h) => !discard.has(h.index)).map((h) => h.index));
       const text = applyHunks(oldText, loaded.hunks, kept);
       if (text === null) throw conflict("the hunks do not apply to the original text", "not_hunk_discardable");
-      const bytes = Buffer.from(text, "utf8");
-      return { bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length), hunkCount: discard.size };
+      // A fresh array of its own: never a view over Node's shared buffer pool.
+      return { bytes: new TextEncoder().encode(text), hunkCount: discard.size };
     });
   }
 

@@ -36,7 +36,10 @@ export interface ResolvedSelection {
 }
 
 /**
- * Opens a round and resolves `selection` in it, or throws the closed refusal. `refuse` maps a core refusal to the calling
+ * Opens a round and resolves `selection` in it, or throws the closed refusal. The caller has already parsed the request
+ * with its method's schema (`reviewBuildRequestSchema`, `discardHunksRequestSchema`): this function relies on it and
+ * does not repeat it, so on its own it would take an empty selection, a file or hunk id twice, or an acknowledgement of a
+ * hunk not selected. `refuse` maps a core refusal to the calling
  * method's reasons (`mapRefusal` with its schema). A request cancelled while the round was read answers `E_CANCELLED`.
  */
 export async function resolveSelection(

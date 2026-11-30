@@ -74,11 +74,14 @@ test("build and the shared resolver give the same answer for every selection of 
     ["a cut hunk not acknowledged", head, [hunk(cut, [cutId])], [false, "E_CONFLICT", "truncated_hunk"]],
     ["a file offered whole, by hunk ids", head, [hunk(bin, [other])], [false, "E_INVALID_ARGUMENT", "no_hunks"]],
     ["an unusable path", head, [{ fileId: odd.fileId, versionId: odd.versionId, whole: true }], [false, "E_CONFLICT", "unsafe_path"]],
+    // The order: HEAD is compared before any file is located, checked or loaded.
+    ["HEAD moved, and an unusable path", "f".repeat(head.length), [{ fileId: odd.fileId, versionId: odd.versionId, whole: true }], [false, "E_CONFLICT", "head_moved"]],
+    ["HEAD moved, and a cut hunk not acknowledged", "f".repeat(head.length), [hunk(cut, [cutId])], [false, "E_CONFLICT", "head_moved"]],
   ];
   for (const [label, h, selection, expected] of table) {
     const resolved = await viaResolver(r, h, selection);
     const built = await viaBuild(user, r, h, selection);
-    assert.deepEqual(resolved, built, `${label}: the resolver answers as build`);
+    assert.deepEqual(resolved, expected, `${label}: the resolver's own answer`);
     assert.deepEqual(built, expected, `${label}: build's own answer`);
   }
   // The workspace's own branch not checked out: the last case, as it moves HEAD.
@@ -86,4 +89,48 @@ test("build and the shared resolver give the same answer for every selection of 
   const resolved = await viaResolver(r, head, [hunk(a, [aId])]);
   assert.deepEqual(resolved, await viaBuild(user, r, head, [hunk(a, [aId])]));
   assert.deepEqual(resolved, [false, "E_CONFLICT", "not_head"]);
+});
+
+test("the resolver: a journal that fails is E_INTERNAL, and a request cancelled while the round is read is E_CANCELLED", { skip: SKIP ?? false }, async (t) => {
+  const { r, user } = await setup(t);
+  const a = (await user.call("hunks", { workspaceId: r.workspaceId, fileId: await sha256("a.txt") })).result as { head: string; fileId: string; versionId: string; hunks: Array<{ id: string }> };
+  const selection = [{ fileId: a.fileId, versionId: a.versionId, hunkIds: [a.hunks[0]?.id as string] }];
+  const broken = { getWorkspace: (): never => { throw new Error("journal down"); } } as unknown as typeof r.journal;
+  const refuse = (e: unknown): never => mapRefusal(e, reviewBuildReasonSchema);
+  const outcome = async (p: Promise<unknown>): Promise<Outcome> => p.then(() => [true], (e: unknown) => [false, (e as DaemonError).code, (e as DaemonError).details?.["reason"]]);
+  assert.deepEqual(await outcome(resolveSelection({ review: r.review, journal: broken }, context(), { workspaceId: r.workspaceId, head: a.head, selection }, refuse)), [false, "E_INTERNAL", undefined]);
+  const ac = new AbortController();
+  const aborting = {
+    open: async (id: string, ctx: Parameters<typeof r.review.open>[1]) => {
+      const round = await r.review.open(id, ctx);
+      return { ...round, hunks: async (p: string) => {
+        ac.abort(); // cancelled while the selection is planned
+        return round.hunks(p);
+      } };
+    },
+  };
+  const ctx = { ...context(), signal: ac.signal } as HandlerContext;
+  assert.deepEqual(await outcome(resolveSelection({ review: aborting, journal: r.journal }, ctx, { workspaceId: r.workspaceId, head: a.head, selection }, refuse)), [false, "E_CANCELLED", undefined]);
+});
+
+test("the view bound: a file of exactly 200 hunks is offered and selectable by id; one of 201 is whole-only", { skip: SKIP ?? false }, async (t) => {
+  const r = await reviewRig();
+  t.after(() => r.cleanup());
+  // Seven unchanged lines, then (edited) one added line: each hunk is 3 + 1 + 3 = 7 lines, so 200 stay inside the reply's
+  // 1,500-line bound and only the 200-hunk bound decides.
+  const block = (n: number, i: number, edited: boolean): string => `${Array.from({ length: 7 }, (_, k) => `p${n}.${i}.${k}\n`).join("")}${edited ? `n${i}\n` : ""}`;
+  const file = (n: number, edited: boolean): string => Array.from({ length: n }, (_, i) => block(n, i, edited)).join("");
+  r.write("h200.txt", file(200, false));
+  r.write("h201.txt", file(201, false));
+  r.git("add", "-A");
+  r.git("commit", "-q", "-m", "hunks");
+  r.write("h200.txt", file(200, true));
+  r.write("h201.txt", file(201, true));
+  const user = await r.connect();
+  const view = async (p: string) => (await user.call("hunks", { workspaceId: r.workspaceId, fileId: await sha256(p) })).result as { head: string; fileId: string; versionId: string; hunks?: Array<{ id: string }>; fileLevelReason?: string };
+  const h200 = await view("h200.txt");
+  assert.equal(h200.hunks?.length, 200, `${h200.fileLevelReason}`);
+  assert.deepEqual(await viaResolver(r, h200.head, [{ fileId: h200.fileId, versionId: h200.versionId, hunkIds: [h200.hunks?.[0]?.id] }]), [true]);
+  const h201 = await view("h201.txt");
+  assert.equal(h201.fileLevelReason, "over_view_budget");
 });

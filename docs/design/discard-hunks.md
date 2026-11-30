@@ -95,10 +95,10 @@ A new review round per call, as `build`. Each check refuses the whole call befor
 
 1. **Head and branch:** `head_moved`, `not_head`.
 2. **Version:** `file_not_found`, `selection_stale`.
-3. **Kind:** a modified regular text file with hunks (`no_hunks` otherwise). `not_hunk_discardable` refuses:
-   - a rename, an add, a delete, a mode change or a type change;
-   - a symlink or a submodule;
-   - an unusable path or a content filter (`unsafe_path`, `filtered_path`).
+3. **Kind:** a modified regular text file with hunks. A file the review offers only whole (an add, a delete, a type
+   change, a symlink, a submodule, a binary or unreadable file) is `no_hunks`, as for `build`; one with hunks and a mode
+   change or a rename is `not_hunk_discardable`; an unusable path or a content filter is `unsafe_path` or
+   `filtered_path`.
 4. **Raw round trip:** `hash-object --no-filters` of the worktree file equals the round's `newOid`, else
    `unsupported_conversion` (`core.autocrlf`, `eol`, `ident`, `working-tree-encoding`).
 5. **Acknowledgement:** every selected `truncated` hunk is in `acknowledgedHunkIds`, else `truncated_hunk` (section 6).
