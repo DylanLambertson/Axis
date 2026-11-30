@@ -126,6 +126,9 @@ jobs:
       - name: The discard's file system (DC-4e)
         run: node scripts/mutation/dc-4e-fs.mjs "$PWD"
 
+      - name: The discard handler and its recovery reads (DC-4e)
+        run: node scripts/mutation/dc-4e-handler.mjs "$PWD"
+
       - name: The daemon's effect-possible flag
         run: node scripts/mutation/daemon-effect-possible.mjs "$PWD"
 
