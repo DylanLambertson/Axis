@@ -113,6 +113,27 @@ node-pty's own loader (`lib/utils.js`) SEARCHES `build/Release`, `build/Debug` a
   The application tree is not authenticated as a whole by this list. Those cases are part of RR-111.
 - The same tree is unpacked from `app.asar` in packaged builds (`asarUnpack`, OS-21).
 
+**The loader as built (P4).** `apps/desktop/pty/native-loader.ts`, used only by the pty entry. It runs at the first spawn, and only in a build with `__AXIS_NATIVE_TERMINAL__` on. While that is off (every build until P6), the pty entry's spawn is the old refusal function, and the loader's code is not in the bundle at all (a test checks the metafile and the text). The pty entry is now built with syntax minification (it removes the off branch), so the rest of that bundle's bytes differ from before: only its spawn is the same. P6 flips it, and P6 needs the owner's acceptance of RR-111 and a second reviewer's pass.
+- **The list:** taken at build time from the manifest alone (`nativeList` in `scripts/native-stage.mjs`), never from the attestations, which are a record. Exactly one promoted entry at the fixed table's path gives the list; anything else bundles an empty list, which refuses. A CI test keeps every promoted Linux hash in step with its committed attestation.
+- **Before anything loads:**
+  - the platform must be in the fixed table (linux-x64);
+  - the root must be absolute and its own realpath;
+  - the WHOLE tree is walked with lstat. Any entry that is not a listed file or one of their directories refuses: an extra candidate under any name or case, a link, a device;
+  - every directory and file must be owned by this uid or by root (an installed tree), and not writable by group or other;
+  - every directory above the root, up to `/`, must be owned by this uid or by root, and not writable by group or other unless it is sticky (as `/tmp` is: nobody but an entry's owner can rename or remove it). DECISION (2026-11-29): the owner may be root as well as this uid, because an installed package is root-owned, and root can replace anything anyway;
+  - each listed file is opened with O_NOFOLLOW, and the opened descriptor is fstat'ed: the same inode lstat saw, a regular file of bounded size with exactly one link. It is hashed from that descriptor against the list.
+- **The load:** only then `createRequire(<root>/package.json)("./lib/index.js")`. The staged `lib/utils.js` is ours (`apps/desktop/native/node-pty-utils.js`, its hash in the manifest; upstream's copy must still match its pinned `upstreamSha256` at staging). It loads exactly `build/Release/pty.node`, and refuses every other name (the Windows callers' `conpty`, `conpty_console_list` and `winpty`) and every other platform.
+- **Failure:** any refusal or throw (EACCES included) is cached. Every later spawn gets the same closed message whatever the cause, so there is no oracle between causes. One closed line, `native terminal backend unavailable`, goes to stderr, once. There is no retry in v1: the next pty process (an app restart, or "Restart terminals") evaluates again.
+- **Not defended against** (the stated limits above, unchanged): a same-user swap between the hash and the load, a replaced entry and list, and an approved malicious binary. There is no cheap way to close the swap: the load goes through `require` by path, not through the verified descriptor.
+- **What the no-oracle rule does not cover:**
+  - a failure after the native module was loaded (the package's `spawn` missing) leaves that module loaded, with its initialisation run;
+  - the first spawn's latency differs by cause (a refused list returns at once, a hash mismatch after reading the files), a timing signal outside the one-message rule.
+- **Packaging and build notes:**
+  - a root inside an `.asar` archive refuses: Electron's fs answers made-up stats there and redirects the native load to `app.asar.unpacked`. OS-21 passes the unpacked path, read through plain fs;
+  - the ancestor rule means a tree built under a group-writable directory (a umask of 002, for example) refuses at run time. That fails closed, and P5's load test builds under a umask of 022. The same holds for a root-owned group-writable ancestor (an old Debian `/usr/local`, a WSL `/mnt/c`): refused, and OS-21's install location must not be under one;
+  - `pty.node`'s own dynamic links (its `DT_NEEDED` libraries and any RPATH or RUNPATH) resolve outside the checked tree. P5 asserts that the promoted binary has no RPATH or RUNPATH and needs only system libraries.
+- **darwin:** the `spawn-helper` check before each spawn is left to OS-21, with the macOS row of §8. In v1 the table has no darwin entry, so darwin refuses (`spawn_failed`), and Windows refuses as before.
+
 **When it loads:** lazily, at the FIRST terminal spawn, never at the pty process's start. The signal guard is installed long before. git and forge execution, which the same process serves, never touch it.
 
 **Failure states.** The closed reason is the existing `spawn_failed`; no loader path, file name or error text is ever sent or logged beyond a closed event:
@@ -153,7 +174,7 @@ It cross-references RR-2 (escaped process groups) and RR-99 (a terminal's workin
 | Platform | Artifact validation | Native load | Usable terminals in v1 |
 |---|---|---|---|
 | Linux x64 | The build manifest and staging test | The load test in CI (§9) | Yes, once §9 passes |
-| macOS arm64 / x64 | The manifest hash of each prebuild file | [unverified] until OS-21's jobs | Not until OS-21 proves the spawn-helper, session and fd behaviour on the real platform |
+| macOS arm64 / x64 | The manifest hash of each prebuild file | No in v1: the loader's table has no darwin entry (`spawn_failed`); OS-21 adds it, with the spawn-helper check before each spawn, and installs where no ancestor is group- or other-writable | Not until OS-21 proves the spawn-helper, session and fd behaviour on the real platform |
 | Windows | Nothing staged | No | **No.** `createNodePtySpawn` keeps refusing win32 and `daemon-host/src/terminals/shell.ts` returns no shell (`spawn_failed` / `shell_unavailable`). Enabling it needs a separately reviewed job-object and liveness design, shell selection, a repin past PR 922 (§3), and its own ticket |
 
 ## 9. Tests and conformance gates
