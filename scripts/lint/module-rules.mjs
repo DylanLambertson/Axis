@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // OS-20 part 2, the module pins of shell-modules.md section 11, on the TypeScript syntax tree:
-// - module imports: a module package's files import only @axis/shell-sdk, @axis/ui, @axis/ui-editor, @axis/protocol as types
-//   and their own files (its tests also node:*); never @axis/shell-core, another module, the preload, electron or anything else;
+// - module imports: a module package's files import only @axis/shell-sdk, @axis/ui, @axis/ui-editor, react, @axis/protocol as
+//   types and their own files (its tests also node:*); never @axis/shell-core, another module, react-dom, the preload, electron
+//   or anything else;
 // - the manifest file: a type-only import of @axis/shell-sdk and one `export const manifest` of plain data, nothing else, so
 //   its import graph cannot pull the module's code into the initial chunk and the manifest can be read without running code;
 // - daemon pairs: every `.request` in a module is called with two literals, and the pairs equal the manifest's
@@ -17,7 +18,12 @@ import ts from "typescript6";
 import { collector, keyOf, literal, parse, unwrap } from "./renderer-ast.mjs";
 
 export const MODULE_PACKAGE = /^module-[a-z][a-z0-9-]{0,30}$/;
-export const MODULE_IMPORTS = Object.freeze(["@axis/shell-sdk", "@axis/ui", "@axis/ui-editor"]);
+/**
+ * What a module may import, exactly: the module SDK, the UI packages and `react` (a module's views are React components).
+ * Not `react-dom` or any other package. The JSX transform (`jsx: react-jsx`) also emits imports of `react/jsx-runtime` in a
+ * module's compiled output, which the bundler resolves; no source names it, so it is not on this list.
+ */
+export const MODULE_IMPORTS = Object.freeze(["@axis/shell-sdk", "@axis/ui", "@axis/ui-editor", "react"]);
 export const TYPE_ONLY_IMPORTS = Object.freeze(["@axis/protocol"]);
 export const MODULE_TABLE = "apps/desktop/renderer/modules.ts";
 

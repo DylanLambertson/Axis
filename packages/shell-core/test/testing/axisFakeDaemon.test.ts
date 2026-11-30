@@ -20,6 +20,8 @@ const PARAMS: Record<string, Record<string, unknown>> = {
 	'axis.approvals/1 pending': {},
 	'axis.attention/1 summary': { projectId: 'proj-billing' },
 	'axis.agents/1 list': { projectId: 'proj-billing' },
+	'axis.files/1 list': { target: { workspaceId: 'ws-proration' }, path: '' },
+	'axis.files/1 read': { target: { workspaceId: 'ws-proration' }, path: 'README.md' },
 };
 
 const code = async (p: Promise<unknown>): Promise<string> => {

@@ -38,7 +38,7 @@ export function signalName(signal: number | undefined): string | null {
 }
 
 /**
- * node-pty 1.2 queues every `write` in `_writeStream._writeQueue` (`{ buffer, offset }` entries) with no bound and no completion
+ * node-pty (1.1, the pinned version, and 1.2) queues every `write` in `_writeStream._writeQueue` (`{ buffer, offset }` entries) with no bound and no completion
  * signal. This reads that private queue; the shape is pinned by the opt-in test against Code OSS's own copy
  * (`test/code-oss/node-pty-real.test.mjs`). Any other shape returns undefined here (the spawn then fails) or Infinity later.
  */

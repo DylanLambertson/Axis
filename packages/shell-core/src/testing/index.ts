@@ -4,3 +4,4 @@
 export { AxisFakeDaemonClient, type IAxisFakeCall, type IAxisFakeOptions } from './axisFakeDaemon.js';
 export { AXIS_FAKE_SCENARIOS, CAPPED_SCENARIO, DEMO_SCENARIO, EMPTY_SCENARIO, HOSTILE_TEXT_SCENARIO, type AxisFakeReply, type AxisFakeScenario } from './axisFakeScenarios.js';
 export { AXIS_FAKE_PROJECT_OUTCOMES, AxisFakeProjectBridge } from './axisFakeProjectBridge.js';
+export { AXIS_FAKE_CONTRACTS_WITHOUT_FILES, AXIS_FAKE_FILES_PAGE, AXIS_FAKE_HOSTILE_NAME } from './axisFakeFiles.js';

@@ -12,6 +12,7 @@
     { "path": "packages/git-ops" },
     { "path": "packages/git-snapshot" },
     { "path": "packages/journal" },
+    { "path": "packages/module-files" },
     { "path": "packages/protocol" },
     { "path": "packages/providers" },
     { "path": "packages/pty-policy" },
