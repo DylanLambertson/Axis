@@ -27,6 +27,7 @@ function rig(files: RoundFile[], over: { hunks?: (p: string) => RoundHunk[] | st
     head: HEAD, branch: over.branch === undefined ? "axis/feat" : over.branch, files, skipped: [], skippedCount: 0,
     hasCutLines: async (p) => over.cut?.(p) ?? false,
     readNewBlob: async () => { throw new Error("not read"); },
+    discardPlan: async () => { throw new Error("not planned"); },
     accept: (p, o) => void seen.accepted.push([p, null, o.acceptTruncated]),
     hunks: async (p) => {
       const h = over.hunks?.(p) ?? [hunk(0), hunk(1)];

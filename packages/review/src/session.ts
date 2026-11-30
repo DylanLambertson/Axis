@@ -280,6 +280,45 @@ export class ReviewSession {
   }
 
   /**
+   * The file as it would be with the hunks `hunkIds` discarded and every other hunk kept (docs/design/discard-hunks.md
+   * section 4): the complement `applyHunks(old, hunks, all minus S)`, by the applier `build` uses, never `build` itself, and
+   * no decision of this review is read or changed. Only a modified regular text file with hunks, its mode unchanged:
+   * anything else is `not_hunk_discardable`. A cut hunk needs its id in `acknowledged` (`truncated_hunk`). The old side
+   * must hash back to its object id, as all hunks together must rebuild the new side: a removed line that did not decode
+   * exactly would otherwise come back wrong. Returns the complement's bytes; nothing is written.
+   */
+  discardPlan(path: string, hunkIds: readonly string[], options: { readonly acknowledged?: readonly string[] } = {}): Promise<{ readonly bytes: Uint8Array; readonly hunkCount: number }> {
+    return mapUnexpected(async () => {
+      const f = this.#acceptable(path);
+      const regular = /^100(?:644|755)$/;
+      if (f.status !== "M" || f.kind !== "text" || f.oldMode !== f.newMode || !regular.test(f.newMode)) {
+        throw conflict("only a modified text file, its mode unchanged, can have hunks discarded", "not_hunk_discardable");
+      }
+      const loaded = await this.#load(f);
+      if (loaded.kind !== "hunks") throw invalid("this file offers only a whole-file decision", "no_hunks");
+      const ids = new Set(hunkIds);
+      if (ids.size === 0 || ids.size !== hunkIds.length) throw invalid("name each hunk to discard once");
+      const acked = new Set(options.acknowledged ?? []);
+      const discard = new Set<number>();
+      for (const id of ids) {
+        const h = loaded.hunks.find((x) => hunkId(x) === id);
+        if (h === undefined) throw notFound("that hunk is not part of this review");
+        if (hunkTruncated(h, this.#limits) && !acked.has(id)) {
+          throw denied("a line of this hunk is longer than the view shows; discard it only after acknowledging that", "truncated_hunk");
+        }
+        discard.add(h.index);
+      }
+      const oldText = expectComplete(await this.#git(["cat-file", "blob", f.oldOid]), "read a file version");
+      if (blobOid(oldText, f.oldOid.length) !== f.oldOid) throw conflict("the original text does not read back exactly", "not_hunk_discardable");
+      const kept = new Set(loaded.hunks.filter((h) => !discard.has(h.index)).map((h) => h.index));
+      const text = applyHunks(oldText, loaded.hunks, kept);
+      if (text === null) throw conflict("the hunks do not apply to the original text", "not_hunk_discardable");
+      const bytes = Buffer.from(text, "utf8");
+      return { bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length), hunkCount: discard.size };
+    });
+  }
+
+  /**
    * Builds the reviewed tree from the decisions as they are now (a later decision does not affect this call) and returns the
    * binding. Requires HEAD to be the commit the review is against: a review against an older base is for looking, not for
    * committing. Objects are written; the worktree, index and refs are not touched.

@@ -91,6 +91,12 @@ export interface ReviewRound {
   acceptHunk(path: string, hunkId: string, options: { readonly acceptTruncated: boolean }): void;
   /** Builds the reviewed tree from what was accepted. Refuses (`ReviewRefusal`) for anything the review would not commit. */
   build(): Promise<BuiltTree>;
+  /**
+   * The file with the hunks `hunkIds` discarded and every other hunk kept (`ReviewSession.discardPlan`): its bytes, nothing
+   * written, no decision of the round changed. Refuses `not_hunk_discardable`, `no_hunks`, `truncated_hunk` (a cut hunk not
+   * in `acknowledged`), `unsafe_path` and `filtered_path`.
+   */
+  discardPlan(path: string, hunkIds: readonly string[], options: { readonly acknowledged?: readonly string[] }): Promise<{ readonly bytes: Uint8Array; readonly hunkCount: number }>;
 }
 
 /** The failure of a review, as plain data: an error code of the closed set and an optional closed `reason`. */

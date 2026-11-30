@@ -101,6 +101,7 @@ export function createReviewService(deps: ReviewBindingDeps): ReviewService {
           skippedCount: session.skippedCount,
           hasCutLines: (path) => guarded(() => session.hasCutLines(path)),
           readNewBlob: (path, bound) => guarded(() => session.readNewBlob(path, bound)),
+          discardPlan: (path, hunkIds, options) => guarded(() => session.discardPlan(path, hunkIds, options)),
           accept: (path, options) => {
             try {
               session.acceptFile(path, options.acceptTruncated ? { acceptTruncated: true } : {});
