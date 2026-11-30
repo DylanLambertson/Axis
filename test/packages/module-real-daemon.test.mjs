@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // OS-3.2b: a module's calls on the REAL daemon host, through the product's chain (module-real-daemon-rig.mjs):
+// - a module that loops request and abort is held to its own message budget, and the daemon's flood guard is never reached:
+//   the connection stays, other modules and the shell's own calls go on;
 // - per-call cancel: more than 64 cancels, each one cancel frame on the wire, sent before the module's rejection; the slot
 //   is free at once (a full burst right after is served); the daemon's late answers are expected, not dropped strays (the
 //   connection stays the same one and keeps serving);
@@ -67,9 +69,9 @@ test("per-call cancel, Busy, the files module and another workspace, on the real
         // Each batch's late answers arrive before the next batch (while 64 are still expected a new call is busy by design;
         // the port client's unit tests cover a burst that outruns the answers).
         await until(() => calls.every((x) => answersFor(w, x.id) >= 1), 10_000, "the batch's late answers");
-        // Paced under the daemon's flood guard (100 messages a second, a burst of 200; past 50 violations it closes the
-        // connection): each batch is 32 messages (16 requests, 16 cancels).
-        await new Promise((r) => setTimeout(r, 400));
+        // Paced within the message budgets (axisRateBudget.ts: 20 a second per module, 80 per connection, two per call):
+        // each batch is 32 messages, 8 from each of the 4 modules.
+        await new Promise((r) => setTimeout(r, 500));
       }
       assert.equal(ids.length, 320);
       assert.ok(order.every(Boolean), "each cancel frame was on the wire when the module saw E_CANCELLED");
@@ -80,6 +82,29 @@ test("per-call cancel, Busy, the files module and another workspace, on the real
       assert.equal(c.wires.length, 1, "the same connection throughout: no late answer counted as a stray");
       const again = c.contexts.slice(0, 4).flatMap((x) => [0, 1, 2, 3].map(() => code(list(x))));
       assert.deepEqual(await Promise.all(again), new Array(16).fill("ok"), "once the daemon has ended them, a full burst is served");
+    });
+
+    await t.test("a module looping request and abort is held to its own budget: the connection stays, others and the shell go on", async () => {
+      await new Promise((r) => setTimeout(r, 2_500)); // the budgets refill after the case above
+      const loop = c.contexts[4];
+      const codes = [];
+      const mark = requests(w).length;
+      const started = Date.now();
+      for (let i = 0; i < 300; i++) {
+        const ac = new AbortController();
+        const p = list(loop, ac.signal);
+        ac.abort();
+        codes.push(await code(p));
+      }
+      const seconds = (Date.now() - started) / 1000;
+      const sentNow = requests(w).length - mark;
+      assert.ok(sentNow >= 20 && sentNow <= 20 + Math.ceil(seconds * 10) + 1, `${sentNow} sent in ${seconds} s: the burst of 20, then 10 a second`);
+      assert.ok(codes.every((x) => x === "E_CANCELLED"), "an aborted call is E_CANCELLED to the module, sent or not");
+      const busy = await code(list(loop));
+      assert.equal(busy, "E_BACKPRESSURE", "and its next call is its own Busy");
+      assert.equal(await code(list(ctx)), "ok", "another module is untouched");
+      assert.equal(await c.client.request("axis.projects", "list", {}).then(() => "ok", (e) => e.code), "ok", "the shell's own call goes");
+      assert.equal(c.wires.length, 1, "the daemon never closed the connection");
     });
 
     await t.test("Busy: a module's 5th call and the connection's 17th are the closed Busy text; nothing is sent for them", async () => {

@@ -7,6 +7,7 @@ import { suite, test } from 'node:test';
 import { AxisDaemonCallError } from '../../src/daemon/axisDaemonClient.js';
 import { AXIS_FILES_TEXT_BYTES, readFilesList, readFilesRead, readFilesStat } from '../../src/daemon/axisFilesReplies.js';
 import { AXIS_MODULE_IN_FLIGHT, AXIS_MODULE_PAIRS, createModuleSend } from '../../src/daemon/axisModuleSend.js';
+import { AXIS_MESSAGES_PER_CALL, AXIS_MODULE_MESSAGE_BURST, AXIS_MODULE_MESSAGES_PER_SECOND } from '../../src/daemon/axisRateBudget.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../testing.js';
 import { FakeDaemonClient } from './axisDaemonFixtures.js';
 
@@ -134,6 +135,47 @@ suite('Axis module send (OS-14a)', () => {
 			x.release();
 		}
 		await Promise.all([...rest, fifth]);
+		c.dispose();
+	});
+
+	test('a module\'s message budget: a request/abort loop stops at 20 calls (40 messages) then 10 a second; another module is untouched', async () => {
+		assert.deepStrictEqual([AXIS_MESSAGES_PER_CALL, AXIS_MODULE_MESSAGES_PER_SECOND, AXIS_MODULE_MESSAGE_BURST], [2, 20, 40]);
+		const c = client();
+		let requests = 0;
+		(c as { request: unknown }).request = (_c: never, _m: string, _p: object, t: { onCancellationRequested(l: () => void): { dispose(): void } }) =>
+			new Promise((_resolve, reject) => {
+				requests++;
+				const sub = t.onCancellationRequested(() => (sub.dispose(), reject(new AxisDaemonCallError('E_CANCELLED'))));
+			});
+		const clock = { t: 5_000 };
+		const looping = createModuleSend(c, ALL, { now: () => clock.t });
+		const other = createModuleSend(c, ALL, { now: () => clock.t });
+		const loop = async (n: number) => {
+			const codes: string[] = [];
+			for (let i = 0; i < n; i++) {
+				const ctl = new AbortController();
+				const p = looping('axis.files/1', 'list', { target, path: '' }, ctl.signal);
+				ctl.abort();
+				const r = await p;
+				codes.push(r.ok ? 'ok' : r.code);
+			}
+			return codes;
+		};
+		const first = await loop(30);
+		assert.strictEqual(first.filter(x => x === 'E_CANCELLED').length, 20, 'the burst');
+		assert.ok(first.slice(20).every(x => x === 'E_BACKPRESSURE'));
+		assert.strictEqual(requests, 20, 'nothing sent past it');
+		const ctl = new AbortController();
+		const theirs = other('axis.files/1', 'list', { target, path: '' }, ctl.signal);
+		ctl.abort();
+		assert.deepStrictEqual(await theirs, { ok: false, code: 'E_CANCELLED' }, 'another module has its own budget');
+		clock.t -= 1_000;
+		assert.deepStrictEqual(await loop(1), ['E_BACKPRESSURE'], 'a clock going back refills nothing');
+		clock.t += 1_000 + 500;
+		const half = await loop(10);
+		assert.strictEqual(half.filter(x => x === 'E_CANCELLED').length, 5, 'half a second refills 10 messages: 5 calls');
+		clock.t += 60_000;
+		assert.strictEqual((await loop(25)).filter(x => x === 'E_CANCELLED').length, 20, 'refilled to the burst, not past it');
 		c.dispose();
 	});
 

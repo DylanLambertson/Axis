@@ -27,8 +27,11 @@
 //   forever (a good answer resets the count, so strays spread over a long healthy session never add up). A pushed event frame
 //   (axis.events) is not expected: this client asks for no subscription; the events slice must read them before this count. A malformed frame naming a waiting call fails that call `invalid_reply`.
 // - A call to a contract the welcome did not select is `E_VERSION_UNSUPPORTED` and nothing is sent.
+// - The connection's message budget (axisRateBudget.ts: 80 a second, a burst of 150, two per call) keeps it under the
+//   daemon's flood guard; past it a call is `E_BACKPRESSURE` and nothing is sent.
 
 import { toCallErrorCode, type AxisCallErrorCode } from './axisDaemonClient.js';
+import { AXIS_MESSAGES_PER_CALL, AXIS_PORT_MESSAGE_BURST, AXIS_PORT_MESSAGES_PER_SECOND, AxisRateBudget } from './axisRateBudget.js';
 import { wireDataCopy } from './axisWireData.js';
 import type { IAxisConnectedClient } from './axisDaemonReconnect.js';
 
@@ -44,6 +47,8 @@ export interface IAxisRendererPortOptions {
 	readonly contracts: ReadonlyArray<{ readonly id: string; readonly versions: readonly number[] }>;
 	readonly timers?: { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
 	readonly helloTimeoutMs?: number;
+	/** The clock the message budget refills by (axisRateBudget.ts): Date.now, or a fake in tests. */
+	readonly now?: () => number;
 }
 
 /** The protocol's frame bounds (packages/protocol/src/limits.ts; equal by test). */
@@ -200,10 +205,13 @@ export class AxisRendererPortClient implements IAxisConnectedClient {
 	#dropped = 0;
 	#closed = false;
 
-	private constructor(port: IAxisRendererPort, welcome: IAxisWelcome, timers: NonNullable<IAxisRendererPortOptions['timers']>) {
+	readonly #budget: AxisRateBudget;
+
+	private constructor(port: IAxisRendererPort, welcome: IAxisWelcome, timers: NonNullable<IAxisRendererPortOptions['timers']>, now: () => number) {
 		this.#port = port;
 		this.#welcome = welcome;
 		this.#timers = timers;
+		this.#budget = new AxisRateBudget(AXIS_PORT_MESSAGES_PER_SECOND, AXIS_PORT_MESSAGE_BURST, now);
 		this.#offs.push(port.onMessage(m => this.#receive(m)));
 		this.#offs.push(port.onClose(() => this.#shut()));
 	}
@@ -231,7 +239,7 @@ export class AxisRendererPortClient implements IAxisConnectedClient {
 					}
 					reject(outcome);
 				} else {
-					resolve(new AxisRendererPortClient(port, outcome, timers));
+					resolve(new AxisRendererPortClient(port, outcome, timers, options.now ?? Date.now));
 				}
 			};
 			const timer = timers.set(() => finish(new AxisPortError('E_TIMEOUT')), options.helloTimeoutMs ?? 10_000);
@@ -274,6 +282,10 @@ export class AxisRendererPortClient implements IAxisConnectedClient {
 		const { signal } = options;
 		if (signal?.aborted === true) {
 			return Promise.reject(new AxisPortError('E_CANCELLED'));
+		}
+		// The connection's message budget, last: only a call that will be sent spends it (its request and its one cancel).
+		if (!this.#budget.take(AXIS_MESSAGES_PER_CALL)) {
+			return Promise.reject(new AxisPortError('E_BACKPRESSURE'));
 		}
 		const id = `c${++this.#n}`;
 		return new Promise((resolve, reject) => {
