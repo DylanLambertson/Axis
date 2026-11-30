@@ -29,6 +29,20 @@ async function check(name, fn) {
     throw new ConformanceError(`FAILED check: ${name}: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
+/** After the spawn, every check runs and each failure is kept, so one run reports them all (the spawn itself stays fatal). */
+function softChecks() {
+  const failed = [];
+  return {
+    failed,
+    async soft(name, fn) {
+      try {
+        await check(name, fn);
+      } catch (e) {
+        failed.push(e.message);
+      }
+    },
+  };
+}
 const within = (ms, promise, what) =>
   Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what}: no answer within ${ms} ms`)), ms))]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -154,6 +168,7 @@ export async function run(electron, argv) {
       const own = nativeMappings(readFileSync("/proc/self/maps", "utf8"));
       if (own.length > 0) throw new Error(`the conformance main maps ${own.join(", ")}`);
     });
+    const { failed, soft } = softChecks();
     if (!expectLoad) {
       // The real loader refuses: the closed answer, at once the second time, one closed line, nothing mapped, still serving.
       for (const n of [1, 2]) {
@@ -176,31 +191,31 @@ export async function run(electron, argv) {
     } else {
       const { t: t1, session } = await check("spawn", open);
       await check("native-load", () => checkLoaded(readFileSync(`/proc/${child.pid}/maps`, "utf8"), tree.native, stage.inode));
-      await check("io", async () => {
+      await soft("io", async () => {
         const got = await t1.run("printf '%s-%s\\n' marker $((6*7))");
         if (got !== "marker-42") throw new Error(JSON.stringify(got));
       });
-      await check("resize", async () => {
+      await soft("resize", async () => {
         t1.handle.resize(100, 40);
         const got = await t1.run("stty size");
         if (got !== "40 100") throw new Error(JSON.stringify(got));
       });
-      await check("child-fds", async () => checkChildFds(await t1.run("ls -l /proc/self/fd")));
-      await check("no-network", () => {
+      await soft("child-fds", async () => checkChildFds(await t1.run("ls -l /proc/self/fd")));
+      await soft("no-network", () => {
         const fd = `/proc/${child.pid}/fd`;
         const targets = readdirSync(fd).map((n) => { try { return readlinkSync(join(fd, n)); } catch { return ""; } });
         const tables = ["tcp", "tcp6", "udp", "udp6", "raw", "raw6"].map((n) => { try { return readFileSync(`/proc/${child.pid}/net/${n}`, "utf8"); } catch { return "sl inode\n"; } });
         checkNoNetwork(targets, tables);
       });
-      await check("exit-code", async () => {
+      await soft("exit-code", async () => {
         t1.handle.write("exit 7\n");
         const e = await within(10_000, t1.exited, "exit");
         if (e.exitCode !== 7 || e.signal !== null) throw new Error(JSON.stringify(e));
       });
       void session;
       // The group: SIGTERM reaches a background child in the shell's group; SIGKILL ends the shell.
-      const { t: t2 } = await check("spawn-2", open);
-      await check("group-kill", async () => {
+      await soft("group-kill", async () => {
+        const { t: t2 } = await open();
         const bg = Number((await t2.run("set +m; sleep 300 </dev/null >/dev/null 2>&1 & echo $!")).trim());
         strays.push(bg);
         if (!(bg > 1) || gone(bg)) throw new Error(`no background child (${bg})`);
@@ -214,8 +229,8 @@ export async function run(electron, argv) {
       // The input meter: a terminal in raw mode whose process reads nothing (the shell exec'd into sleep) fills the line discipline
       // and the pty's buffers, so writes back up into node-pty's queue (canonical mode never pushes back: it overwrites its last
       // byte); the service refuses input once the measured queue passes its bound (1 MiB), which needs the 1.1.0 queue shape.
-      const { t: t3 } = await check("spawn-3", open);
-      await check("input-meter", async () => {
+      await soft("input-meter", async () => {
+        const { t: t3 } = await open();
         let refused = false;
         const raw = ctl.port2;
         raw.on("message", (ev) => { if (ev?.data?.t === "input-refused" && ev.data.term === t3.handle.terminalId) refused = true; });
@@ -232,14 +247,15 @@ export async function run(electron, argv) {
         await within(10_000, t3.exited, "exit");
       });
     }
-    await check("exec", async () => {
+    await soft("exec", async () => {
       const gitDir = execFileSync(git, ["rev-parse", "--absolute-git-dir"], { cwd: REPO, encoding: "utf8" }).trim();
       const r = await within(15_000, port.exec({ argv: [git, "rev-parse", "--show-toplevel"], cwd: REPO, env: {}, timeoutMs: 5000, maxOutput: 65_536, repo: { gitDir, workTree: REPO } }), "exec");
       if (r.code !== 0 || r.stdout.trim() !== REPO) throw new Error(JSON.stringify({ code: r.code, stdout: r.stdout }));
     });
-    await check("pty-process-alive", () => {
+    await soft("pty-process-alive", () => {
       if (exitCode !== undefined || gone(child.pid)) throw new Error(`the pty process exited (${exitCode})`);
     });
+    if (failed.length > 0) throw new ConformanceError(failed.join("\n"));
     return { tree: which, loaded: expectLoad, shells: shells.length, electron: process.versions.electron, modules: process.versions.modules };
   } finally {
     for (const pid of shells) { try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ } }

@@ -136,6 +136,8 @@ jobs:
             --stage "$RUNNER_TEMP/conformance/stage.json" --tree good --expect load
 
       - name: Level 1, the real loader refuses a tampered module and an extra candidate
+        # It runs even when the good tree failed (one run reports everything); the job still ends red from that step.
+        if: success() || failure()
         timeout-minutes: 3
         run: |
           set -euo pipefail
@@ -147,6 +149,8 @@ jobs:
           done
 
       - name: Level 1 is not vacuous, the tampered tree fails the load checks at spawn
+        # It runs even when the good tree failed (one run reports everything); the job still ends red from that step.
+        if: success() || failure()
         timeout-minutes: 3
         run: |
           set -uo pipefail
@@ -160,6 +164,8 @@ jobs:
           grep -q '^FAILED check: spawn: pty spawn failed: spawn_failed$' <<<"$out" || { echo "::error::it failed, but not at the spawn check"; exit 1; }
 
       - name: Level 2, node-pty on Electron's ABI through the real entry loader
+        # It runs even when the good tree failed (one run reports everything); the job still ends red from that step.
+        if: success() || failure()
         timeout-minutes: 3
         run: |
           set -euo pipefail

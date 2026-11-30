@@ -157,6 +157,11 @@ The shell shows a terminal that could not start, with no detail. Tests inject ea
 - **The shell:** the shell and cwd are chosen by DC-3a's selection; argv is exactly `[shell]`, with no login flag added. The shell's own startup files run as they would in any terminal.
 - **Resource defaults** (existing): 64 terminals per pty process, 8 plain terminals per workspace, 1 MiB / 8 MiB input bytes and 1024 / 8192 input entries, and output credits of 1 MiB high, 256 KiB low and 4 MiB hard. These are not CPU or rate quotas. A descendant that escapes its process group is outside them (the existing group-liveness residuals).
 
+**A FOUND DEFECT, RR-120 (open, BLOCKS P6).** The first real conformance run (run 46330195393, PR #794) showed the shell inside a terminal holding fds of the pty utility process: 30 (`anon_inode:inotify`), 32 (a socket) and 103 (Electron's `v8_context_snapshot.bin`), besides its 0, 1 and 2.
+- **Root cause:** node-pty 1.1.0's Linux path (`src/unix/pty.cc`) calls `forkpty`, then in the child only resets its signals, `chdir`s, sets its ids and calls `execvp`. Nothing closes the fds above 2, so every fd of the Electron utility process that is not close-on-exec reaches every shell and every program it runs. The macOS path uses `posix_spawn` with `POSIX_SPAWN_CLOEXEC_DEFAULT`, which closes them.
+- **Consequence:** the socket is very likely one end of the utility process's IPC. A terminal is meant to be a pty and nothing more, and the tier model assumes that.
+- **Fix:** a separate ticket before P6, chosen by a decision memo. The conformance check `child-fds` stays a hard failure until it passes.
+
 **RR-111 (pending owner acceptance):** the native terminal backend runs unconfined native code from a third-party package in a same-user process that sees terminal bytes. Workstream: terminals; ticket: OS-3p; gate: Phase 1a L17. Mitigations:
 - the pinned and verified inputs (§5);
 - the exclusive verified load (§6), within its stated limits;
@@ -222,6 +227,7 @@ It cross-references RR-2 (escaped process groups) and RR-99 (a terminal's workin
 
   For the tampered and extra trees it checks the closed `spawn_failed` twice, exactly one stderr line `native terminal backend unavailable`, no module mapped, the process alive, and exec working. A separate step runs the tampered tree with the load checks and must see it fail at the `spawn` check, so level 1 cannot pass vacuously.
 - **Level 2** (`conformance/abi.mjs`, `ELECTRON_RUN_AS_NODE=1`): node-pty through the real `entryLoader` only. It pins `_writeStream._writeQueue`, `createNodePtySpawn`'s pending counters and its group, and exit-code and signal reporting.
+- **The first real run** (run 46330195393): the stage passed (the expected hash, the pins); level 1 passed through the spawn, the native load (exactly the staged module, the verified inode), output and resize, so the loader's ancestor rule holds on the runner's temp directory and headless startup works. It then FAILED `child-fds` (RR-120, §7). The job stays red until that defect is fixed: it is advisory, and P6, which makes it required, cannot pass while it fails. Level 1 reports every check after the spawn, and the refusal, vacuity and level 2 steps run even when the good tree failed, so one run shows everything.
 - **Still open from the table above** (P6 or the tickets named there): the data-versus-control byte separation in the desktop smoke, revoke before kill, the late-spawn slot accounting, a restart keeping the instance's charges, the notices rows, and macOS (OS-21).
 - **Until P6:** the job is advisory. P6 makes it required, a branch protection change that is the owner's.
 

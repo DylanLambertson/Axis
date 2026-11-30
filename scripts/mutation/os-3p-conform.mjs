@@ -28,6 +28,7 @@ const M = [
   ["c", "a leaked fd accepted", 'if (JSON.stringify(rest.map((f) => f.fd).sort((a, b) => a - b)) !== "[0,1,2]" || ', "if ("],
   ["c", "fds on several terminals accepted", " || pts.size !== 1 || ", " || "],
   ["c", "fds on something else accepted", " || !/^\\/dev\\/pts\\/[0-9]+$/.test([...pts][0]))", ")"],
+  ["c", "an ls-quoted target kept quoted", '.replace(/^\'(.*)\'$/, "$1")', ""],
   ["c", "no listing fd accepted", 'if (own.length !== 1) fail("fds: no single listing fd");', ""],
   ["c", "not a group leader accepted", "if (s.pid !== s.pgrp || ", "if ("],
   ["c", "not a session leader accepted", " || s.pid !== s.session || ", " || "],

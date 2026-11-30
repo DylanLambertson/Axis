@@ -62,8 +62,10 @@ test("the fds a shell inside the terminal sees: exactly 0, 1 and 2 on one pts, p
   const l = (fd, to) => `lrwx------ 1 runner runner 64 Nov 29 10:00 ${fd} -> ${to}`;
   const good = ["total 0", l(0, "/dev/pts/3"), l(1, "/dev/pts/3"), l(2, "/dev/pts/3"), l(3, "/proc/4242/fd")].join("\n");
   assert.equal(checkChildFds(good), "/dev/pts/3");
+  assert.throws(() => checkChildFds(`${good}\n${l(32, "'socket:[17645]'")}`), fails(/32 -> socket:\[17645\]/), "the quotes are stripped from the reported target");
   for (const [what, listing] of [
     ["a leaked socket", `${good}\n${l(4, "socket:[123]")}`],
+    ["the leaks the first real run found (GNU ls quotes the socket)", `${good}\n${l(30, "anon_inode:inotify")}\n${l(32, "'socket:[17645]'")}\n${l(103, "/x/electron/dist/v8_context_snapshot.bin")}`],
     ["a leaked pipe", `${good}\n${l(9, "pipe:[77]")}`],
     ["another pts", good.replace("1 -> /dev/pts/3", "1 -> /dev/pts/9")],
     ["not a pts", good.replaceAll("/dev/pts/3", "/dev/null")],

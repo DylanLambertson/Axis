@@ -104,7 +104,8 @@ export function checkChildFds(listing) {
   const fds = [];
   for (const line of listing.split("\n")) {
     const m = /\s([0-9]+)\s+->\s+(\S.*)$/.exec(line.trim());
-    if (m !== null) fds.push({ fd: Number(m[1]), target: m[2] });
+    // GNU ls quotes a target holding shell metacharacters ('socket:[17645]').
+    if (m !== null) fds.push({ fd: Number(m[1]), target: m[2].replace(/^'(.*)'$/, "$1") });
   }
   const own = fds.filter((f) => /^\/proc\/[0-9]+\/fd$/.test(f.target));
   const rest = fds.filter((f) => !own.includes(f));
