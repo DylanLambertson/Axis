@@ -140,6 +140,9 @@ export class ReviewSession {
     if (parsed.hunks.length === 0) return fileLevel("no_content_change");
     // The proof that makes a partial accept safe: all hunks together must rebuild the new file exactly (design §4).
     const oldText = expectComplete(await git(["cat-file", "blob", f.oldOid]), "read a file version");
+    // The old side too: a REMOVED line whose bytes are not valid UTF-8 decodes to U+FFFD, and a partial accept (or a
+    // discard) that keeps it would write the replacement character, not the original bytes. Both sides must round-trip.
+    if (blobOid(oldText, f.oldOid.length) !== f.oldOid) return fileLevel("not_reproducible");
     const all = applyHunks(oldText, parsed.hunks, new Set(parsed.hunks.map((h) => h.index)));
     if (all === null || blobOid(all, f.newOid.length) !== f.newOid) return fileLevel("not_reproducible");
     return { kind: "hunks", hunks: parsed.hunks };
@@ -277,6 +280,45 @@ export class ReviewSession {
     const loaded = this.#loaded.get(path);
     const ids = loaded?.kind === "hunks" ? loaded.hunks.filter((h) => d.hunks.has(h.index)).map(hunkId) : [];
     return { state: "partial", hunks: ids };
+  }
+
+  /**
+   * The file as it would be with the hunks `hunkIds` discarded and every other hunk kept (docs/design/discard-hunks.md
+   * section 4): the complement `applyHunks(old, hunks, all minus S)`, by the applier `build` uses, never `build` itself, and
+   * no decision of this review is read or changed. Only a modified regular text file with hunks, its mode unchanged:
+   * anything else is `not_hunk_discardable`. A cut hunk needs its id in `acknowledged` (`truncated_hunk`). Hunks exist only
+   * for a file whose two sides both round-trip (the load's self-check), so the complement is exact. Returns a fresh copy of
+   * the complement's bytes; nothing is written, to the work tree or to the object store.
+   */
+  discardPlan(path: string, hunkIds: readonly string[], options: { readonly acknowledged?: readonly string[] } = {}): Promise<{ readonly bytes: Uint8Array; readonly hunkCount: number }> {
+    return mapUnexpected(async () => {
+      const f = this.#acceptable(path);
+      const regular = /^100(?:644|755)$/;
+      if (f.status !== "M" || f.kind !== "text" || f.oldMode !== f.newMode || !regular.test(f.newMode)) {
+        throw conflict("only a modified text file, its mode unchanged, can have hunks discarded", "not_hunk_discardable");
+      }
+      const loaded = await this.#load(f);
+      if (loaded.kind !== "hunks") throw invalid("this file offers only a whole-file decision", "no_hunks");
+      const ids = new Set(hunkIds);
+      if (ids.size === 0 || ids.size !== hunkIds.length) throw invalid("name each hunk to discard once");
+      const acked = new Set(options.acknowledged ?? []);
+      const byId = new Map(loaded.hunks.map((h) => [hunkId(h), h] as const));
+      const discard = new Set<number>();
+      for (const id of ids) {
+        const h = byId.get(id);
+        if (h === undefined) throw notFound("that hunk is not part of this review");
+        if (hunkTruncated(h, this.#limits) && !acked.has(id)) {
+          throw denied("a line of this hunk is longer than the view shows; discard it only after acknowledging that", "truncated_hunk");
+        }
+        discard.add(h.index);
+      }
+      const oldText = expectComplete(await this.#git(["cat-file", "blob", f.oldOid]), "read a file version");
+      const kept = new Set(loaded.hunks.filter((h) => !discard.has(h.index)).map((h) => h.index));
+      const text = applyHunks(oldText, loaded.hunks, kept);
+      if (text === null) throw conflict("the hunks do not apply to the original text", "not_hunk_discardable");
+      // A fresh array of its own: never a view over Node's shared buffer pool.
+      return { bytes: new TextEncoder().encode(text), hunkCount: discard.size };
+    });
   }
 
   /**

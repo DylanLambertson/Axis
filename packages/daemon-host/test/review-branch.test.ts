@@ -66,6 +66,7 @@ test("a request cancelled while the tree is built records nothing", { skip: SKIP
     files: [{ path: "a.txt", status: "A", kind: "text", oldMode: "000000", oldOid: "0".repeat(40), newMode: "100644", newOid: "b".repeat(40), unsafePath: false, protectedRules: [], warnings: [] }],
     hasCutLines: async () => false,
     readNewBlob: async () => { throw new Error("not read in this test"); },
+    discardPlan: async () => { throw new Error("not planned in this test"); },
     accept: () => undefined,
     hunks: async () => { throw new Error("not read in this test"); },
     acceptHunk: () => undefined,
@@ -164,7 +165,7 @@ test("a reply the contract would refuse is refused before anything is audited or
   const { r, user } = await setup(t, {
     review: () => ({
       open: async () => ({
-        head: "a".repeat(40), branch: "axis/feat", skippedCount: 0, skipped: [], files: [bad], hasCutLines: async () => false, readNewBlob: async () => { throw new Error("not read in this test"); }, accept: () => undefined,
+        head: "a".repeat(40), branch: "axis/feat", skippedCount: 0, skipped: [], files: [bad], hasCutLines: async () => false, readNewBlob: async () => { throw new Error("not read in this test"); }, discardPlan: async () => { throw new Error("not planned in this test"); }, accept: () => undefined,
         hunks: async () => { throw new Error("not read in this test"); }, acceptHunk: () => undefined,
         build: async () => ({ reviewedTree: "c".repeat(40), head: "a".repeat(40), branch: "axis/feat", handle: {} as never }),
       }),
