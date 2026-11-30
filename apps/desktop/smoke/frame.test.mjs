@@ -59,7 +59,14 @@ test("SF1, review 2 F1: the palette ignores composing (flag, keyCode 229, an ope
 
 test("SF4: the rail keeps exactly one tab stop through roving and route changes by hash and palette", async () => {
   const r = (await result()).rail;
-  const one = (stops, at, what) => assert.deepEqual(stops, [0, 1, 2, 3].map((i) => (i === at ? 0 : -1)), what);
+  // The rail is the four core items and the modules' items (OS-14a: the files module's "Files"); exactly one of them is a tab
+  // stop. The count comes from the page the probe saw, never a fixed number, and the core four are pinned in order.
+  assert.deepEqual(r.labels.slice(0, 4), ["Home", "Workspaces", "Agents", "Tasks"], `the core items, in order: ${r.labels}`);
+  assert.ok(r.labels.length >= 4, "and the modules' items after them");
+  const one = (stops, at, what) => {
+    assert.equal(stops.length, r.labels.length, `${what}: one stop value per rail item`);
+    assert.deepEqual(stops, stops.map((_, i) => (i === at ? 0 : -1)), what);
+  };
   one(r.roved.stops, 1, "ArrowDown moves the stop without navigating");
   assert.equal(r.roved.hash, "#/home");
   one(r.afterHash.stops, 3, "a hash change puts the one stop on the current page");

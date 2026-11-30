@@ -58,7 +58,7 @@ const M = [
   ["x", "X5 an empty result shown", 'return cut === "" ? DIALOG_TEXT_EMPTY : cut;', "return cut;"],
   ["x", "X6 separators kept", "\\p{Zl}\\p{Zp}", ""],
   ["x", "X6 lone surrogates kept", "\\p{Cs}", ""],
-  ["q", "Q1 the open dialog not aborted on close", "if (open !== undefined && this.#openWindow === codeWindowId)", "if (false)"],
+  ["q", "Q1 the open dialog not aborted on close", "if (open === undefined || this.#openWindow !== codeWindowId)", "if (true)"],
   ["q", "Q2 waiting entries kept", "for (const e of refused)\n            this.#answer(e, false, \"no_window\");", ""],
   ["q", "Q3 another window's entry refused", "return id === undefined || id === codeWindowId;", "return true;"],
   ["q", "Q4 a closed dialog answered twice", "if (this.#open !== entry)\n            return;", ""],
