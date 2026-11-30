@@ -38,8 +38,8 @@
     "file": "src/unix/pty.cc",
     "source": "apps/desktop/native/pty-close-fds.inc",
     "originalSha256": "5e1005d6bdcfbe97b486ee415419fe7adae99035047f07340fbad36419e0bae6",
-    "patchSha256": "8eef7dc4fa9bb280e533a4796cd717e8bf9bde18d273dfe825ce0a827148c734",
-    "patchedSha256": "97380f16bee69e5fa49f0253f9f6efdc5531933ebed2e478a60b7c6ad5950ef5"
+    "patchSha256": "c328e2eae117a730ba8ce1fcff963d09379ed45c5f9777a563cea8d71f61f609",
+    "patchedSha256": "0979ccc085a9184de94abad026ebb1ab1ab975348dbb8747bc02e7396c856060"
   },
   "runtimeFiles": [
     {

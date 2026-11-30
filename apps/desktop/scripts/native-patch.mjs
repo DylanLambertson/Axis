@@ -9,7 +9,7 @@
 // is its `patch.patchSha256`; each anchor occurs EXACTLY once; and the result is its `patch.patchedSha256`. There is no way
 // to build without it: the build calls this unconditionally.
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { NativeInputError } from "./native-stage.mjs";
 
@@ -26,7 +26,7 @@ export const PATCH_SOURCE = "apps/desktop/native/pty-close-fds.inc";
 export function insertions(fragment) {
   return [
     // The two helpers, before the first function after the includes.
-    ["helpers", "void SetupExitCallback(Napi::Env env, Napi::Function cb, pid_t pid) {\n", fragment],
+    ["helpers", "void SetupExitCallback(Napi::Env env, Napi::Function cb, pid_t pid) {\n", `${fragment}\n`],
     // The limit, read in the parent before the fork (getrlimit is not async-signal-safe).
     ["limit", "  pid = forkpty(&master, nullptr, static_cast<termios*>(term), static_cast<winsize*>(&winp));\n", "#if defined(__linux__)\n  const int axis_fd_limit = axis_fd_limit_now();\n#endif\n"],
     // The call, in the forkpty child only, right before the block that calls execvp.
@@ -39,7 +39,7 @@ export function patchText(original, fragment) {
   let text = original;
   for (const [what, anchor, insert] of insertions(fragment)) {
     if (text.split(anchor).length !== 2) refuse(`patch: the ${what} anchor must occur exactly once in ${PATCH_FILE}`);
-    text = text.replace(anchor, `${insert}${anchor}`);
+    text = text.replace(anchor, () => `${insert}${anchor}`); // a function: no "$" pattern in the text is ever expanded
   }
   return text;
 }
@@ -48,6 +48,12 @@ export function patchText(original, fragment) {
 export function applyNativePatch({ manifest, repoRoot, pkgDir }) {
   const p = manifest.patch;
   if (p?.file !== PATCH_FILE || p.source !== PATCH_SOURCE) refuse("patch: the manifest names another file or source");
+  // No link anywhere below the copied package: the file read and the file written are the one regular file there.
+  const parts = PATCH_FILE.split("/");
+  for (let k = 1; k <= parts.length; k++) {
+    const st = lstatSync(join(pkgDir, ...parts.slice(0, k)));
+    if (st.isSymbolicLink() || (k < parts.length ? !st.isDirectory() : !st.isFile())) refuse(`patch: ${parts.slice(0, k).join("/")} is not a plain ${k < parts.length ? "directory" : "file"}`);
+  }
   const target = join(pkgDir, PATCH_FILE);
   const original = readFileSync(target);
   if (sha256(original) !== p.originalSha256) refuse(`patch: ${PATCH_FILE} is not the pinned original`);
@@ -55,6 +61,11 @@ export function applyNativePatch({ manifest, repoRoot, pkgDir }) {
   if (sha256(fragment) !== p.patchSha256) refuse(`patch: ${PATCH_SOURCE} is not the pinned patch`);
   const patched = Buffer.from(patchText(original.toString("utf8"), fragment.toString("utf8")), "utf8");
   if (sha256(patched) !== p.patchedSha256) refuse(`patch: the patched ${PATCH_FILE} is not the pinned result`);
-  writeFileSync(target, patched);
+  const fd = openSync(target, constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW);
+  try {
+    writeSync(fd, patched);
+  } finally {
+    closeSync(fd);
+  }
   return { originalSha256: p.originalSha256, patchSha256: p.patchSha256, patchedSha256: p.patchedSha256 };
 }

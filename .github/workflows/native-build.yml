@@ -116,6 +116,12 @@ jobs:
       - name: Build the packages
         run: npm run build
 
+      - name: The fd marking of the source change, every path, built standalone (RR-120)
+        # Our own C (native/pty-close-fds.inc) in a harness that forces each path: close_range, the /proc/self/fd walk with an fd
+        # above a lowered limit, and the loop below the limit. The terminal checks below only ever reach close_range.
+        timeout-minutes: 2
+        run: node apps/desktop/conformance/fd-fallback.mjs "$RUNNER_TEMP/fd-fallback"
+
       - name: This run's build output
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

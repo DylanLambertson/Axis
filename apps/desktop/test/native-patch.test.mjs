@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,17 +59,21 @@ test("each piece lands where it must: the helpers before the first function, the
   assert.equal(back, ORIGINAL);
 });
 
-test("the C text: close_range with CLOEXEC first, its ABI values when the headers lack them, a capped limit, a strict fallback", () => {
-  assert.match(FRAGMENT, /#ifndef SYS_close_range\n#define SYS_close_range 436\n#endif/);
+test("the C text: close_range with CLOEXEC first, then the /proc walk, then every fd below a capped limit; ABI values only where known", () => {
+  assert.match(FRAGMENT, /#if defined\(__x86_64__\) \|\| defined\(__aarch64__\)\n#ifndef SYS_close_range\n#define SYS_close_range 436\n#endif/);
+  assert.match(FRAGMENT, /#if defined\(__x86_64__\)\n#define SYS_getdents64 217\n#else\n#define SYS_getdents64 61\n#endif/);
   assert.match(FRAGMENT, /#ifndef CLOSE_RANGE_CLOEXEC\n#define CLOSE_RANGE_CLOEXEC \(1U << 2\)\n#endif/);
-  assert.match(FRAGMENT, /if \(syscall\(SYS_close_range, 3, ~0U, CLOSE_RANGE_CLOEXEC\) == 0\)\n {4}return;/);
+  assert.match(FRAGMENT, /#if !defined\(SYS_close_range\) \|\| !defined\(SYS_getdents64\) \|\| !defined\(CLOSE_RANGE_CLOEXEC\)\n#error/, "another architecture must know them");
+  assert.match(FRAGMENT, /axis_close_inherited_fds\(int limit\) \{\n {2}if \(syscall\(SYS_close_range, 3, ~0U, CLOSE_RANGE_CLOEXEC\) == 0\)\n {4}return;\n {2}if \(axis_mark_listed_fds\(\) == 0\)\n {4}return;\n {2}axis_mark_fds_below\(limit\);\n\}/, "the order of the three");
   assert.match(FRAGMENT, /rl\.rlim_cur == RLIM_INFINITY \|\| rl\.rlim_cur > cap\)\n {4}return static_cast<int>\(cap\);/, "an unlimited limit is capped");
   assert.match(FRAGMENT, /const rlim_t cap = static_cast<rlim_t>\(1\) << 20;/);
-  assert.match(FRAGMENT, /for \(int fd = 3; fd < limit; fd\+\+\) \{/, "every fd below the limit");
-  assert.doesNotMatch(FRAGMENT, /break;/, "no gap bail-out");
-  // In the child only async-signal-safe calls: syscall and fcntl (no allocation, no stdio, no opendir).
-  const child = FRAGMENT.slice(FRAGMENT.indexOf("axis_close_inherited_fds(int limit) {"));
-  assert.deepEqual([...new Set(child.match(/\b[a-z_]+(?=\()/g))].sort(), ["axis_close_inherited_fds", "fcntl", "syscall"]);
+  const below = FRAGMENT.slice(FRAGMENT.indexOf("axis_mark_fds_below(int limit) {"), FRAGMENT.indexOf("axis_close_inherited_fds(int limit) {"));
+  assert.match(below, /for \(int fd = 3; fd < limit; fd\+\+\)\n {4}axis_mark_cloexec\(fd\);\n\}/, "every fd below the limit, no gap bail-out");
+  assert.match(FRAGMENT, /open\("\/proc\/self\/fd", O_RDONLY \| O_DIRECTORY \| O_CLOEXEC\)/);
+  assert.match(FRAGMENT, /return n == 0 \? 0 : -1;/, "the walk counts only when the whole directory was read");
+  // In the child, only async-signal-safe calls (open, close, fcntl, memcpy, raw system calls) and the helpers themselves.
+  const child = FRAGMENT.slice(FRAGMENT.indexOf("axis_mark_cloexec(int fd) {"));
+  assert.deepEqual([...new Set(child.match(/\b[a-z_0-9]+(?=\()/g))].sort(), ["alignas", "axis_close_inherited_fds", "axis_mark_cloexec", "axis_mark_fds_below", "axis_mark_listed_fds", "close", "fcntl", "memcpy", "open", "syscall"], "alignas is a specifier, not a call");
 });
 
 test("every refusal: a missing or repeated anchor, a changed original, a changed patch text, another result, another file", (t) => {
@@ -102,6 +106,21 @@ test("every refusal: a missing or repeated anchor, a changed original, a changed
     assert.throws(() => applyNativePatch({ manifest, ...r }), refused(re), what);
     assert.equal(readFileSync(join(r.pkgDir, PATCH_FILE), "utf8"), edit.original ?? ORIGINAL, `${what}: nothing written`);
   }
+  // A link anywhere on the patched file's path refuses (the write would land outside the copy): the directory, then the file.
+  const linkedDir = rig();
+  const elsewhere = tmp(t);
+  mkdirSync(join(elsewhere, "unix"));
+  writeFileSync(join(elsewhere, "unix", "pty.cc"), ORIGINAL);
+  rmSync(join(linkedDir.pkgDir, "src"), { recursive: true });
+  symlinkSync(elsewhere, join(linkedDir.pkgDir, "src"));
+  assert.throws(() => applyNativePatch({ manifest: m, ...linkedDir }), refused(/src is not a plain directory/));
+  assert.equal(readFileSync(join(elsewhere, "unix", "pty.cc"), "utf8"), ORIGINAL, "the link's target is untouched");
+  const linkedFile = rig();
+  rmSync(join(linkedFile.pkgDir, PATCH_FILE));
+  symlinkSync(join(elsewhere, "unix", "pty.cc"), join(linkedFile.pkgDir, PATCH_FILE));
+  assert.throws(() => applyNativePatch({ manifest: m, ...linkedFile }), refused(/pty.cc is not a plain file/));
+  // The inserted text is inserted verbatim: a "$&" or "$`" in it is never expanded as a replacement pattern.
+  assert.ok(patchText(ORIGINAL, "/* $& $` */\n").includes("/* $& $` */\n\nvoid SetupExitCallback("));
   // The manifest must carry the patch, for exactly this file and source, with three 64-hex hashes.
   for (const [what, patch] of [["missing", undefined], ["another file", { ...m.patch, file: "x" }], ["a short hash", { ...m.patch, patchSha256: "e".repeat(63) }]]) {
     const raw = JSON.parse(readFileSync(MANIFEST, "utf8"));

@@ -19,8 +19,10 @@ const M = [
   ["p", "a changed patch text accepted", "if (sha256(fragment) !== p.patchSha256) refuse", "if (false) refuse"],
   ["p", "another result accepted", "if (sha256(patched) !== p.patchedSha256) refuse", "if (false) refuse"],
   ["p", "another file or source accepted", "if (p?.file !== PATCH_FILE || p.source !== PATCH_SOURCE) refuse", "if (p === undefined) refuse"],
-  ["p", "the patched bytes not written", "  writeFileSync(target, patched);\n", ""],
-  ["p", "the call outside the child", '["call", "      {\\n        char **old = environ;', '["call", "  pid = forkpty(&master, nullptr, static_cast<termios*>(term), static_cast<winsize*>(&winp));\\n" + "      {\\n        char **old = environ;'],
+  ["p", "the patched bytes not written", "    writeSync(fd, patched);\n", ""],
+  ["p", "the call in the parent, before the fork", '["call", "      {\\n        char **old = environ;\\n        environ = env;\\n        execvp(argv[0], argv);\\n"', '["call", "  pid = forkpty(&master, nullptr, static_cast<termios*>(term), static_cast<winsize*>(&winp));\\n"'],
+  ["p", "a link on the patched file's path followed", "if (st.isSymbolicLink() || ", "if (", "lstat reports a link as neither a directory nor a regular file, so the type check on each component refuses it too (the link check names the reason)"],
+  ["p", "a dollar pattern expanded", "text.replace(anchor, () => `${insert}${anchor}`)", "text.replace(anchor, `${insert}${anchor}`)"],
   // The pins and the unconditional call.
   ["n", "no patch pins needed", 'if (p?.file !== "src/unix/pty.cc" || p.source !== "apps/desktop/native/pty-close-fds.inc" || ![p.originalSha256, p.patchSha256, p.patchedSha256].every((h) => HEX64.test(h ?? ""))) refuse("manifest: patch");', ""],
   ["b", "the build without the source change", "    const patch = applyNativePatch({ manifest, repoRoot, pkgDir: join(inDir, \"src\", \"node-pty\") });\n", "    const patch = { originalSha256: \"\", patchSha256: \"\", patchedSha256: \"\" };\n"],
@@ -31,7 +33,10 @@ const M = [
   ["c", "the close_range number left to the headers", "#ifndef SYS_close_range\n#define SYS_close_range 436\n#endif\n", ""],
   ["c", "the flag left to the headers", "#ifndef CLOSE_RANGE_CLOEXEC\n#define CLOSE_RANGE_CLOEXEC (1U << 2)\n#endif\n", ""],
   ["c", "an unlimited limit not capped", "rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur > cap)", "rl.rlim_cur > cap)"],
-  ["c", "a fallback that stops at a gap", "      fcntl(fd, F_SETFD, flags | FD_CLOEXEC);\n", "      fcntl(fd, F_SETFD, flags | FD_CLOEXEC);\n    else if (fd > 15)\n      break;\n"],
-  ["c", "a non-async-signal-safe call in the child", "    int flags = fcntl(fd, F_GETFD);", "    int flags = fcntl(fd, F_GETFD); (void)getpid();"],
+  ["c", "a fallback that stops at a gap", "  for (int fd = 3; fd < limit; fd++)\n    axis_mark_cloexec(fd);\n", "  for (int fd = 3; fd < limit; fd++)\n    if (fcntl(fd, F_GETFD) == -1 && fd > 15)\n      break;\n    else\n      axis_mark_cloexec(fd);\n"],
+  ["c", "the /proc walk skipped", "  if (axis_mark_listed_fds() == 0)\n    return;\n", ""],
+  ["c", "a partial walk counted as complete", "  return n == 0 ? 0 : -1;", "  return 0;"],
+  ["c", "a non-async-signal-safe call in the child", "  int flags = fcntl(fd, F_GETFD);", "  int flags = fcntl(fd, F_GETFD); (void)getpid();"],
+  ["c", "the ABI values on any architecture", "#if defined(__x86_64__) || defined(__aarch64__)\n#ifndef SYS_close_range", "#if 1\n#ifndef SYS_close_range"],
 ];
 runMutants({ root, files: F, tests: T, mutants: M });
