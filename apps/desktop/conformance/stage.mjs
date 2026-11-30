@@ -6,10 +6,11 @@
 //   node apps/desktop/conformance/stage.mjs --artifact <the downloaded artifact dir> --work <a new directory outside the repo>
 //
 // - the umask must be 022 (the loader's ownership rules), and the work directory new, absolute and outside the repository;
-// - artifact/pty.node is read as a regular file and must hash to the expected value (conformance/expected.mjs): the first
-//   build's constant until the promotion, then the manifest's entry; anything else stops here;
-// - only then, while linux-x64 is unpromoted, a SCRATCH manifest is written into the work directory, the committed one with
-//   linux-x64 set to that hash (the bundle is then stamped as a test bundle, which assertShippable refuses);
+// - artifact/pty.node is read as a regular file and must hash to the expected value (conformance/expected.mjs): the committed
+//   manifest's promoted linux-x64 entry; anything else stops here;
+// - the bundles are built from the committed manifest, each stamped as a test bundle (the native terminal is on), which
+//   assertShippable refuses; only for an unpromoted manifest (the unit tests' fixtures, given a hash) is a SCRATCH manifest
+//   written into the work directory first, that manifest with linux-x64 set to the hash;
 // - "good": the staged tree must be exactly the loader's list (checks.mjs checkTree) and the binary its pins (readelf, objdump);
 // - "tampered": the same, with one byte of the staged pty.node flipped AFTER staging; "extra": the same, with an extra
 //   build/Debug/pty.node. The real loader must refuse both (level 1).
@@ -54,7 +55,7 @@ export async function stage({ artifact, work, umask = currentUmask(), manifestFi
   mkdirSync(work, { mode: 0o700 });
   const bytes = readRegular(artifact, "artifact/pty.node");
   const committed = readManifest(manifestFile);
-  const want = first === undefined ? expectedHash(committed) : expectedHash(committed, first);
+  const want = expectedHash(committed, first);
   const got = sha256(bytes);
   if (want === undefined || got !== want) fail(`stage: pty.node is ${got}, expected ${want}`);
   // The scratch promotion, only now that the hash is the expected one.

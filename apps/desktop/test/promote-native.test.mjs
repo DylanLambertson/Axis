@@ -3,7 +3,7 @@
 // API, the run log, the artifact download and the release download do. Mutants: scripts/mutation/os-3p-promote.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,9 @@ import { NativeInputError } from "../scripts/native-stage.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const MANIFEST = join(here, "..", "native", "node-pty.manifest.json");
 const REAL = JSON.parse(readFileSync(MANIFEST, "utf8"));
+// The committed manifest is promoted (linux-x64 to one hash); the promotion's input is that file with linux-x64 "unpromoted".
+const PROMOTED = readFileSync(MANIFEST, "utf8");
+const UNPROMOTED = PROMOTED.replace(/ {4}"linux-x64": \[\n {6}\{\n {8}"path": "build\/Release\/pty\.node",\n {8}"sha256": "[0-9a-f]{64}"\n {6}\}\n {4}\]/, '    "linux-x64": "unpromoted"');
 const LOCK = JSON.parse(readFileSync(join(here, "..", "..", "..", "package-lock.json"), "utf8"));
 const IMAGE = `${REAL.build.image}@${REAL.build.digest}`;
 const refused = (re) => (e) => e instanceof NativeInputError && re.test(e.message);
@@ -28,11 +31,23 @@ const lockOf = (edit = () => {}) => {
 const runOf = (id, commit, edit = {}) => ({ id: Number(id), path: WORKFLOW_PATH, name: WORKFLOW, head_repository: { full_name: REPO }, event: "push", head_branch: "main", status: "completed", conclusion: "success", run_attempt: 1, head_sha: commit, ...edit });
 const line = (s) => `${JOB}\tBuild node-pty in the pinned image, offline\t2026-11-29T20:39:53.3593272Z ${s}`;
 
+test("the committed manifest is the promotion's own rewrite: linux-x64 switched to the attested hash, nothing else", () => {
+  const entry = REAL.native["linux-x64"];
+  assert.ok(Array.isArray(entry) && entry.length === 1, "linux-x64 is promoted");
+  assert.notEqual(UNPROMOTED, PROMOTED, "the unpromoted form is derived");
+  assert.equal(promotedText(UNPROMOTED, entry[0].sha256), PROMOTED, "byte for byte");
+  const att = JSON.parse(readFileSync(join(here, "..", "native", "attestations", `linux-x64-${entry[0].sha256}.json`), "utf8"));
+  assert.equal(att.sha256, entry[0].sha256);
+  assert.deepEqual(att.patch, { file: REAL.patch.file, originalSha256: REAL.patch.originalSha256, patchSha256: REAL.patch.patchSha256, patchedSha256: REAL.patch.patchedSha256 });
+  assert.equal(new Set(att.runs.map((r) => r.commit)).size, att.runs.length, "distinct commits");
+  assert.ok(att.runs.length >= 2);
+});
+
 function rig(t, over = {}) {
   const root = mkdtempSync(join(tmpdir(), "axis-promote-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const manifestPath = join(root, "manifest.json");
-  cpSync(MANIFEST, manifestPath);
+  writeFileSync(manifestPath, UNPROMOTED);
   const lockPath = join(root, "package-lock.json");
   writeFileSync(lockPath, lockOf());
   const node = over.node ?? { "1001": "the module", "1002": "the module" };
@@ -52,7 +67,7 @@ function rig(t, over = {}) {
     }
     if (a0 === "api" && args[1] === "-H" && args[2] === "Accept: application/vnd.github.raw+json") {
       const [path, ref] = args[3].replace(`repos/${REPO}/contents/`, "").split("?ref=");
-      if (path === "apps/desktop/native/node-pty.manifest.json") return over.manifestAt?.[ref] ?? readFileSync(MANIFEST, "utf8");
+      if (path === "apps/desktop/native/node-pty.manifest.json") return over.manifestAt?.[ref] ?? UNPROMOTED;
       if (path === "package-lock.json") return over.lockAt?.[ref] ?? lockOf();
     }
     if (a0 === "api" && args.length === 2 && a1.startsWith(`repos/${REPO}/contents/`)) return JSON.stringify({ sha: a1.includes("build-native.mjs") ? "1".repeat(40) : "2".repeat(40) });
@@ -84,7 +99,7 @@ function rig(t, over = {}) {
   const attestationsDir = join(root, "attestations");
   const go = (runIds = ["1001", "1002"], dir = workDir, extra = {}) => prepare({ manifestPath, lockPath, attestationsDir, runIds, workDir: dir, gh, ...extra });
   const unchanged = (what) => {
-    assert.equal(readFileSync(manifestPath, "utf8"), readFileSync(MANIFEST, "utf8"), `${what}: the manifest is unchanged`);
+    assert.equal(readFileSync(manifestPath, "utf8"), UNPROMOTED, `${what}: the manifest is unchanged`);
     assert.equal(existsSync(attestationsDir) && readdirSync(attestationsDir).length > 0, false, `${what}: no attestation`);
   };
   return { root, manifestPath, lockPath, attestationsDir, workDir, calls, go, gh, unchanged };
@@ -108,7 +123,7 @@ test("two push runs to main of distinct commits with the same inputs and pty.nod
     ],
     archive: { release: RELEASE, asset, sha256: sha("log one"), of: "run 1001's build.log" },
   });
-  const before = readFileSync(MANIFEST, "utf8");
+  const before = UNPROMOTED;
   const after = readFileSync(r.manifestPath, "utf8");
   assert.equal(after, before.replace('    "linux-x64": "unpromoted"', `    "linux-x64": [\n      {\n        "path": "build/Release/pty.node",\n        "sha256": "${hash}"\n      }\n    ]`), "only linux-x64 changed, byte for byte");
   assert.ok(after.includes("\\u00a75"), "the file's own escapes are kept");
@@ -207,7 +222,7 @@ test("the work directory is new and private; nothing is re-promoted or overwritt
   mkdirSync(e.attestationsDir);
   writeFileSync(join(e.attestationsDir, `linux-x64-${sha("the module")}.json`), "older");
   await assert.rejects(e.go(), (x) => x.code === "EEXIST");
-  assert.equal(readFileSync(e.manifestPath, "utf8"), readFileSync(MANIFEST, "utf8"));
+  assert.equal(readFileSync(e.manifestPath, "utf8"), UNPROMOTED);
   // The manifest's temp file cannot be written: the attestation is removed again, so a retry starts clean.
   const f = rig(t);
   const planted = join(dirname(f.manifestPath), `.node-pty.manifest.${process.pid}.tmp`);

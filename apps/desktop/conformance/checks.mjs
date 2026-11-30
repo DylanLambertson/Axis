@@ -12,9 +12,9 @@ const fail = (why) => {
 };
 
 /**
- * The binary's facts, pinned exactly (read from the promoted build e333c757…, the first three runs): a drift fails. The only
- * libraries it may need, no RPATH or RUNPATH (no library is looked up next to it), and the newest symbol versions it may need,
- * which set the run-time floor (glibc 2.34, libstdc++ of GCC 11's GLIBCXX_3.4.22 or newer).
+ * The binary's facts, pinned exactly (read from the first build e333c757…, and the same in the promoted patched build
+ * b4f8ef67…, checked by every conformance run): a drift fails. The only libraries it may need, no RPATH or RUNPATH (no library
+ * is looked up next to it), and the newest symbol versions it may need, which set the run-time floor (glibc 2.34, libstdc++ of GCC 11's GLIBCXX_3.4.22 or newer).
  */
 export const PINNED = Object.freeze({
   needed: Object.freeze(["libc.so.6", "libgcc_s.so.1", "libstdc++.so.6"]),

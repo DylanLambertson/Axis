@@ -129,7 +129,10 @@ test("the bundled list: exactly one promoted entry at the table's path gives the
   const at = (v) => nativeList({ ...m, native: { ...m.native, "linux-x64": v } }, "linux-x64");
   assert.deepEqual(at([{ path: "build/Release/pty.node", sha256: h }]), { native: [{ path: "build/Release/pty.node", sha256: h }], runtime });
   const EMPTY = { native: [], runtime: [] };
-  assert.deepEqual(nativeList(m, "linux-x64"), EMPTY, "unpromoted");
+  assert.deepEqual(at("unpromoted"), EMPTY, "unpromoted");
+  const promoted = m.native["linux-x64"];
+  assert.ok(Array.isArray(promoted) && promoted.length === 1, "the committed manifest has linux-x64 promoted");
+  assert.deepEqual(nativeList(m, "linux-x64"), { native: [{ path: "build/Release/pty.node", sha256: promoted[0].sha256 }], runtime }, "the committed manifest's list");
   for (const [what, v] of [
     ["another path", [{ path: "build/Debug/pty.node", sha256: h }]],
     ["two entries", [{ path: "build/Release/pty.node", sha256: h }, { path: "build/Release/pty.node", sha256: h }]],
@@ -145,7 +148,8 @@ test("the bundled list: exactly one promoted entry at the table's path gives the
 test("every promoted Linux hash has its committed attestation (the record and the manifest kept in step)", (t) => {
   const m = readManifest(MANIFEST);
   const real = join(here, "..", "native", "attestations");
-  // Vacuous while linux-x64 is unpromoted (nothing to match); the promotion commit adds the attestation this then checks.
+  // linux-x64 is promoted: its one hash must have its committed attestation, matching it.
+  assert.equal(Array.isArray(m.native["linux-x64"]), true, "not vacuous");
   assert.deepEqual(attestationGaps(m, real), [], "the repository's own manifest and attestations");
   const h = "e".repeat(64);
   const promoted = { ...m, native: { ...m.native, "linux-x64": [{ path: "build/Release/pty.node", sha256: h }] } };

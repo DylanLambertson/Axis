@@ -65,12 +65,14 @@ const M = [
   ["c", "a missing file accepted", "if (seen.length !== files.size) fail", "if (false) fail"],
   ["c", "an empty list accepted", 'if (files.size === 0) fail("tree: the list is empty");', ""],
   // The expected hash.
-  ["e", "the constant after the promotion", "return entry.length === 1 ? entry[0].sha256 : undefined;", "return FIRST_BUILD_SHA256;"],
+  ["e", "a fixture's hash after the promotion", "return entry.length === 1 ? entry[0].sha256 : undefined;", "return first;"],
+  ["e", "two promoted entries accepted", "return entry.length === 1 ? entry[0].sha256 : undefined;", "return entry[0]?.sha256;"],
+  ["e", "a fixture's hash over the promoted entry", "if (Array.isArray(entry)) return", "if (Array.isArray(entry) && first === undefined) return"],
   ["e", "any unpromoted value", 'return entry === "unpromoted" ? first : undefined;', "return first;"],
-  ["e", "a stale constant not seen", 'return Array.isArray(manifest.native?.["linux-x64"]) && source.includes("FIRST_BUILD_SHA256");', "return false;"],
   // The stage's refusals.
   ["s", "another umask accepted", "if (umask !== 0o022) fail", "if (false) fail"],
   ["s", "a work directory in the repository", "if (!outsideRepo(work)) fail", "if (false) fail"],
+  ["s", "a promoted manifest rewritten to a scratch one", 'if (committed.native["linux-x64"] === "unpromoted") {', "if (true) {"],
   ["s", "an unexpected hash accepted", "if (want === undefined || got !== want) fail", "if (want === undefined) fail"],
   ["s", "a relative path counted as outside", "return isAbsolute(path) && ", "return "],
   ["s", "a name starting with two dots counted as outside", '(rel === ".." || rel.startsWith("../") || isAbsolute(rel))', '(rel.startsWith("..") || isAbsolute(rel))'],

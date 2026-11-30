@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // OS-3p P5: the native conformance's own parsers and guards (conformance/checks.mjs, expected.mjs, stage.mjs's refusals), and
 // the scratch-manifest bundle's TEST stamp (scripts/bundle.mjs). No native code runs here: the job in CI is the real run. The
-// readelf and objdump fixtures are those tools' output for the built module e333c757…. Mutants: scripts/mutation/os-3p-conform.mjs.
+// readelf and objdump fixtures are those tools' output for the first build e333c757…, whose pinned facts the promoted
+// patched build b4f8ef67… shares (the conformance runs check them on it). Mutants: scripts/mutation/os-3p-conform.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -9,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ConformanceError, LEVEL1_LOAD, PINNED, checkBinary, checkChildFds, checkClosedLine, checkLoaded, checkNoNetwork, checkRecord, checkSession, checkTree, checkVersion, compareVersions, finalError, gone, localInodes, mapsDevice, maxVersions, parseDynamic, recorder, strays } from "../conformance/checks.mjs";
-import { FIRST_BUILD_SHA256, expectedHash, staleConstant } from "../conformance/expected.mjs";
+import { expectedHash } from "../conformance/expected.mjs";
 import { outsideRepo, stage } from "../conformance/stage.mjs";
 import { TEST_BUNDLE_MARKER, assertShippable, bundle } from "../scripts/bundle.mjs";
 
@@ -189,18 +190,21 @@ test("the staged tree is exactly the list: no other entry, directories 0700, fil
   assert.throws(() => checkTree(make(), { runtime: [], native: [] }), fails(/empty/));
 });
 
-test("the expected hash: the first build's constant until the promotion; the promotion must delete the constant", () => {
+test("the expected hash: the manifest's promoted entry, the only source; the first build's constant is gone", () => {
   const raw = JSON.parse(readFileSync(join(here, "..", "native", "node-pty.manifest.json"), "utf8"));
   const source = readFileSync(join(here, "..", "conformance", "expected.mjs"), "utf8");
-  assert.equal(staleConstant(raw, source), false, "the committed manifest and expected.mjs agree (the promotion commit must delete the constant)");
-  assert.equal(expectedHash({ native: { "linux-x64": "unpromoted" } }), FIRST_BUILD_SHA256);
+  const entry = raw.native["linux-x64"];
+  assert.ok(Array.isArray(entry) && entry.length === 1 && /^[0-9a-f]{64}$/.test(entry[0].sha256), "linux-x64 is promoted to exactly one hash");
+  assert.equal(expectedHash(raw), entry[0].sha256, "the committed manifest's entry");
+  assert.equal(source.match(/[0-9a-f]{64}/g), null, "no hash is written in expected.mjs");
+  assert.ok(!source.includes("FIRST_BUILD_SHA256"), "the first build's constant was deleted by the promotion");
   const h = "e".repeat(64);
+  assert.equal(expectedHash({ native: { "linux-x64": "unpromoted" } }), undefined, "unpromoted expects nothing without a fixture's hash");
+  assert.equal(expectedHash({ native: { "linux-x64": "unpromoted" } }, h), h, "a fixture's hash, for the stage's unit tests");
   const promoted = { native: { "linux-x64": [{ path: "build/Release/pty.node", sha256: h }] } };
-  assert.equal(expectedHash(promoted), h, "after the promotion, the manifest's entry");
-  assert.equal(staleConstant(promoted, source), true, "a promoted manifest with the constant still here fails the check above");
-  assert.equal(staleConstant(promoted, source.replaceAll("FIRST_BUILD_SHA256", "X")), false);
-  for (const v of [[], [{ sha256: h }, { sha256: h }], undefined, "other"]) assert.equal(expectedHash({ native: { "linux-x64": v } }), undefined, JSON.stringify(v));
-  assert.equal(source.match(/[0-9a-f]{64}/g).length, 1, "the constant is in exactly one place");
+  assert.equal(expectedHash(promoted), h);
+  assert.equal(expectedHash(promoted, "0".repeat(64)), h, "the promoted entry wins over a fixture's hash");
+  for (const v of [[], [{ sha256: h }, { sha256: h }], undefined, "other"]) assert.equal(expectedHash({ native: { "linux-x64": v } }, "0".repeat(64)), undefined, JSON.stringify(v));
 });
 
 test("the stage refuses before anything is staged: another umask, a work directory in the repository, an unexpected hash", async (t) => {
@@ -218,22 +222,43 @@ test("the stage refuses before anything is staged: another umask, a work directo
   await assert.rejects(stage({ artifact: art, work: join(tmp(t), "w"), umask: 0o002 }), fails(/umask is 2/));
   await assert.rejects(stage({ artifact: art, work: join(repo, "apps", "desktop", "dist", "conformance-x"), umask: 0o022 }), fails(/outside the repository/));
   const w = join(tmp(t), "w");
-  await assert.rejects(stage({ artifact: art, work: w, umask: 0o022 }), fails(new RegExp(`expected ${FIRST_BUILD_SHA256}$`)));
-  const { createHash: h0 } = await import("node:crypto");
-  const real = h0("sha256").update("not the expected module").digest("hex");
-  await assert.rejects(stage({ artifact: art, work: join(tmp(t), "wp"), umask: 0o022, first: `${real.slice(0, 63)}${real[63] === "0" ? "1" : "0"}` }), fails(/expected/), "the whole hash, not a prefix");
+  const committed = JSON.parse(readFileSync(join(here, "..", "native", "node-pty.manifest.json"), "utf8")).native["linux-x64"][0].sha256;
+  await assert.rejects(stage({ artifact: art, work: w, umask: 0o022 }), fails(new RegExp(`expected ${committed}$`)), "the committed manifest's promoted hash");
   assert.equal(existsSync(join(w, "scratch-manifest.json")), false, "no scratch manifest before the hash matched");
-  // With the hash matching, the scratch manifest is written (outside the repository) and a bundle that is not stamped refuses.
   const { createHash } = await import("node:crypto");
+  const real = createHash("sha256").update("not the expected module").digest("hex");
+  // Fixture manifests outside the repository: the committed one with linux-x64 unpromoted, and promoted to this artifact's hash.
+  const fixtures = tmp(t);
+  const fixture = (name, entry) => {
+    const raw = JSON.parse(readFileSync(join(here, "..", "native", "node-pty.manifest.json"), "utf8"));
+    raw.native["linux-x64"] = entry;
+    writeFileSync(join(fixtures, name), JSON.stringify(raw));
+    return join(fixtures, name);
+  };
+  const unpromoted = fixture("unpromoted.json", "unpromoted");
+  await assert.rejects(stage({ artifact: art, work: join(tmp(t), "wu"), umask: 0o022, manifestFile: unpromoted }), fails(/expected undefined$/), "unpromoted, with no first build's hash, expects nothing");
+  await assert.rejects(stage({ artifact: art, work: join(tmp(t), "wp"), umask: 0o022, manifestFile: unpromoted, first: `${real.slice(0, 63)}${real[63] === "0" ? "1" : "0"}` }), fails(/expected/), "the whole hash, not a prefix");
+  // Unpromoted and the hash matching: the scratch manifest is written (outside the repository) and a bundle that is not stamped refuses.
   const w2 = join(tmp(t), "w2");
   const built = [];
   await assert.rejects(
-    stage({ artifact: art, work: w2, umask: 0o022, first: createHash("sha256").update("not the expected module").digest("hex"), bundleFn: async (out, o) => void built.push([out, o]) }),
+    stage({ artifact: art, work: w2, umask: 0o022, manifestFile: unpromoted, first: real, bundleFn: async (out, o) => void built.push([out, o]) }),
     fails(/the good test bundle is not stamped as one/),
   );
   const scratch = JSON.parse(readFileSync(join(w2, "scratch-manifest.json"), "utf8"));
-  assert.deepEqual(scratch.native["linux-x64"], [{ path: "build/Release/pty.node", sha256: createHash("sha256").update("not the expected module").digest("hex") }]);
+  assert.deepEqual(scratch.native["linux-x64"], [{ path: "build/Release/pty.node", sha256: real }]);
   assert.deepEqual(built.map(([out, o]) => [out, o.manifestPath, o.nativeTerminal]), [[join(w2, "good"), join(w2, "scratch-manifest.json"), true]]);
+  // Promoted (the committed state since the promotion) and the hash matching: no scratch manifest, the promoted manifest is used.
+  const promoted = fixture("promoted.json", [{ path: "build/Release/pty.node", sha256: real }]);
+  const w3 = join(tmp(t), "w3");
+  const built3 = [];
+  await assert.rejects(
+    stage({ artifact: art, work: w3, umask: 0o022, manifestFile: promoted, first: "0".repeat(64), bundleFn: async (out, o) => void built3.push([out, o]) }),
+    fails(/the good test bundle is not stamped as one/),
+    "a promoted manifest's entry wins over any first build's hash",
+  );
+  assert.equal(existsSync(join(w3, "scratch-manifest.json")), false);
+  assert.deepEqual(built3.map(([out, o]) => [out, o.manifestPath, o.nativeTerminal]), [[join(w3, "good"), promoted, true]]);
 });
 
 test("a bundle from another manifest is stamped as a TEST bundle, which assertShippable refuses; manifestPath has no CLI or env", async (t) => {

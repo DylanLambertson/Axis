@@ -116,7 +116,12 @@
         "executable": true
       }
     ],
-    "linux-x64": "unpromoted"
+    "linux-x64": [
+      {
+        "path": "build/Release/pty.node",
+        "sha256": "b4f8ef67cb0dd2299ef5552625c6fd1634384993f16e7c3d855b14a92182ddb8"
+      }
+    ]
   },
   "build": {
     "comment": "OS-3p P2: the Linux build environment. The image is pulled by digest only; the tools are checked inside it before the build.",

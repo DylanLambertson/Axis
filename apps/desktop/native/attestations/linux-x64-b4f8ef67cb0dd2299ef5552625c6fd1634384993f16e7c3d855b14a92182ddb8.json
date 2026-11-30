@@ -1,0 +1,74 @@
+{
+  "kind": "axis.native-build/1",
+  "repository": "DylanLambertson/Axis",
+  "workflow": ".github/workflows/native-build.yml",
+  "platform": "linux-x64",
+  "file": "build/Release/pty.node",
+  "sha256": "b4f8ef67cb0dd2299ef5552625c6fd1634384993f16e7c3d855b14a92182ddb8",
+  "image": "docker.io/library/buildpack-deps@sha256:b765161432055d7be460cd148fd0b04e2ccafde49235e0e81bf95abc08295f1b",
+  "tools": {
+    "make": "4.3-4.1",
+    "g++": "4:12.2.0-3",
+    "g++-12": "12.2.0-14+deb12u1",
+    "gcc-12": "12.2.0-14+deb12u1",
+    "cpp-12": "12.2.0-14+deb12u1",
+    "libstdc++-12-dev": "12.2.0-14+deb12u1",
+    "python3": "3.11.2-1+b1",
+    "python3.11": "3.11.2-6+deb12u9",
+    "binutils": "2.40-2",
+    "libc6-dev": "2.36-9+deb12u14"
+  },
+  "nodeRelease": {
+    "file": "node-v24.22.1-linux-x64.tar.xz",
+    "sha256": "6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6",
+    "source": "https://nodejs.org/dist/v24.22.1/SHASUMS256.txt",
+    "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.xz"
+  },
+  "patch": {
+    "file": "src/unix/pty.cc",
+    "originalSha256": "5e1005d6bdcfbe97b486ee415419fe7adae99035047f07340fbad36419e0bae6",
+    "patchSha256": "c328e2eae117a730ba8ce1fcff963d09379ed45c5f9777a563cea8d71f61f609",
+    "patchedSha256": "0979ccc085a9184de94abad026ebb1ab1ab975348dbb8747bc02e7396c856060"
+  },
+  "headers": {
+    "file": "node-v45.3.2-headers.tar.gz",
+    "sha256": "34a9cbe0cb9851b657b676fef9ce3913d0bf9ff8fe29a84f405ad3836e612493"
+  },
+  "package": {
+    "name": "node-pty",
+    "version": "1.1.0",
+    "integrity": "sha512-20JqtutY6JPXTUnL0ij1uad7Qe1baT46lyolh2sSENDd4sTzKZ4nmAFkeAARDKwmlLjPx6XKRlwRUxwjOy+lUg=="
+  },
+  "runs": [
+    {
+      "runId": "46357125608",
+      "attempt": 1,
+      "commit": "9e50f596b5476465c5a2106698786098081e1612",
+      "logSha256": "baaf553ccbe261c04ef73d64cce2bb705a3ea13cea9d3bf6c4d4fa5c3193554e",
+      "buildScriptBlob": "89f59c1bbb8b39020c667483590318ae120243ec",
+      "workflowBlob": "9f906fb795ff5cbe6069fa05251844c77cc31611"
+    },
+    {
+      "runId": "46370730816",
+      "attempt": 1,
+      "commit": "0d3148449a2db04c610c9b94db90da41e6f27291",
+      "logSha256": "a11bc4ab24f02b2be46fa3736f8a22e51accfd6360044d96bad39a0d3dfe4a3d",
+      "buildScriptBlob": "89f59c1bbb8b39020c667483590318ae120243ec",
+      "workflowBlob": "9f906fb795ff5cbe6069fa05251844c77cc31611"
+    },
+    {
+      "runId": "46372354694",
+      "attempt": 1,
+      "commit": "ffb605679df38b60e7ac55bb1adda31ef64f1078",
+      "logSha256": "edb747aec299b8fe8a663f3dd646ed138000b1fac430d634d392b7b3eb4d825b",
+      "buildScriptBlob": "89f59c1bbb8b39020c667483590318ae120243ec",
+      "workflowBlob": "9f906fb795ff5cbe6069fa05251844c77cc31611"
+    }
+  ],
+  "archive": {
+    "release": "native-build-records",
+    "asset": "linux-x64-b4f8ef67cb0dd2299ef5552625c6fd1634384993f16e7c3d855b14a92182ddb8-run-46357125608.log",
+    "sha256": "baaf553ccbe261c04ef73d64cce2bb705a3ea13cea9d3bf6c4d4fa5c3193554e",
+    "of": "run 46357125608's build.log"
+  }
+}
