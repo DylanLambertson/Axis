@@ -252,7 +252,7 @@ suite('Axis renderer daemon client (PV-E0)', () => {
 	});
 
 	test('F2: main\'s stopped_<reason> is failed{reason} at once and it keeps retrying; any other refusal stays generic', async () => {
-		assert.deepStrictEqual(['stopped_lock_held', 'stopped_bad_config', 'stopped_degraded', 'stopped_crash_loop'].map(m => stoppedReason(new Error(m))), ['lock_held', 'bad_config', 'degraded', 'crash_loop']);
+		assert.deepStrictEqual(['stopped_lock_held', 'stopped_bad_config', 'stopped_degraded', 'stopped_crash_loop', 'stopped_pty_unavailable'].map(m => stoppedReason(new Error(m))), ['lock_held', 'bad_config', 'degraded', 'crash_loop', 'pty_unavailable']);
 		for (const other of [new Error('not_ready'), new Error('stopped_pty_required'), new Error('stopped_'), new Error('xstopped_crash_loop'), 'stopped_crash_loop', undefined, { message: 'stopped_crash_loop' }]) {
 			assert.strictEqual(stoppedReason(other), undefined, String(other));
 		}
@@ -308,5 +308,21 @@ suite('Axis renderer daemon client (PV-E0)', () => {
 		slow.timers.run(AXIS_STABLE_AFTER_MS);
 		assert.strictEqual(s.audits.length, 1, 'never polled (mutant: a timer re-reads it)');
 		slow.dispose();
+	});
+
+	test('a close before the connect settles is a failed connect: the dead connection is never adopted, and it retries', async () => {
+		const { client, timers, connects, statuses, dispose } = rig();
+		const { client: conn, closed } = fakeClient();
+		connects[0]!.onClose();
+		connects[0]!.resolve(conn);
+		await flush();
+		assert.strictEqual(closed(), 1, 'the connection is closed, not used');
+		assert.strictEqual(kindOf(client), 'connecting');
+		await assert.rejects(client.request('axis.projects', 'list', {}), (e: unknown) => e instanceof AxisDaemonCallError && e.code === 'unavailable');
+		assert.deepStrictEqual(timers.retries(), [250], 'a reconnect at the backoff');
+		timers.run(250);
+		assert.strictEqual(connects.length, 2);
+		assert.ok(!statuses.includes('ready'));
+		dispose();
 	});
 });

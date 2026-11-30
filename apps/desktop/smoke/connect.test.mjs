@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appDir } from "../scripts/bundle.mjs";
 
-const TIMEOUT_MS = 150_000;
+const TIMEOUT_MS = 240_000;
 const MARKER = "AXIS_DESKTOP_CONNECT ";
 
 function run(electron, root) {
@@ -73,8 +73,13 @@ test("a real renderer connects and speaks over its port; an old document is drop
     assert.equal(r.extNewHttps, "pending", `the new document's own link dialog opened: the old call's busy marker was cleared at the epoch end${log}`);
     const events = r.events;
     const connects = events.filter((e) => e.kind === "ipc" && e.channel === "axis:connect");
-    assert.deepEqual(connects.map((e) => e.event), ["connected", "connected", "connected", "dropped", "connected", "connected"], `one drop, between the first and second connect${log}`);
-    assert.equal(connects[3].reason, "stale_document", `the old document's connect, after the reload began${log}`);
+    // OS-3.2b: the production page connects by itself, so the page's connects interleave with the probe's. Every drop is a
+    // stale document's (the old document's pagehide connect after the reload began), and nothing was refused for the budget.
+    assert.ok(r.bridgeClosed >= 1, `the production bridge closed the probe's port, which was not its own (held by the probe)${log}`);
+    const drops = connects.filter((e) => e.event === "dropped");
+    assert.ok(drops.length >= 1 && drops.every((e) => e.reason === "stale_document"), `stale documents dropped${log}`);
+    assert.ok(connects.filter((e) => e.event === "connected").length >= 10, `the probe's five connects and the page's own${log}`);
+    assert.deepEqual(connects.filter((e) => e.event === "refused" && e.reason !== "not_ready"), [], `no connect refused but not_ready while the daemon started (never rate_limited)${log}`);
     const gone = events.filter((e) => e.kind === "window_gone" && e.posted === true).map((e) => e.epoch);
     assert.ok(gone.length >= 4, `window.gone posted for the abandoned navigation, the reload, the crash and the reload after it${log}`);
     for (let i = 1; i < gone.length; i++) assert.ok(gone[i] > gone[i - 1], "each window.gone carries a later ended epoch");

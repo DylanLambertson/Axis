@@ -38,6 +38,9 @@ export const LOG_EVENTS = [
   // startup reveal (`reason` validated, failed or list_failed, with a `count`); never a name, a key or its length.
   "secrets.broker",
   "secrets.startup",
+  // OS-3.2b: main said a window lifetime ended (`window.gone`): the window id, the ended `epoch` and how many of its sessions
+  // were closed (`count`).
+  "window.gone",
 ] as const;
 export type LogEvent = (typeof LOG_EVENTS)[number];
 
@@ -55,6 +58,8 @@ export const LOG_FIELDS = [
   "method",
   "count",
   "durationMs",
+  // OS-3.2b: the window lifetime a `window.gone` ended (a number).
+  "epoch",
 ] as const;
 export type LogField = (typeof LOG_FIELDS)[number];
 

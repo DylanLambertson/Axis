@@ -53,6 +53,7 @@ export function daemonNotice(input: IAxisNoticeInput): IAxisNotice {
 				case 'crash_loop': return { severity: 'error', text: localize('axis.notice.crashLoop', "The {0} service crashed repeatedly and was stopped. Restart {0} to try again.", BRAND.productName) };
 				case 'lock_held': return { severity: 'error', text: localize('axis.notice.lockHeld', "Another {0} window or instance is using the same data. Close it and restart {0}.", BRAND.productName) };
 				case 'bad_config': return { severity: 'error', text: localize('axis.notice.badConfig', "The {0} service could not start because its configuration was refused. Restart {0}; if this repeats, reinstall it.", BRAND.productName) };
+				case 'pty_unavailable': return { severity: 'error', text: localize('axis.notice.ptyUnavailable', "The {0} terminal host could not start, so the {0} service was not started. Restart {0} to try again.", BRAND.productName) };
 				case 'pty_required': return { severity: 'warning', text: localize('axis.notice.ptyRequired', "The {0} service cannot start yet: the terminal host it needs is not part of this build.", BRAND.productName) };
 			}
 	}

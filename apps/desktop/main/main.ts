@@ -247,6 +247,7 @@ async function ready(): Promise<void> {
       platform: PLATFORM,
       safeStorage,
       daemonReady: () => seam?.supervisor.state() === "running",
+      supervisorState: () => seam?.supervisor.state() ?? "none",
       events: () => seamEvents,
       ...(scripted === undefined ? {} : { scripted }), // inside the smoke-only branch
       unregistered: async () => {

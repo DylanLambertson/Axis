@@ -58,7 +58,11 @@ export interface RendererIpcDeps<P, E extends RendererIpcEvent> {
   readonly now?: () => number;
 }
 
-/** A refused connect is logged at most once a second per window and reason, with the count since the last line (OS-3.2b). */
+/**
+ * A refused connect is logged at most once a second per window and reason, with the count since the last line (OS-3.2b). The
+ * refusals after a window's last line are carried until its next refusal (or are dropped with the window): the log is a
+ * development aid, unpackaged only (main.ts), so a bounded line rate matters more than the last count.
+ */
 export const REFUSAL_LOG_INTERVAL_MS = 1000;
 
 /** Refusals that get no answer: the sender learns nothing (as the Code OSS overlay). */
