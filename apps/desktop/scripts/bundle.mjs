@@ -9,8 +9,10 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:f
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { resolveAppPath } from "@axis/desktop-main";
 import { fileURLToPath } from "node:url";
+import { nativeList, readManifest, stageNative } from "./native-stage.mjs";
 
 export const appDir = dirname(dirname(fileURLToPath(import.meta.url)));
+const MANIFEST = join(appDir, "native", "node-pty.manifest.json");
 
 /** The Chromium licence file inside the installed Electron runtime (absent when the runtime was not downloaded). */
 export function chromiumLicences(root = appDir) {
@@ -83,7 +85,13 @@ function filesUnder(dir, base = dir) {
  * `dev`: the development bundle (OS-8), whose renderer is renderer/dev-main.tsx on the fake daemon; it goes to dist/dev-app,
  * never to the production renderer.
  */
-export async function bundle(out = join(appDir, "dist", "app"), { smoke = false, dev = false, rendererEntry = undefined } = {}) {
+/**
+ * The native terminal (OS-3p): `nativeTerminal` stays false in every build until P6 (the owner's acceptance of RR-111 and a second
+ * review); the pty entry then refuses every spawn and holds none of the loader. Its approved list comes from the manifest alone
+ * (never the attestations). `native`: a directory holding the promoted build's files at the manifest's paths, staged with the
+ * package's runtime files into native/node-pty beside the pty entry (refused unless the platform is promoted).
+ */
+export async function bundle(out = join(appDir, "dist", "app"), { smoke = false, dev = false, rendererEntry = undefined, nativeTerminal = false, native = undefined, platform = process.platform, arch = process.arch } = {}) {
   rmSync(out, { recursive: true, force: true });
   mkdirSync(join(out, "renderer"), { recursive: true });
   // absWorkingDir: the path comments esbuild writes are relative to the app, not to `out`, so the output is the same wherever it is built.
@@ -96,7 +104,8 @@ export async function bundle(out = join(appDir, "dist", "app"), { smoke = false,
   // before the SIGUSR1 listener exists. The entry bundles are separate files beside them.
   for (const [name, dir] of [["daemon", "daemon"], ["pty", "pty"]]) {
     meta[name] = (await build({ ...node, entryPoints: [join(appDir, dir, `${name}-main.ts`)], outfile: join(out, `${name}.cjs`), external: ["electron", `./${name}-entry.cjs`] })).metafile;
-    meta[`${name}Entry`] = (await build({ ...node, entryPoints: [join(appDir, dir, `${name}-entry.ts`)], outfile: join(out, `${name}-entry.cjs`) })).metafile;
+    const defines = name === "pty" ? { define: { __AXIS_NATIVE_TERMINAL__: nativeTerminal ? "true" : "false", __AXIS_NATIVE_LIST__: JSON.stringify(nativeList(readManifest(MANIFEST), `${platform}-${arch}`)) }, minifySyntax: true } : {};
+    meta[`${name}Entry`] = (await build({ ...node, entryPoints: [join(appDir, dir, `${name}-entry.ts`)], outfile: join(out, `${name}-entry.cjs`), ...defines })).metafile;
   }
   // `rendererEntry` is for the bundle test's refused-name case only.
   meta.renderer = (await build(rendererBuildOptions(join(out, "renderer"), rendererEntry ?? join(appDir, "renderer", dev ? "dev-main.tsx" : "main.tsx")))).metafile;
@@ -110,11 +119,16 @@ export async function bundle(out = join(appDir, "dist", "app"), { smoke = false,
   copyFileSync(join(appDir, "renderer", "shell.css"), join(out, "renderer", "shell.css"));
   copyFileSync(join(appDir, "THIRD-PARTY-NOTICES.txt"), join(out, "THIRD-PARTY-NOTICES.txt"));
   if (existsSync(chromiumLicences())) copyFileSync(chromiumLicences(), join(out, "LICENSES.chromium.html"));
+  if (native !== undefined) {
+    mkdirSync(join(out, "native"), { mode: 0o700 });
+    stageNative({ manifest: readManifest(MANIFEST), pkgDir: join(appDir, "..", "..", "node_modules", "node-pty"), nativeDir: native, outDir: join(out, "native", "node-pty"), platform, arch });
+  }
   return meta;
 }
 
 if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
   const at = process.argv.indexOf("--out");
   const dev = process.argv.includes("--dev");
-  await bundle(at === -1 ? (dev ? join(appDir, "dist", "dev-app") : undefined) : resolve(process.argv[at + 1]), { smoke: process.argv.includes("--smoke"), dev });
+  const nat = process.argv.indexOf("--native");
+  await bundle(at === -1 ? (dev ? join(appDir, "dist", "dev-app") : undefined) : resolve(process.argv[at + 1]), { smoke: process.argv.includes("--smoke"), dev, ...(nat === -1 ? {} : { native: resolve(process.argv[nat + 1]) }) });
 }

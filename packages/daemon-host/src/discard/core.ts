@@ -14,7 +14,7 @@
 // the orphan side is read before the blobs (DC-4f's project mutex keeps one discard per workspace at a time).
 import { randomBytes } from "node:crypto";
 import type { AuditEventInput } from "@axis/audit";
-import type { FileState, Journal } from "@axis/journal";
+import { OPERATION_ID, type FileState, type Journal } from "@axis/journal";
 import { contentDigest, type BackupStore } from "../bindings/backup-store.js";
 import { closed, discardError, internal, unavailable } from "./errors.js";
 
@@ -84,8 +84,16 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
   const random = deps.random ?? ((n: number) => randomBytes(n));
   const newId = (): string => Buffer.from(random(16)).toString("base64url");
   const { journal, transact } = deps;
-  /** This core's intents between their first blob and their transaction: their blobs are counted by their own `adding`. */
+  /**
+   * This core's intents between their first blob and their transaction: their blobs are counted by their own `adding`.
+   * The set lives in this core, so DC-4f builds ONE core per backup store.
+   */
   const inFlight = new Set<string>();
+  /** An id from a caller, checked as a primitive of its exact pattern before any journal call: a mistake is `not_allowed`. */
+  const id = (v: unknown): string => {
+    if (typeof v !== "string" || !OPERATION_ID.test(v)) throw discardError("not_allowed");
+    return v;
+  };
 
   /** The `phase` audit row of one operation: ids and counts only (section 10.4); the finding count on the start row only. */
   const auditRow = (opId: string, phase: "start" | "done" | "partial" | "reconciled", actor: "user" | "daemon", secretFindingCount?: number): void => {
@@ -197,6 +205,8 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
         return { operationId, fileIds: files.map((f) => f.fileId) };
       } catch (e) {
         // Nothing was recorded: remove what was put (best effort; a blob left by a failed removal is an orphan for the sweep).
+        // The id leaves the in-flight set first, so its blobs count as orphans while they are being removed.
+        inFlight.delete(operationId);
         for (const f of put) await deps.store.remove(operationId, f).catch(() => undefined);
         throw closed(e);
       } finally {
@@ -217,18 +227,21 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
         const { workspaceId, sourceOperationId, fileIds, acceptUncertain } = req as { workspaceId: unknown; sourceOperationId: unknown; fileIds: unknown; acceptUncertain: unknown };
         if (typeof workspaceId !== "string") throw discardError("workspace_not_ready");
         ready(workspaceId);
-        if (typeof sourceOperationId !== "string") throw discardError("operation_not_found");
-        const source = journal.discardReads.detail(sourceOperationId);
+        const sourceOpId = id(sourceOperationId);
+        const source = journal.discardReads.detail(sourceOpId);
         if (source === undefined || source.operation.kind !== "discard" || source.operation.workspaceId !== workspaceId) throw discardError("operation_not_found");
         if (source.operation.release !== "none") throw discardError("backup_released");
         if (!Array.isArray(fileIds)) throw discardError("not_allowed");
         const n: unknown = fileIds.length;
         if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || n > 200) throw discardError("not_allowed");
-        const rows = new Map(journal.discardReads.privateFiles(sourceOperationId).map((f) => [f.fileId, f]));
+        const rows = new Map(journal.discardReads.privateFiles(sourceOpId).map((f) => [f.fileId, f]));
         const picked: { fileId: string; path: string; beforeDigest: string; afterDigest: string; bytes: number }[] = [];
+        const seen = new Set<string>();
         for (let i = 0; i < n; i++) {
-          const id: unknown = fileIds[i];
-          const row = typeof id === "string" ? rows.get(id) : undefined;
+          const fileId = id(fileIds[i]);
+          if (seen.has(fileId)) throw discardError("not_allowed"); // one file named twice
+          seen.add(fileId);
+          const row = rows.get(fileId);
           if (row === undefined) throw discardError("file_not_found");
           if ((row.state === "uncertain" || row.state === "restore_uncertain") && acceptUncertain !== true) throw discardError("uncertain_needs_decision");
           picked.push({ fileId: row.fileId, path: row.path, beforeDigest: row.afterDigest, afterDigest: row.beforeDigest, bytes: 0 });
@@ -236,7 +249,7 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
         const operationId = newId();
         transact(() => {
           ready(workspaceId);
-          journal.discards.begin({ id: operationId, workspaceId, kind: "restore", sourceOperationId, secretInBackup: false, hunkCount: picked.length, files: picked });
+          journal.discards.begin({ id: operationId, workspaceId, kind: "restore", sourceOperationId: sourceOpId, secretInBackup: false, hunkCount: picked.length, files: picked });
           journal.discards.reserve(operationId, picked.map((f) => f.fileId));
           auditRow(operationId, "start", "user");
         });
@@ -249,7 +262,9 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
     /** One file's step (no audit row: the final or settling transaction counts them). */
     mark(opId: string, fileId: string, step: FileStep, lostChange = false): void {
       try {
-        transact(() => journal.discards.markFile(opId, fileId, step, lostChange));
+        const op = id(opId);
+        const file = id(fileId);
+        transact(() => journal.discards.markFile(op, file, step, lostChange));
       } catch (e) {
         throw closed(e);
       }
@@ -258,9 +273,10 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
     /** The final transaction of a call that ran to its end, with its `done` or `partial` audit row, by the user. */
     finish(opId: string): "done" | "partial" | "reconciled" | "open" {
       try {
+        const op = id(opId);
         return transact(() => {
-          const to = journal.discards.finish(opId);
-          auditRow(opId, to === "done" ? "done" : "partial", "user");
+          const to = journal.discards.finish(op);
+          auditRow(op, to === "done" ? "done" : "partial", "user");
           return to;
         });
       } catch (e) {
@@ -274,9 +290,10 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
      */
     settle(opId: string, observe: (fileId: string) => "after" | "before" | "neither"): boolean {
       try {
+        const op = id(opId);
         return transact(() => {
-          const changed = journal.discards.settle(opId, observe);
-          if (changed) auditRow(opId, "reconciled", "daemon");
+          const changed = journal.discards.settle(op, observe);
+          if (changed) auditRow(op, "reconciled", "daemon");
           return changed;
         });
       } catch (e) {
@@ -292,10 +309,10 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
     async readBlob(workspaceId: string, restoreOperationId: string, fileId: string): Promise<Uint8Array> {
       try {
         swept();
-        const restore = typeof restoreOperationId === "string" ? journal.discardReads.detail(restoreOperationId) : undefined;
+        const restore = journal.discardReads.detail(id(restoreOperationId));
         if (restore === undefined || restore.operation.kind !== "restore" || restore.operation.state !== "open" || restore.operation.workspaceId !== workspaceId) throw discardError("not_allowed");
         const sourceId = restore.operation.sourceOperationId;
-        if (sourceId === null || typeof fileId !== "string" || journal.discardReads.reservedBy(sourceId, fileId) !== restoreOperationId) throw discardError("not_allowed");
+        if (sourceId === null || journal.discardReads.reservedBy(sourceId, id(fileId)) !== restoreOperationId) throw discardError("not_allowed");
         const row = journal.discardReads.privateFiles(sourceId).find((f) => f.fileId === fileId);
         if (row === undefined) throw discardError("file_not_found");
         let storeFailed = false;

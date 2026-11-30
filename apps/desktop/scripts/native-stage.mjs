@@ -13,11 +13,20 @@
 //   verified bytes themselves are written, then hashed again. A platform the manifest does not list, or lists as "unpromoted"
 //   (linux-x64 until its first build is promoted, §5), refuses. It stages into a fresh private sibling directory and renames it
 //   into place only when every file passed, so a refusal leaves nothing, and an existing output (or a dangling link) refuses.
-// - lib/shared and lib/worker are Windows-only and not staged (Windows is refused in v1, §8). lib/utils.js is staged as
-//   upstream ships it here; P4 replaces it with our own loader (one approved path, no search, §6).
+// - lib/shared and lib/worker are Windows-only and not staged (Windows is refused in v1, §8). lib/utils.js is REPLACED (P4): the
+//   staged file is ours (apps/desktop/native/node-pty-utils.js, one approved path, no search, §6), checked against the entry's
+//   sha256, while upstream's own copy must still be the entry's upstreamSha256 (a tripwire for a changed package).
+// - nativeList: the approved list bundled into the pty entry at build time (P4), derived from the manifest alone.
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+/** The one replaced runtime file, and its replacement (a path in this repository). */
+export const REPLACED = Object.freeze({ path: "lib/utils.js", replacedBy: "apps/desktop/native/node-pty-utils.js" });
+/** The one path a platform's native module may load from (the loader's fixed table, §6). darwin waits for OS-21 (§8). */
+export const NATIVE_TABLE = Object.freeze({ "linux-x64": "build/Release/pty.node" });
 
 export class NativeInputError extends Error {}
 const refuse = (why) => {
@@ -39,6 +48,11 @@ export function readManifest(path) {
   const safe = (re) => (f) => typeof f?.path === "string" && re.test(f.path) && HEX64.test(f.sha256 ?? "");
   const unique = (list) => new Set(list.map((f) => f.path)).size === list.length;
   if (!Array.isArray(m?.runtimeFiles) || m.runtimeFiles.length === 0 || !m.runtimeFiles.every(safe(RUNTIME)) || !unique(m.runtimeFiles)) refuse("manifest: runtime files");
+  // Exactly lib/utils.js is replaced, by exactly our file, and upstream's own hash is kept beside it.
+  for (const f of m.runtimeFiles) {
+    const replaced = f.replacedBy !== undefined || f.upstreamSha256 !== undefined;
+    if (replaced !== (f.path === REPLACED.path) || (replaced && (f.replacedBy !== REPLACED.replacedBy || !HEX64.test(f.upstreamSha256 ?? "")))) refuse("manifest: replaced runtime file");
+  }
   const REGISTRY = /^https:\/\/registry\.npmjs\.org\//;
   if (!REGISTRY.test(m.package.resolved ?? "") || m.package.dependencies === null || typeof m.package.dependencies !== "object" || !REGISTRY.test(m.nodeAddonApi?.resolved ?? "")) refuse("manifest: package source");
   for (const [key, files] of Object.entries(m?.native ?? {})) {
@@ -131,7 +145,7 @@ function verified(dir, f, what) {
  * Stage the private package copy for `platform-arch` into `outDir` (which must not exist). `nativeDir` holds the native files at
  * the manifest's paths (the installed package for the macOS prebuilds; P2's build output for Linux). Returns what was staged.
  */
-export function stageNative({ manifest, pkgDir, nativeDir = pkgDir, outDir, platform, arch }) {
+export function stageNative({ manifest, pkgDir, nativeDir = pkgDir, outDir, platform, arch, repoRoot = REPO_ROOT }) {
   const key = `${platform}-${arch}`;
   const files = manifest.native[key];
   if (files === undefined) refuse(`stage: ${key} is not a supported platform`);
@@ -139,7 +153,13 @@ export function stageNative({ manifest, pkgDir, nativeDir = pkgDir, outDir, plat
   // Every file is checked before anything is written; an unlisted top-level lib/*.js refuses (it would be loadable).
   const listed = new Set(manifest.runtimeFiles.map((f) => f.path));
   for (const n of readdirSync(join(pkgDir, "lib"))) if (n.endsWith(".js") && !n.endsWith(".test.js") && !listed.has(`lib/${n}`)) refuse(`stage: lib/${n} is not listed`);
-  const checked = [...manifest.runtimeFiles.map((f) => verified(pkgDir, f, "runtime")), ...files.map((f) => verified(nativeDir, f, "native"))];
+  // A replaced file: upstream's copy must still be the pinned one, and our replacement's bytes are what is staged.
+  const runtime = (f) => {
+    if (f.replacedBy === undefined) return verified(pkgDir, f, "runtime");
+    verified(pkgDir, { path: f.path, sha256: f.upstreamSha256 }, "upstream");
+    return { ...verified(repoRoot, { path: f.replacedBy, sha256: f.sha256 }, "replacement"), path: f.path };
+  };
+  const checked = [...manifest.runtimeFiles.map(runtime), ...files.map((f) => verified(nativeDir, f, "native"))];
   // A fresh private sibling, renamed into place only when everything passed: a refusal leaves nothing behind.
   const work = join(dirname(outDir), `.${basename(outDir)}.staging-${process.pid}-${Date.now()}`);
   mkdirSync(work);
@@ -176,4 +196,35 @@ export function stageNative({ manifest, pkgDir, nativeDir = pkgDir, outDir, plat
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+}
+
+/**
+ * The approved list the pty entry carries (bundled at build time, P4): the platform's native entries and every runtime file's
+ * staged hash. Anything but exactly one promoted entry at the fixed table's path gives an EMPTY list, which the loader refuses.
+ */
+export function nativeList(manifest, key) {
+  const files = manifest.native?.[key];
+  const want = Object.hasOwn(NATIVE_TABLE, key) ? NATIVE_TABLE[key] : undefined;
+  if (want === undefined || !Array.isArray(files) || files.length !== 1 || files[0].path !== want || !HEX64.test(files[0].sha256 ?? "") || Object.keys(files[0]).sort().join() !== "path,sha256") return { native: [], runtime: [] };
+  return { native: [{ path: want, sha256: files[0].sha256 }], runtime: manifest.runtimeFiles.map((f) => ({ path: f.path, sha256: f.sha256 })) };
+}
+
+/** Promoted Linux hashes with no committed attestation of the same hash (the record and the manifest kept in step; CI only). */
+export function attestationGaps(manifest, attestationsDir) {
+  const gaps = [];
+  for (const [key, files] of Object.entries(manifest.native)) {
+    if (!Object.hasOwn(NATIVE_TABLE, key) || !Array.isArray(files)) continue;
+    for (const f of files) {
+      const p = join(attestationsDir, `${key}-${f.sha256}.json`);
+      let a;
+      try {
+        a = JSON.parse(readFileSync(p, "utf8"));
+      } catch {
+        gaps.push(`${key}: no attestation for ${f.sha256}`);
+        continue;
+      }
+      if (a.kind !== "axis.native-build/1" || a.platform !== key || a.sha256 !== f.sha256 || a.file !== f.path) gaps.push(`${key}: the attestation does not match ${f.sha256}`);
+    }
+  }
+  return gaps;
 }

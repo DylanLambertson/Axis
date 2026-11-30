@@ -200,3 +200,46 @@ test("a store that wrote other bytes than given is a defect: refused and removed
   ok.settle(d.operationId, () => "after");
   for (const v of ["true", 1, {}]) assert.equal(await reason(() => ok.beginRestore({ workspaceId: r.workspace, sourceOperationId: d.operationId, fileIds: [d.fileIds[0] as string], acceptUncertain: v as never })), "uncertain_needs_decision", String(v));
 });
+
+test("a caller's mistake is not_allowed before any journal call: a malformed id anywhere, a file named twice in a restore", { skip }, async () => {
+  const r = await coreRig();
+  const { core } = withDeps(r);
+  const d = await core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [one()] });
+  const f = d.fileIds[0] as string;
+  core.mark(d.operationId, f, "replacing");
+  core.mark(d.operationId, f, "written");
+  core.finish(d.operationId);
+  const bad = ["../x", "short", 7, { toString: () => d.operationId }];
+  for (const b of bad) {
+    assert.equal(await reason(() => core.beginRestore({ workspaceId: r.workspace, sourceOperationId: b as never, fileIds: [f] })), "not_allowed", `source ${String(b)}`);
+    assert.equal(await reason(() => core.mark(b as never, f, "replacing")), "not_allowed", `mark ${String(b)}`);
+    assert.equal(await reason(() => core.mark(d.operationId, b as never, "replacing")), "not_allowed", `mark file ${String(b)}`);
+    assert.equal(await reason(() => core.finish(b as never)), "not_allowed", `finish ${String(b)}`);
+    assert.equal(await reason(() => core.settle(b as never, () => "after")), "not_allowed", `settle ${String(b)}`);
+    assert.equal(await reason(core.readBlob(r.workspace, b as never, f)), "not_allowed", `read ${String(b)}`);
+  }
+  assert.equal(await reason(() => core.beginRestore({ workspaceId: r.workspace, sourceOperationId: d.operationId, fileIds: [f, f] })), "not_allowed", "a file named twice");
+  const rest = core.beginRestore({ workspaceId: r.workspace, sourceOperationId: d.operationId, fileIds: [f] });
+  assert.equal(await reason(core.readBlob(r.workspace, rest.operationId, "../x" as never)), "not_allowed", "a malformed file id");
+});
+
+test("a refused intent whose blob could not be removed is an orphan again; readBlob before the sweep and a NaN usage are unavailable", { skip }, async () => {
+  const r = await coreRig();
+  const other = await coreRig(r.dir, { store: r.store });
+  // The first intent's blob lands, its journal begin refuses (busy), and its removal fails: the blob stays, an orphan.
+  const busy = await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [one("busy.ts")] });
+  let report = false;
+  const store = {
+    remove: () => Promise.reject(new Error("EIO")),
+    usage: async () => new Map([...(await r.store.usage())].map(([op, b]) => [op, report && !r.journal.discardReads.isLive(op) ? 256 * 1024 * 1024 : b])),
+  };
+  const { core } = withDeps(r, { store });
+  assert.equal(await reason(core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [one("left.ts")] })), "operation_busy");
+  report = true;
+  assert.equal(await reason(core.beginDiscard({ workspaceId: other.workspace, hunkCount: 1, secretFindingCount: 0, files: [one("next.ts")] })), "backup_quota", "the left blob counts as an orphan: its id left the in-flight set");
+  void busy;
+  const notSwept = withDeps(r, { store: { sweepState: () => "not_run" } }).core;
+  assert.equal(await reason(notSwept.readBlob(r.workspace, "x".repeat(22), "y".repeat(22))), "E_UNAVAILABLE");
+  const nan = withDeps(r, { store: { usage: async () => new Map([["z".repeat(22), Number.NaN]]) } }).core;
+  assert.equal(await reason(nan.beginDiscard({ workspaceId: other.workspace, hunkCount: 1, secretFindingCount: 0, files: [one("nan.ts")] })), "E_UNAVAILABLE");
+});
