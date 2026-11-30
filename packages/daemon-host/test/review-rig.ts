@@ -189,6 +189,8 @@ export async function reviewRig(options: RigOptions = {}) {
   let conn = 0;
   return {
     root, repo, git, write, journal, trees, transitionOptions, acks, calls, rpcEvents, workspaceId, newWorkspace, newRun, genv,
+    /** The review service the handlers use, for a test that calls the shared selection resolver directly. */
+    review: spyReview,
     async connect(actor = "user", kind?: "web" | "plugin"): Promise<Client> {
       const { client, server } = memoryPair();
       ports.push(client);
