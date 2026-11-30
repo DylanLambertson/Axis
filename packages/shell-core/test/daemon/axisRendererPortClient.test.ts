@@ -295,27 +295,59 @@ suite('Axis renderer port client (OS-3.2b)', () => {
 		assert.strictEqual(closes(), 0, '5 x 64 strays, each run followed by a good answer');
 	});
 
-	test('more than 64 abandoned calls: the oldest ids are forgotten (bounded), the newest 64 answers are still expected', async () => {
-		const { client, deliver, closes } = await opened();
-		for (let i = 0; i < 100; i++) {
+	test('cancelled calls whose answers are still expected: none forgotten early; at 64 a new call is busy, nothing sent; each answer frees one', async () => {
+		const { client, deliver, closes, timers, sent } = await opened();
+		for (let i = 0; i < 64; i++) {
 			const ac = new AbortController();
 			const call = client.call('axis.projects', 'list', {}, { signal: ac.signal });
 			ac.abort();
 			await call.catch(() => undefined);
 		}
-		// The late answers of the newest 64 (c37 to c100) are expected: none counts.
-		for (let i = 37; i <= 100; i++) {
-			deliver({ v: 1, id: `c${i}`, ok: false, error: { code: 'E_CANCELLED' } });
+		const before = sent.length;
+		assert.strictEqual(await code(client.call('axis.projects', 'list', {})), 'E_BACKPRESSURE', '64 answers still expected: busy here');
+		assert.strictEqual(sent.length, before, 'nothing sent');
+		// Answers arriving long after, in any order, are all expected: none counts, and each frees one place.
+		deliver({ v: 1, id: 'c64', ok: false, error: { code: 'E_CANCELLED' } });
+		const next = client.call('axis.projects', 'list', {});
+		deliver({ v: 1, id: 'c65', ok: true, result: { n: 1 } });
+		assert.deepStrictEqual(await next, { ok: true, result: { n: 1 } });
+		for (let i = 1; i <= 40; i++) {
+			deliver({ v: 1, id: `c${i}`, ok: true, result: {} });
 		}
-		assert.strictEqual(closes(), 0);
-		// The 36 oldest were forgotten (the set holds 64): their answers count, and 29 more strays pass the cap of 64.
-		for (let i = 1; i <= 36; i++) {
-			deliver({ v: 1, id: `c${i}`, ok: false, error: { code: 'E_CANCELLED' } });
+		assert.strictEqual(closes(), 0, 'late answers of a long burst never count');
+		// An answer the daemon never sent within its timeout plus the margin is forgotten; one arriving after that counts.
+		timers.run(30_000 + AXIS_PORT_ANSWER_MARGIN_MS);
+		for (let i = 41; i <= 63; i++) {
+			deliver({ v: 1, id: `c${i}`, ok: true, result: {} });
 		}
-		assert.strictEqual(closes(), 0, '36 counted, under the cap');
-		for (let i = 0; i < 29; i++) {
+		for (let i = 0; i <= AXIS_PORT_MAX_DROPPED - 23; i++) {
 			deliver({ v: 1, id: `x${i}`, ok: true, result: {} });
 		}
-		assert.strictEqual(closes(), 1, 'the forgotten ids counted toward the cap: the set is bounded at 64');
+		assert.strictEqual(closes(), 1, 'the 23 forgotten answers counted with the strays past the cap');
+	});
+
+	test('a burst of cancels faster than the daemon answers never closes the connection', async () => {
+		const { client, deliver, closes } = await opened();
+		const pending: string[] = [];
+		let n = 0;
+		for (let round = 0; round < 10; round++) {
+			for (let i = 0; i < 40; i++) {
+				const ac = new AbortController();
+				const call = client.call('axis.projects', 'list', {}, { signal: ac.signal });
+				ac.abort();
+				if ((await code(call)) === 'E_CANCELLED') {
+					pending.push(`c${++n}`);
+				}
+			}
+			// The daemon answers only half of them before the next round.
+			for (const id of pending.splice(0, 20)) {
+				deliver({ v: 1, id, ok: false, error: { code: 'E_CANCELLED' } });
+			}
+		}
+		for (const id of pending.splice(0)) {
+			deliver({ v: 1, id, ok: false, error: { code: 'E_CANCELLED' } });
+		}
+		assert.ok(n > 64, `${n} cancels`);
+		assert.strictEqual(closes(), 0);
 	});
 });

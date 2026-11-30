@@ -19,7 +19,10 @@
 //   real daemon's is 16): more is `E_BACKPRESSURE`, a closed busy, never a hang, and nothing is sent the daemon would refuse; each waits at most the welcome's `maxTimeoutMs` plus 5 s (`E_TIMEOUT`, and a cancel is sent). An abort sends one
 //   cancel and fails the call `E_CANCELLED`. A close fails every waiting call `unavailable`, once.
 // - The daemon answers a call this side cancelled or timed out once more (E_CANCELLED, or its late answer): that one answer is
-//   expected and dropped uncounted (the last 64 such ids are kept). Any other frame for no waiting call (a second answer, an
+//   expected and dropped uncounted. Such an id is kept until its answer, or until the welcome's `maxTimeoutMs` plus 5 s has
+//   passed (the daemon ends every call within its timeout); none is forgotten early, so a burst of cancels faster than the
+//   daemon answers never turns a late answer into a stray. While 64 such answers are still expected, a new call is
+//   `E_BACKPRESSURE` (the waiting slot itself is free at once). Any other frame for no waiting call (a second answer, an
 //   unknown id) is dropped and counted; past 64 such frames since the last good answer the connection is closed rather than read
 //   forever (a good answer resets the count, so strays spread over a long healthy session never add up). A pushed event frame
 //   (axis.events) is not expected: this client asks for no subscription; the events slice must read them before this count. A malformed frame naming a waiting call fails that call `invalid_reply`.
@@ -190,8 +193,8 @@ export class AxisRendererPortClient implements IAxisConnectedClient {
 	readonly #welcome: IAxisWelcome;
 	readonly #timers: NonNullable<IAxisRendererPortOptions['timers']>;
 	readonly #waiting = new Map<string, Waiting>();
-	/** Ids this side cancelled or timed out, whose one late answer is expected (at most AXIS_PORT_MAX_PENDING, oldest first). */
-	readonly #abandoned = new Set<string>();
+	/** Ids this side cancelled or timed out, whose one late answer is expected, each with the timer that forgets it. */
+	readonly #abandoned = new Map<string, unknown>();
 	readonly #offs: Array<() => void> = [];
 	#n = 0;
 	#dropped = 0;
@@ -265,7 +268,7 @@ export class AxisRendererPortClient implements IAxisConnectedClient {
 		if (!METHOD.test(method) || !isFrame(payload)) {
 			return Promise.reject(new AxisPortError('E_INVALID_ARGUMENT'));
 		}
-		if (this.#waiting.size >= Math.min(AXIS_PORT_MAX_PENDING, this.#welcome.maxInFlight)) {
+		if (this.#waiting.size >= Math.min(AXIS_PORT_MAX_PENDING, this.#welcome.maxInFlight) || this.#abandoned.size >= AXIS_PORT_MAX_PENDING) {
 			return Promise.reject(new AxisPortError('E_BACKPRESSURE'));
 		}
 		const { signal } = options;
@@ -275,10 +278,7 @@ export class AxisRendererPortClient implements IAxisConnectedClient {
 		const id = `c${++this.#n}`;
 		return new Promise((resolve, reject) => {
 			const cancel = () => {
-				this.#abandoned.add(id);
-				if (this.#abandoned.size > AXIS_PORT_MAX_PENDING) {
-					this.#abandoned.delete(this.#abandoned.values().next().value as string);
-				}
+				this.#abandoned.set(id, this.#timers.set(() => this.#abandoned.delete(id), this.#welcome.maxTimeoutMs + AXIS_PORT_ANSWER_MARGIN_MS));
 				try {
 					this.#port.send({ v: 1, cancel: id });
 				} catch {
@@ -346,7 +346,10 @@ export class AxisRendererPortClient implements IAxisConnectedClient {
 		}
 		const waiting = this.#waiting.get(answer.id);
 		if (waiting === undefined) {
-			if (!this.#abandoned.delete(answer.id)) {
+			if (this.#abandoned.has(answer.id)) {
+				this.#timers.clear(this.#abandoned.get(answer.id));
+				this.#abandoned.delete(answer.id);
+			} else {
 				this.#drop(); // a second answer or an unknown id
 			}
 			return;
@@ -372,6 +375,10 @@ export class AxisRendererPortClient implements IAxisConnectedClient {
 		for (const w of [...this.#waiting.values()]) {
 			w.settle(new AxisPortError('unavailable'));
 		}
+		for (const timer of this.#abandoned.values()) {
+			this.#timers.clear(timer);
+		}
+		this.#abandoned.clear();
 	}
 }
 
