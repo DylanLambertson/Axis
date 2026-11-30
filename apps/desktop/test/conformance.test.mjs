@@ -141,6 +141,17 @@ test("the stage refuses before anything is staged: another umask, a work directo
   const w = join(tmp(t), "w");
   await assert.rejects(stage({ artifact: art, work: w, umask: 0o022 }), fails(/expected e333c757/));
   assert.equal(existsSync(join(w, "scratch-manifest.json")), false, "no scratch manifest before the hash matched");
+  // With the hash matching, the scratch manifest is written (outside the repository) and a bundle that is not stamped refuses.
+  const { createHash } = await import("node:crypto");
+  const w2 = join(tmp(t), "w2");
+  const built = [];
+  await assert.rejects(
+    stage({ artifact: art, work: w2, umask: 0o022, first: createHash("sha256").update("not the expected module").digest("hex"), bundleFn: async (out, o) => void built.push([out, o]) }),
+    fails(/the good test bundle is not stamped as one/),
+  );
+  const scratch = JSON.parse(readFileSync(join(w2, "scratch-manifest.json"), "utf8"));
+  assert.deepEqual(scratch.native["linux-x64"], [{ path: "build/Release/pty.node", sha256: createHash("sha256").update("not the expected module").digest("hex") }]);
+  assert.deepEqual(built.map(([out, o]) => [out, o.manifestPath, o.nativeTerminal]), [[join(w2, "good"), join(w2, "scratch-manifest.json"), true]]);
 });
 
 test("a bundle from another manifest is stamped as a TEST bundle, which assertShippable refuses; manifestPath has no CLI or env", async (t) => {
@@ -154,7 +165,8 @@ test("a bundle from another manifest is stamped as a TEST bundle, which assertSh
   assert.ok(existsSync(join(test1, TEST_BUNDLE_MARKER)));
   assert.throws(() => assertShippable(test1), /test bundle .* must never ship/);
   const src = readFileSync(join(here, "..", "scripts", "bundle.mjs"), "utf8");
-  const cli = src.slice(src.indexOf('if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url))'));
-  assert.ok(cli.length > 0 && !/manifest/i.test(cli), "the command line cannot set it");
+  const at = src.indexOf('if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url))');
+  assert.notEqual(at, -1, "the command line block is found");
+  assert.ok(!/manifest/i.test(src.slice(at)), "the command line cannot set it");
   assert.deepEqual(src.match(/process\.env(?:\.[A-Za-z_]+|\[[^\]]*\])?/g) ?? [], ["process.env.NODE_ENV"], "nor the environment (only the renderer's NODE_ENV define)");
 });

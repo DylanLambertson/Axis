@@ -45,13 +45,16 @@ const M = [
   ["c", "an empty list accepted", 'if (files.size === 0) fail("tree: the list is empty");', ""],
   // The expected hash.
   ["e", "the constant after the promotion", "return entry.length === 1 ? entry[0].sha256 : undefined;", "return FIRST_BUILD_SHA256;"],
-  ["e", "any unpromoted value", 'return entry === "unpromoted" ? FIRST_BUILD_SHA256 : undefined;', "return FIRST_BUILD_SHA256;"],
+  ["e", "any unpromoted value", 'return entry === "unpromoted" ? first : undefined;', "return first;"],
   ["e", "a stale constant not seen", 'return Array.isArray(manifest.native?.["linux-x64"]) && source.includes("FIRST_BUILD_SHA256");', "return false;"],
   // The stage's refusals.
   ["s", "another umask accepted", "if (umask !== 0o022) fail", "if (false) fail"],
   ["s", "a work directory in the repository", "if (!outsideRepo(work)) fail", "if (false) fail"],
   ["s", "an unexpected hash accepted", "if (want === undefined || got !== want) fail", "if (want === undefined) fail"],
   ["s", "a relative path counted as outside", "return isAbsolute(path) && ", "return "],
+  ["s", "an unstamped test bundle accepted", "if (!refused) fail", "if (false) fail"],
+  ["s", "the scratch manifest written before the hash check", "if (want === undefined || got !== want) fail(`stage: pty.node is ${got}, expected ${want}`);", "if (false) fail(\"\");"],
+  ["s", "a scratch manifest inside the repository", 'if (!outsideRepo(manifestPath)) fail("stage: the scratch manifest must be outside the repository");', "", "the scratch manifest is a file in the work directory, which was already refused unless outside the repository (a backstop)"],
   // The stamp.
   ["b", "a bundle from another manifest not stamped", "  if (manifestPath !== MANIFEST) writeFileSync(join(out, TEST_BUNDLE_MARKER)", "  if (false) writeFileSync(join(out, TEST_BUNDLE_MARKER)"],
   ["b", "a test bundle accepted as shippable", "if (marked) throw new Error", "if (false) throw new Error"],

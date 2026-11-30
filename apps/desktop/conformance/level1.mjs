@@ -32,12 +32,18 @@ async function check(name, fn) {
 const within = (ms, promise, what) =>
   Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what}: no answer within ${ms} ms`)), ms))]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Gone, or a zombie (dead, not yet reaped by its parent: an interactive dash reaps only before a prompt). */
 const gone = (pid) => {
   try {
     process.kill(pid, 0);
-    return false;
   } catch (e) {
     return e.code === "ESRCH";
+  }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) === "Z";
+  } catch {
+    return true;
   }
 };
 
@@ -126,9 +132,19 @@ export async function run(electron, argv) {
     const open = async () => {
       const h = await spawn();
       port.grantTerminal(h.terminalId, "conformance");
-      const attached = new Promise((r) => data.onMessage((m) => m?.t === "attached" && m.term === h.terminalId && r()));
-      data.send({ t: "attach", term: h.terminalId });
-      await within(10_000, attached, "attach");
+      // The grant goes over control and the attach over data, two unordered ports: a refused attach is tried again (bounded).
+      let state = "waiting";
+      const sub = data.onMessage((m) => {
+        if (m?.t === "attached" && m.term === h.terminalId) state = "attached";
+        else if (m?.t === "refused" && state === "waiting") state = "refused";
+      });
+      for (let i = 0; i < 50 && state !== "attached"; i++) {
+        state = "waiting";
+        data.send({ t: "attach", term: h.terminalId });
+        for (let j = 0; j < 40 && state === "waiting"; j++) await sleep(25);
+      }
+      sub.dispose();
+      if (state !== "attached") throw new Error("attach: never attached");
       const t = terminal(h, data, "conformance");
       const s = checkSession(await t.run("cat /proc/$$/stat"));
       shells.push(s.pid);
@@ -146,7 +162,9 @@ export async function run(electron, argv) {
           if (!(e instanceof PtySpawnError) || e.code !== "spawn_failed") throw new Error(`spawn ${n}: ${e === undefined ? "succeeded" : `${e.code ?? e}`}`);
         });
       }
-      await check("refused-one-closed-line", () => {
+      await check("refused-one-closed-line", async () => {
+        // stderr is a pipe, the spawn answer a port: wait (bounded) for the line before counting.
+        for (let i = 0; i < 100 && !stderr.includes(UNAVAILABLE); i++) await sleep(20);
         const lines = stderr.split("\n").filter((l) => l.includes(UNAVAILABLE));
         if (lines.length !== 1 || lines[0].trim() !== UNAVAILABLE) throw new Error(`stderr: ${JSON.stringify(stderr)}`);
         if (stderr.includes("pty.node") || stderr.includes(tree.root)) throw new Error("stderr names the file");
@@ -193,15 +211,16 @@ export async function run(electron, argv) {
         const e = await within(10_000, t2.exited, "exit after SIGKILL");
         if (e.signal !== "SIGKILL") throw new Error(JSON.stringify(e));
       });
-      // The input meter: a shell that reads nothing (sleep in the foreground) fills the terminal; the service refuses input once the
-      // measured queue passes its bound (1 MiB), which needs the 1.1.0 write-queue shape the meter reads.
+      // The input meter: a terminal in raw mode whose process reads nothing (the shell exec'd into sleep) fills the line discipline
+      // and the pty's buffers, so writes back up into node-pty's queue (canonical mode never pushes back: it overwrites its last
+      // byte); the service refuses input once the measured queue passes its bound (1 MiB), which needs the 1.1.0 queue shape.
       const { t: t3 } = await check("spawn-3", open);
       await check("input-meter", async () => {
         let refused = false;
         const raw = ctl.port2;
         raw.on("message", (ev) => { if (ev?.data?.t === "input-refused" && ev.data.term === t3.handle.terminalId) refused = true; });
-        t3.handle.write("sleep 60\n");
-        await sleep(200);
+        t3.handle.write("stty raw -echo; exec sleep 60\n");
+        await sleep(500);
         const chunk = "x".repeat(65_536);
         for (let i = 0; i < 40 && !refused; i++) {
           t3.handle.write(chunk);

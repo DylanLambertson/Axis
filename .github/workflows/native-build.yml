@@ -131,7 +131,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 022
-          ulimit -c 0
+          ulimit -c 0 -n 1024 -u 4096
           "$(node -p 'require("electron")')" --ozone-platform=headless apps/desktop/conformance/main.cjs \
             --stage "$RUNNER_TEMP/conformance/stage.json" --tree good --expect load
 
@@ -140,6 +140,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 022
+          ulimit -c 0 -n 1024 -u 4096
           for tree in tampered extra; do
             "$(node -p 'require("electron")')" --ozone-platform=headless apps/desktop/conformance/main.cjs \
               --stage "$RUNNER_TEMP/conformance/stage.json" --tree "$tree" --expect refuse
@@ -150,6 +151,7 @@ jobs:
         run: |
           set -uo pipefail
           umask 022
+          ulimit -c 0 -n 1024 -u 4096
           out="$("$(node -p 'require("electron")')" --ozone-platform=headless apps/desktop/conformance/main.cjs \
             --stage "$RUNNER_TEMP/conformance/stage.json" --tree tampered --expect load 2>&1)"
           code=$?
@@ -162,6 +164,6 @@ jobs:
         run: |
           set -euo pipefail
           umask 022
-          ulimit -c 0
+          ulimit -c 0 -n 1024 -u 4096
           ELECTRON_RUN_AS_NODE=1 "$(node -p 'require("electron")')" apps/desktop/conformance/abi.mjs \
             --stage "$RUNNER_TEMP/conformance/stage.json"

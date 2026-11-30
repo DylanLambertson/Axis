@@ -40,13 +40,21 @@ export function outsideRepo(path, repo = REPO) {
   return isAbsolute(path) && (rel.startsWith("..") || isAbsolute(rel)) && rel !== "";
 }
 
-export async function stage({ artifact, work, umask = process.umask(), manifestFile = MANIFEST }) {
+/** The process's umask, read without the deprecated no-argument call. */
+function currentUmask() {
+  const u = process.umask(0o022);
+  process.umask(u);
+  return u;
+}
+
+/** `first` and `bundleFn` are for the unit tests only (a fixture's hash, a bundle that does not stamp). */
+export async function stage({ artifact, work, umask = currentUmask(), manifestFile = MANIFEST, first = undefined, bundleFn = bundle }) {
   if (umask !== 0o022) fail(`stage: the umask is ${umask.toString(8)}, not 022`);
   if (!outsideRepo(work)) fail("stage: the work directory must be absolute and outside the repository");
   mkdirSync(work, { mode: 0o700 });
   const bytes = readRegular(artifact, "artifact/pty.node");
   const committed = readManifest(manifestFile);
-  const want = expectedHash(committed);
+  const want = first === undefined ? expectedHash(committed) : expectedHash(committed, first);
   const got = sha256(bytes);
   if (want === undefined || got !== want) fail(`stage: pty.node is ${got}, expected ${want}`);
   // The scratch promotion, only now that the hash is the expected one.
@@ -65,7 +73,7 @@ export async function stage({ artifact, work, umask = process.umask(), manifestF
   const trees = {};
   for (const name of ["good", "tampered", "extra"]) {
     const out = join(work, name);
-    await bundle(out, { native: input, nativeTerminal: true, manifestPath, platform: "linux", arch: "x64" });
+    await bundleFn(out, { native: input, nativeTerminal: true, manifestPath, platform: "linux", arch: "x64" });
     if (manifestPath !== manifestFile) {
       let refused = false;
       try {

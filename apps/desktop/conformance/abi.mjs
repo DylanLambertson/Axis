@@ -20,12 +20,18 @@ import { ConformanceError, checkLoaded } from "./checks.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Gone, or a zombie (dead, not yet reaped by its parent: an interactive dash reaps only before a prompt). */
 const gone = (pid) => {
   try {
     process.kill(pid, 0);
-    return false;
   } catch (e) {
     return e.code === "ESRCH";
+  }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) === "Z";
+  } catch {
+    return true;
   }
 };
 async function check(name, fn) {
@@ -55,8 +61,10 @@ async function main() {
   const opts = { name: "xterm-256color", cols: 80, rows: 24, cwd: env.HOME, env, encoding: "utf8", handleFlowControl: false };
   try {
     await check("write-queue-shape", async () => {
-      const pty = spawnPty("/bin/sh", ["-c", "sleep 30"], opts);
+      // Raw mode, so the unread input backs up into node-pty's queue (a canonical tty never pushes back).
+      const pty = spawnPty("/bin/sh", ["-c", "stty raw -echo; exec sleep 30"], opts);
       pids.push(pty.pid);
+      await sleep(300);
       const q = pty._writeStream?._writeQueue;
       if (!Array.isArray(q)) throw new Error("no _writeStream._writeQueue array");
       for (let i = 0; i < 16; i++) pty.write("y".repeat(65_536));
@@ -67,8 +75,9 @@ async function main() {
     });
     const spawn = createNodePtySpawn(spawnPty, "linux");
     await check("meter-and-group", async () => {
-      const child = spawn({ argv: ["/bin/sh", "-c", "sleep 30"], cwd: env.HOME, env, cols: 80, rows: 24 });
+      const child = spawn({ argv: ["/bin/sh", "-c", "stty raw -echo; exec sleep 30"], cwd: env.HOME, env, cols: 80, rows: 24 });
       pids.push(child.pid);
+      await sleep(300);
       if (child.group.kind !== "pgid" || child.group.pgid !== child.pid) throw new Error(JSON.stringify(child.group));
       const before = child.pendingWrite();
       for (let i = 0; i < 16; i++) child.write("z".repeat(65_536));
