@@ -101,5 +101,46 @@ export function admittedFs(adm: Admission, inner: BrokerFs = nodeBrokerFs): Brok
   };
 }
 
+/**
+ * The discard's file system (DC-4e, docs/design/discard-hunks.md section 4): the same ownership of every handle by the
+ * call's `Admission` (the descriptor budget, one close each, settlement), with the writes DC-4a's anchored replace makes.
+ * Each mutating call is a lookup registered as pending, so settlement never closes a handle under it. axis.files never
+ * gets this one: `admittedFs` above stays read-only.
+ */
+export function admittedWritableFs(adm: Admission, inner: BrokerFs = nodeBrokerFs): BrokerFs {
+  const { readlink, openDir, rename, link, unlink } = inner;
+  const registered = <A extends unknown[], R>(fn: (...a: A) => Promise<R>) =>
+    async (...a: A): Promise<R> => {
+      const leave = adm.enter();
+      try {
+        return await fn(...a);
+      } finally {
+        leave();
+      }
+    };
+  return {
+    realpath: (p) => inner.realpath(p),
+    lstat: (p) => inner.lstat(p),
+    open: async (p, mode): Promise<BrokerFile> => {
+      const file = await inner.open(p, mode);
+      return owned(adm, file, (close) => ({
+        stat: () => file.stat(),
+        read: (max: number) => file.read(max),
+        write: (d: Uint8Array) => file.write(d),
+        truncate: (n: number) => file.truncate(n),
+        ...(file.chmod === undefined ? {} : { chmod: (m: number) => (file.chmod as (m: number) => Promise<void>)(m) }),
+        ...(file.sync === undefined ? {} : { sync: () => (file.sync as () => Promise<void>)() }),
+        fdPath: () => file.fdPath(),
+        close,
+      }));
+    },
+    ...(rename === undefined ? {} : { rename: registered((a: string, b: string) => rename.call(inner, a, b)) }),
+    ...(link === undefined ? {} : { link: registered((a: string, b: string) => link.call(inner, a, b)) }),
+    ...(unlink === undefined ? {} : { unlink: registered((p: string) => unlink.call(inner, p)) }),
+    ...(readlink === undefined ? {} : { readlink: (p: string) => readlink.call(inner, p) }),
+    ...(openDir === undefined ? {} : { openDir: async (p: string) => ownedDir(adm, await openDir.call(inner, p)) }),
+  };
+}
+
 // The broker's file system names the files tests need: only `src/bindings` may import the broker itself.
 export { MAX_LINK_HOPS, nodeBrokerFs, type BrokerDir, type BrokerFile, type BrokerFs, type FileStat } from "@axis/broker";

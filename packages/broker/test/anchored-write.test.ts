@@ -125,10 +125,10 @@ test("nothing but the broker itself imports the anchored replace (it is DC-4's c
     }
   };
   walk(join(root, "packages"));
-  // DC-4's core is its one user outside the broker: the discard backup store, and nothing else.
-  const users = new Set(["packages/broker/src/contain-anchored-write.ts", "packages/broker/src/index.ts", "packages/daemon-host/src/bindings/backup-store.ts"]);
+  // DC-4's users outside the broker: the discard backup store and the discard's working-tree writer, and nothing else.
+  const users = new Set(["packages/broker/src/contain-anchored-write.ts", "packages/broker/src/index.ts", "packages/daemon-host/src/bindings/backup-store.ts", "packages/daemon-host/src/bindings/discard-fs.ts"]);
   const outside = hits.filter((h) => !h.startsWith("packages/broker/test/") && !users.has(h));
-  assert.deepEqual(outside, [], "no package source but the broker's own and the backup store names it");
+  assert.deepEqual(outside, [], "no package source but the broker's own, the backup store and the discard writer names it");
   assert.ok(hits.includes("packages/broker/src/index.ts"));
 });
 
@@ -220,4 +220,42 @@ test("after one failed rename or link the temporary file is still removed: possi
   assert.deepEqual(temps(w.wt), []);
   assert.equal(await reason(replaceAnchored(w.deps(traced({ fail: "link" }).fs), "wt1", "n.txt", Buffer.from("new"), { base: ABSENT, maxBytes: 1024 })), "possibly-written");
   assert.deepEqual(temps(w.wt), []);
+});
+
+test("beforeRename sees the replaced file and its parent through their handles, last; a refusal there places nothing", { skip }, async () => {
+  const w = arena();
+  mkdirSync(join(w.wt, "d"));
+  writeFileSync(join(w.wt, "d/a.txt"), "old");
+  const seen: Array<{ id: string; uid?: number; gid?: number; parentId: string }> = [];
+  await replaceAnchored(w.deps(), "wt1", "d/a.txt", Buffer.from("new"), {
+    base: dg("old"),
+    maxBytes: 1024,
+    beforeRename: (replaced, parent) => void seen.push({ id: replaced.id, ...(replaced.uid === undefined ? {} : { uid: replaced.uid }), ...(replaced.gid === undefined ? {} : { gid: replaced.gid }), parentId: parent.id }),
+  });
+  const before = statSync(join(w.wt, "d"), { bigint: true });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0]?.parentId, `${before.dev}:${before.ino}`, "the parent's own identity");
+  assert.deepEqual([seen[0]?.uid, seen[0]?.gid], [process.getuid?.(), process.getgid?.()], "the owner and group are reported");
+  writeFileSync(join(w.wt, "d/a.txt"), "old");
+  const refused = replaceAnchored(w.deps(), "wt1", "d/a.txt", Buffer.from("new"), {
+    base: dg("old"),
+    maxBytes: 1024,
+    beforeRename: () => {
+      throw new BrokerError("E_CONFLICT", "stale", "the caller refused");
+    },
+  });
+  assert.equal(await reason(refused), "stale");
+  assert.equal(readFileSync(join(w.wt, "d/a.txt"), "utf8"), "old", "nothing placed");
+  assert.deepEqual(temps(join(w.wt, "d")), [], "the temporary file is removed");
+  // A create never calls it: there is no replaced file.
+  let calls = 0;
+  await replaceAnchored(w.deps(), "wt1", "d/new.txt", Buffer.from("n"), { base: ABSENT, maxBytes: 1024, beforeRename: () => void calls++ });
+  assert.equal(calls, 0);
+});
+
+test("nodeBrokerFs reports the owner and group of a file", { skip }, async () => {
+  const w = arena();
+  writeFileSync(join(w.wt, "o.txt"), "o");
+  const st = await nodeBrokerFs.lstat(join(w.wt, "o.txt"));
+  assert.deepEqual([st.uid, st.gid], [statSync(join(w.wt, "o.txt")).uid, statSync(join(w.wt, "o.txt")).gid]);
 });

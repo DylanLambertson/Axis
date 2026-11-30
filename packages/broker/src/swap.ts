@@ -54,7 +54,9 @@ async function digestOf(file: BrokerFile, max: number): Promise<string | undefin
  *    hash, checks again: the descriptor's identity, size and times (`fstat`), a second hash through the descriptor, the
  *    parent, and that the name still points at the same file. Only then is the temporary file renamed over the name.
  *    A writer that changed the file in place or replaced the name at any point before that last check is refused.
- * 4. The residual window: a writer outside the lock acting between the last check (one `lstat`) and the `rename`.
+ * 4. The residual window: a writer outside the lock acting between the last check (one `lstat`) and the `rename`. The
+ *    anchored replace DC-4's discard and restore use (`contain-anchored-write.ts`) has the same window: an in-place change in it
+ *    is the reply's `lostChange`, a rename over the name in it is lost unseen (RR-103).
  *    A change it makes IN PLACE to the old file is seen through the still-open descriptor and reported (`lostChange`).
  *    A writer that renames a new file over the name in that window (an editor's atomic save) is overwritten and NOT
  *    seen: the rename discards that file and nothing here holds it. In both cases what is lost is the OTHER writer's new
