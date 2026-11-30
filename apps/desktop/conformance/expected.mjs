@@ -4,7 +4,7 @@
 // THE PROMOTION COMMIT DELETES IT: the
 // manifest's linux-x64 entry is then the only source, and test/conformance.test.mjs fails while both exist (that test imports
 // the constant by name, so the promotion commit edits it too).
-export const FIRST_BUILD_SHA256 = "e333c757f0ef06400e4658d0784b3aa4bb0e6a6d37f67d777761eb3f1cefcea6";
+export const FIRST_BUILD_SHA256 = "b4f8ef67cb0dd2299ef5552625c6fd1634384993f16e7c3d855b14a92182ddb8";
 
 /** The expected hash: the promoted entry once there is one, else the first build's constant. */
 export function expectedHash(manifest, first = FIRST_BUILD_SHA256) {
