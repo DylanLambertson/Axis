@@ -137,6 +137,16 @@ export class DiscardReads {
     return (this.#db.prepare(`${SUMMARY} WHERE (state = 'open' OR release = 'pending') AND seq > ? ORDER BY seq LIMIT ?`).all(after, limit) as Record<string, unknown>[]).map(summary);
   }
 
+  /**
+   * The workspace's one unresolved operation (open, or its release pending), or undefined: through the partial unique
+   * index. Not necessarily its newest: a release takes no new sequence, so an older operation can be the pending one.
+   */
+  unresolvedIn(workspaceId: string): OperationSummary | undefined {
+    if (typeof workspaceId !== "string") return undefined;
+    const row = this.#db.prepare(`${SUMMARY} WHERE workspace_id = ? AND (state = 'open' OR release = 'pending') LIMIT 1`).get(workspaceId) as Record<string, unknown> | undefined;
+    return row === undefined ? undefined : summary(row);
+  }
+
   /** The restore that holds `fileId` of the discard `opId` reserved, or null (journal-private, for the daemon's restore). */
   reservedBy(opId: string, fileId: string): string | null {
     if (typeof opId !== "string" || typeof fileId !== "string") return null;

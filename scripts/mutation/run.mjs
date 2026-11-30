@@ -10,6 +10,8 @@
 // - an EQUIVALENT mutant (a fifth field, the reason it cannot change behaviour) is RUN too and must SURVIVE: if a test
 //   kills it, it was not equivalent, and the run fails and asks for it to be reclassified;
 // - an anchor found 0 or 2+ times is STALE and fails the run, so the list keeps up with the code;
+// - a mutant that does not parse (`node --check`) is an ERROR, never a kill: a file that fails to load fails its tests
+//   whatever the mutant meant;
 // - a missing test file, a spawn error, a timeout or a signal is an ERROR, never counted as "killed". The tests run with
 //   --test-force-exit, so a mutant that fails its tests but leaves a handle open (a hung socket) still ends and counts as
 //   killed by its failing tests, not by the clock.
@@ -52,6 +54,15 @@ export function runMutants({ root, files, tests, mutants, timeoutMs = 300_000, n
         continue;
       }
       writeFileSync(files[f], froms.reduce((text, a, i) => text.replace(a, tos[i]), orig[f]));
+      // A mutant that does not parse would fail every test by failing to load, and look killed: it is an ERROR. Only JavaScript is
+      // checked (`node --check` cannot parse another language; a mutated C text, for one, is read as text by its tests).
+      const parses = /\.(c|m)?js$/.test(files[f]) ? spawnSync(process.execPath, ["--check", files[f]], { encoding: "utf8" }) : { status: 0 };
+      if (parses.status !== 0) {
+        writeFileSync(files[f], orig[f]);
+        console.log(`ERROR   ${name} (the mutant does not parse)`);
+        tally.error++;
+        continue;
+      }
       const r = runTests(tests[f]);
       writeFileSync(files[f], orig[f]);
       if (r.error !== undefined || r.signal !== null || r.status === null) {

@@ -95,19 +95,17 @@ A new review round per call, as `build`. Each check refuses the whole call befor
 
 1. **Head and branch:** `head_moved`, `not_head`.
 2. **Version:** `file_not_found`, `selection_stale`.
-3. **Kind:** a modified regular text file with hunks (`no_hunks` otherwise). `not_hunk_discardable` refuses:
-   - a rename, an add, a delete, a mode change or a type change;
-   - a symlink or a submodule;
-   - an unusable path or a content filter (`unsafe_path`, `filtered_path`).
+3. **Kind:** a modified regular text file with hunks. A file the review offers only whole (an add, a delete, a type
+   change, a symlink, a submodule, a binary or unreadable file) is `no_hunks`, as for `build`; one with hunks and a mode
+   change or a rename is `not_hunk_discardable`; an unusable path or a content filter is `unsafe_path` or
+   `filtered_path`.
 4. **Raw round trip:** `hash-object --no-filters` of the worktree file equals the round's `newOid`, else
    `unsupported_conversion` (`core.autocrlf`, `eol`, `ident`, `working-tree-encoding`).
 5. **Acknowledgement:** every selected `truncated` hunk is in `acknowledgedHunkIds`, else `truncated_hunk` (section 6).
 6. **Not during a run:** `run_active`.
 7. **Live admission** (section 10.1): no unresolved operation in the workspace, else it is settled first or `operation_busy`.
-8. **Capacity:** the quotas and the daemon-wide backup admission of section 9.3, else `backup_quota` or
-   `E_UNAVAILABLE`.
-9. **Under the project mutex,** from the backup through the final transaction. The project trust ticket is spent inside
-   it.
+8. **Capacity:** the quotas and the daemon-wide backup admission of section 9.3, else `backup_quota` or `E_UNAVAILABLE`.
+9. **Under the project mutex,** from the backup through the final transaction; the project trust ticket is spent in it.
 
 ## 4. What is written, and where
 
@@ -154,8 +152,8 @@ Equal digests show what the bytes ARE, not who wrote them.
   version and `before` the original text; for `restore_uncertain`, they mean the same two versions of the restore.
 - **UI wording** (OS-15) for `uncertain`: "Axis cannot tell whether it changed this file. When last checked it held the
   discarded version", or "its original text", or "something else". `neither` is never restorable.
-- **Failure reply** after the first `replacing` mark: `E_CONFLICT` (or the mapped code) with `details`: `operationId`,
-  `written`, `possiblyWritten`, `notApplied` and `lostChange`, at most 200 each, checked before effects.
+- **Failure reply** after the first `replacing` mark: the mapped code with its closed reason only (never ids or lists);
+  the recovery reads, `discardOperations` and `discardOperation`, name the operation and its files by review's `fileId`.
 
 ## 6. Cut lines: the acknowledgement is required
 
@@ -205,6 +203,9 @@ transactional store is claimed, and none was relied on: the publication order be
   link); anything else refuses the store with a closed reason, and DC-4's methods answer `E_UNAVAILABLE`.
 - **One file per blob,** `<operationId>.<fileId>.blob`, 0600. Both ids are journal-minted base64url, each checked against
   its exact, case-exact pattern before any path is built (no separator, `.`, `..` or NUL).
+- **The journal's file id is never on the wire**, which carries review's `fileId`: derived, not stored, as the shared
+  `fileIdOf` (`handlers/review-wire.ts`) of the journal's path. The DC-4e and DC-4f handlers translate (no match is
+  `file_not_found`); the core and the journal never see a review id.
 - **Written durably with DC-4a's primitives** (an `O_EXCL | O_NOFOLLOW` temporary file, write, `fsync`, rename, directory
   `fsync`): a refused or failed write leaves no blob and no temporary file.
 
@@ -215,8 +216,7 @@ transactional store is claimed, and none was relied on: the publication order be
    - the `start` audit row.
 
 The invariant: **a journal row without its blob never exists**, because step 2 runs only after step 1 returned.
-Restore still checks each blob's digest against the journal: missing or mismatched refuses `backup_missing`, nothing
-written.
+Restore still checks each blob's digest against the journal: missing or mismatched refuses `backup_missing` and writes nothing.
 
 **Orphans** (a crash between 1 and 2) and **crash leftovers** (a temporary file left before a rename, RR-103):
 - the startup sweep lists the directory in batches of 200, cancellable and resumable, and deletes only exact-pattern blob
@@ -374,7 +374,7 @@ challenge; the retry carries `approval`.
 - **Audit:** NEW actions, with no path, no hunk id and no content:
   - `worktree.discard_hunks` and `worktree.restore_backup`: `workspaceId`, `operationId`, `fileCount`, `hunkCount`, a
     `phase` (`start`, `done`, `partial` or `reconciled`), the counts per state, `lostChangeCount`, `secretFindingCount`;
-  - `worktree.release_backup`: `workspaceId`, `operationId`;
+  - `worktree.release_backup`: `workspaceId`, `operationId`, `phase` (`start` for the intent, `done` for the outcome);
   - `history_pruned` for pruned tombstones.
 - **Errors:** handler codes only, with a closed reason enum from `@axis/protocol`. Messages are fixed.
 

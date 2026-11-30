@@ -40,6 +40,8 @@ export const DEFAULT_PAYLOAD_ALLOWLIST: Readonly<Record<string, readonly string[
   // hunk id, content or a digest.
   "worktree.discard_hunks": DISCARD_AUDIT_KEYS,
   "worktree.restore_backup": DISCARD_AUDIT_KEYS,
+  // A release (section 9.4): its operation and which of its two rows (the intent's `start`, the finalisation's `done`).
+  "worktree.release_backup": ["workspaceId", "operationId", "phase"],
 };
 
 /**

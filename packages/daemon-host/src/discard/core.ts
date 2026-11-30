@@ -230,6 +230,9 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
         const sourceOpId = id(sourceOperationId);
         const source = journal.discardReads.detail(sourceOpId);
         if (source === undefined || source.operation.kind !== "discard" || source.operation.workspaceId !== workspaceId) throw discardError("operation_not_found");
+        // One internal vocabulary with readBlob: going is `release_pending`, gone is `backup_released` (both
+        // `backup_released` at the wire).
+        if (source.operation.release === "pending") throw discardError("release_pending");
         if (source.operation.release !== "none") throw discardError("backup_released");
         if (!Array.isArray(fileIds)) throw discardError("not_allowed");
         const n: unknown = fileIds.length;

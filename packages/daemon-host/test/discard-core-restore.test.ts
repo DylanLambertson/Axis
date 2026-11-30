@@ -69,7 +69,7 @@ test("both uncertain states need acceptUncertain; an unknown file, a released or
   assert.equal(r.journal.discardReads.detail(d.id)?.files.find((f) => f.fileId === u)?.state, "restore_uncertain");
   assert.equal(await reason(() => r.core.beginRestore({ workspaceId: r.workspace, sourceOperationId: d.id, fileIds: [u] })), "uncertain_needs_decision", "restore_uncertain too");
   r.journal.discards.releaseIntent(d.id);
-  assert.equal(await reason(() => r.core.beginRestore({ workspaceId: r.workspace, sourceOperationId: d.id, fileIds: [d.files[0] as string] })), "backup_released");
+  assert.equal(await reason(() => r.core.beginRestore({ workspaceId: r.workspace, sourceOperationId: d.id, fileIds: [d.files[0] as string] })), "release_pending", "going: the core's word (backup_released at the wire)");
   const other = await coreRig(undefined, {});
   assert.equal(await reason(() => other.core.beginRestore({ workspaceId: other.workspace, sourceOperationId: d.id, fileIds: [d.files[0] as string] })), "operation_not_found", "another data dir's operation");
 });

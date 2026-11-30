@@ -19,4 +19,11 @@ export const PLANNED_RULES: Readonly<Record<string, Rule>> = Object.freeze({
   "axis.integrations/1.write": userRule(3),
   "axis.net/1.read": userRule(0),
   "axis.net/1.send": userRule(3),
+  // axis.worktrees/1's discard methods (DC-4d; docs/design/discard-hunks.md section 2): user only, the discard and restore
+  // at 2 with project trust, the release at 4, the reads at 0; to rules.ts with DC-4f.
+  "axis.worktrees/1.discardHunks": userRule(2, "project"),
+  "axis.worktrees/1.restoreBackup": userRule(2, "project"),
+  "axis.worktrees/1.releaseBackup": userRule(4),
+  "axis.worktrees/1.discardOperations": userRule(0),
+  "axis.worktrees/1.discardOperation": userRule(0),
 });

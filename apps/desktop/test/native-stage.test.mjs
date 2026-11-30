@@ -164,6 +164,12 @@ test("staging refuses one changed byte, a missing file, an unpromoted or unknown
   rmSync(target);
   assert.throws(() => stageNative({ manifest: m, pkgDir: copy, outDir: out(), platform: "darwin", arch: "arm64" }), refused(/missing/));
   assert.throws(() => stageNative({ manifest: m, pkgDir: PKG, outDir: out(), platform: "linux", arch: "x64" }), refused(/no promoted native build/), "linux until its promotion");
+  // A replaced file (lib/utils.js, replaced by our own copy): upstream's copy must still be the pinned one, or nothing stages.
+  const upstream = join(tmp(t), "pkg-upstream");
+  cpSync(PKG, upstream, { recursive: true });
+  const utils = join(upstream, "lib/utils.js");
+  writeFileSync(utils, Buffer.concat([readFileSync(utils), Buffer.from("\n")]));
+  assert.throws(() => stageNative({ manifest: m, pkgDir: upstream, outDir: out(), platform: "darwin", arch: "arm64" }), refused(/does not match/), "a changed upstream copy of a replaced file");
   for (const [platform, arch] of [["win32", "x64"], ["linux", "arm64"], ["freebsd", "x64"]]) {
     assert.throws(() => stageNative({ manifest: m, pkgDir: PKG, outDir: out(), platform, arch }), refused(/not a supported platform/), `${platform}-${arch}`);
   }

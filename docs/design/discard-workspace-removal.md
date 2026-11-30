@@ -113,3 +113,34 @@ The removal's tier-4 native confirmation (`packages/challenge/src/manager.ts:114
 - **Cancellation.** A cancel during R2 leaves `REMOVING`; recovery completes it.
 
 DC-4c-3b checks only that a release with a token-style approval works for a `FINALISED` workspace.
+
+## 8. Wiring the release in DC-4f (what the code built in DC-4c requires)
+
+The release (`packages/daemon-host/src/discard/release.ts`) takes its approval as `ReleaseApproval.consume(operationId)`:
+synchronous, called at most once per call, inside the intent's transaction, after the journal's own refusals and after the
+start row. DC-4f wires it under these rules:
+- **A synchronous spend in the transaction.** `ChallengeManager.consume` (`packages/challenge/src/manager.ts:114`) is
+  asynchronous and runs an action callback; wiring it as `manager.consume(..., () => releaseBackup(id, { consume: () =>
+  true }))` would spend the approval BEFORE the journal can refuse and put an always-true hook in production. DC-4f
+  provides a synchronous spend that runs inside the intent's transaction (`approvals.ts:269` checks the tier), or proves
+  that its shape keeps both properties: no approval spent for a call the journal refuses, and no hook true by default.
+- **No always-true hook outside tests.** A source pin refuses `consume: () => true` (and any constant-true hook) in shipped
+  code; a test double is never reachable from production. The hook never re-enters the release (the release refuses
+  re-entry: it starts only at the top level of the journal's handle).
+- **The workspace binding.** `releaseBackup(operationId, approval)` takes no workspace, so the handler checks that the
+  operation belongs to the request's workspace (`id`) before calling it; another workspace's operation is
+  `operation_not_found`.
+- **One registry for `running`.** Live settlement (`settleWorkspace(workspaceId, running)`) refuses a workspace whose call
+  still runs: `running` reads one registry of every in-flight discard, restore and release of the process, entered before
+  the core's first effect and left in a `finally`.
+- **`ready()` on every call.** The serving predicate checks the settlement's `ready()` (the sweep done, the store live, the
+  startup settlement complete) on each call, not only at startup.
+- **One core and one release per backup store.** The core's in-flight set and the release's join of concurrent
+  completions live in one instance each; two instances over one store would undercount orphans and race removals. The
+  one release instance is shared by the settlement, every handler and the removal flow, and is built with
+  `journalTx(db)` over the journal's own handle.
+- **The removal token** (section 3): an unforgeable in-process capability, re-checked inside each release intent's
+  transaction, invalid once the removal ends. **Recovery mints nothing:** a restart completes recorded intents
+  (`completePending`, which asks no approval and starts nothing) and re-runs R1 to R3 under `REMOVING` alone.
+- **Audit granularity** (section 6): `releaseBackup` always writes per-operation start and done rows; the removal's
+  summary for operations without bytes needs a removal-only path that writes none, which DC-4f adds.

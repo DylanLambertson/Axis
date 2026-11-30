@@ -65,6 +65,8 @@ export interface BackupStore {
    * (its lock held): a lost lock stops every call, `lock_lost`.
    */
   sweepState(): SweepState;
+  /** True while the store is open and its instance lock is held: a snapshot for DC-4f's serving predicate. */
+  live(): boolean;
   /** The logical bytes (file sizes) of every blob, by operation (orphans included until they are swept). */
   usage(signal?: AbortSignal): Promise<ReadonlyMap<string, number>>;
   close(): Promise<void>;
@@ -279,6 +281,9 @@ async function openVerified(dataDir: string, o: BackupStoreOptions, uid: number,
           throw e;
         }
       }, true);
+    },
+    live() {
+      return closing === undefined && lock.held;
     },
     sweepState() {
       return sweepState;

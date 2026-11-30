@@ -426,6 +426,8 @@ jobs:
         run: node scripts/mutation/os-3p-load.mjs "$PWD"
       - name: The native conformance's own checks (OS-3p)
         run: node scripts/mutation/os-3p-conform.mjs "$PWD"
+      - name: The native backend's one source change (OS-3p, RR-120)
+        run: node scripts/mutation/os-3p-patch.mjs "$PWD"
 
   workflow-lint:
     name: Workflow lint
