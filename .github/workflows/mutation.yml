@@ -83,11 +83,11 @@ jobs:
         run: node scripts/mutation/startup-signal.mjs "$PWD"
 
   mutation-daemon:
-    # The discard plan, file system and handler (the handler's set alone takes about half an hour), the effect-possible flag
-    # and the backup store.
+    # The discard plan, file system and handler (the handler's set alone takes about half an hour), the restore handler, the
+    # effect-possible flag and the backup store.
     # Advisory, like ci.yml's mutation job: every mutant must be killed and no anchor may be stale (test/gate/mutation-wired.test.mjs
     # fails when a runner is in no job).
-    name: Mutation (discard plan, files and handler)
+    name: Mutation (discard plan, files, handler and restore)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -127,6 +127,9 @@ jobs:
 
       - name: The discard handler and its recovery reads (DC-4e)
         run: node scripts/mutation/dc-4e-handler.mjs "$PWD"
+
+      - name: The restore handler and the restore's trust in the core (DC-4f)
+        run: node scripts/mutation/dc-4f-restore.mjs "$PWD"
 
       - name: The daemon's effect-possible flag
         run: node scripts/mutation/daemon-effect-possible.mjs "$PWD"
