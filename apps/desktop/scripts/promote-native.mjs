@@ -119,6 +119,10 @@ async function oneRun({ gh, runId, workDir, manifest, lock }) {
   const expected = `${manifest.build.image}@${manifest.build.digest}`;
   if (img !== expected) refuse(`run ${runId}: built in ${img}, not the manifest's image`);
   if (!isDeepStrictEqual(JSON.parse(toolsJson), manifest.build.tools)) refuse(`run ${runId}: built with other tools than the manifest's`);
+  // The source change the run applied (RR-120): exactly the manifest's three hashes, printed once by the build.
+  const patchLine = marker(log, runId, /\bnative build: (patch original [0-9a-f]{64} patch [0-9a-f]{64} patched [0-9a-f]{64})\s*$/);
+  const p = manifest.patch;
+  if (patchLine !== `patch original ${p.originalSha256} patch ${p.patchSha256} patched ${p.patchedSha256}`) refuse(`run ${runId}: built with another source change than the manifest's`);
   const dir = freshDir(join(workDir, `run-${runId}`));
   await gh(["run", "download", runId, "-R", REPO, "--name", ARTIFACT, "--dir", dir]);
   // The artifact as the native-build job uploads it: build.log and artifact/pty.node, nothing else, no link anywhere.
@@ -173,6 +177,7 @@ export async function prepare({ manifestPath, lockPath, attestationsDir, runIds,
     image: `${manifest.build.image}@${manifest.build.digest}`,
     tools: manifest.build.tools,
     nodeRelease: manifest.builder.nodeRelease,
+    patch: { file: manifest.patch.file, originalSha256: manifest.patch.originalSha256, patchSha256: manifest.patch.patchSha256, patchedSha256: manifest.patch.patchedSha256 },
     headers: { file: manifest.headers.file, sha256: manifest.headers.sha256 },
     package: { name: manifest.package.name, version: manifest.package.version, integrity: manifest.package.integrity },
     runs: runs.map((r) => r.record),

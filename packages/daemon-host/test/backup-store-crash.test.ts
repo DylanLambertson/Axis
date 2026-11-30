@@ -49,11 +49,12 @@ test("a kill after each step of a write: no blob or the whole blob, and the next
 
 /** statfs(2)'s f_type for tmpfs. */
 const TMPFS_MAGIC = 0x01021994;
-/** The bound for one attempt: relative to the same host's idle lag, with an absolute floor (a store on the event loop
- * blocks it for about a second here: 200 synchronous writes and syncs of the 16 MiB, run in one tick). */
-const lagBound = (idle: number): number => Math.max(8 * idle, 150);
+/** The bound for one attempt: relative to the same host's idle lag, with an absolute floor and a ceiling (a store on the
+ * event loop blocks it for about a second on disk: 200 synchronous writes and syncs of the 16 MiB, run in one tick; the
+ * 500 ms ceiling keeps that over the bound under any load). */
+const lagBound = (idle: number): number => Math.min(Math.max(8 * idle, 150), 500);
 
-test("a 16 MiB, 200-file backup keeps the event loop responsive: within max(8x idle, 150 ms) in at least 2 of up to 5 attempts", { skip }, async (t) => {
+test("a 16 MiB, 200-file backup keeps the event loop responsive: within min(max(8x idle, 150 ms), 500 ms) in at least 2 of up to 5 attempts", { skip }, async (t) => {
   const d = fresh();
   // On tmpfs an fsync costs nothing, so a store doing its I/O on the event loop blocks only tens of ms, inside the healthy
   // range: no timing bound separates the two there. The deterministic test below covers every file system.
@@ -97,7 +98,7 @@ test("a 16 MiB, 200-file backup keeps the event loop responsive: within max(8x i
   }
   t.diagnostic(`host: Linux ${release()}, ${cpus().length} cores, load ${loadavg().map((x) => x.toFixed(1)).join("/")}; ${tries.join("; ")}`);
   await s.close();
-  assert.ok(passed >= 2, `fewer than 2 attempts within max(8x idle, 150 ms): ${tries.join("; ")}`);
+  assert.ok(passed >= 2, `fewer than 2 attempts within min(max(8x idle, 150 ms), 500 ms): ${tries.join("; ")}`);
 });
 
 test("a backup does no synchronous file I/O: no node:fs *Sync call runs while 20 blobs are put (any file system)", { skip }, async () => {

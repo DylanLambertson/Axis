@@ -136,7 +136,9 @@ start row. DC-4f wires it under these rules:
 - **`ready()` on every call.** The serving predicate checks the settlement's `ready()` (the sweep done, the store live, the
   startup settlement complete) on each call, not only at startup.
 - **One core and one release per backup store.** The core's in-flight set and the release's join of concurrent
-  completions live in one instance each; two instances over one store would undercount orphans and race removals.
+  completions live in one instance each; two instances over one store would undercount orphans and race removals. The
+  one release instance is shared by the settlement, every handler and the removal flow, and is built with
+  `journalTx(db)` over the journal's own handle.
 - **The removal token** (section 3): an unforgeable in-process capability, re-checked inside each release intent's
   transaction, invalid once the removal ends. **Recovery mints nothing:** a restart completes recorded intents
   (`completePending`, which asks no approval and starts nothing) and re-runs R1 to R3 under `REMOVING` alone.
