@@ -109,8 +109,20 @@ export function createModuleSend(client: IAxisDaemonClient, declared: ReadonlySe
 			return { ok: false, code: 'E_BACKPRESSURE' };
 		}
 		inFlight++;
+		// The slot is released once: on an abort right after the cancel ran (the port client has queued the cancel frame
+		// and rejected the call by then), so a new call in the same tick has it; otherwise when the call settles.
+		let held = true;
+		const release = () => {
+			if (held) {
+				held = false;
+				inFlight--;
+			}
+		};
 		const cancel = new CancellationTokenSource();
-		const onAbort = () => cancel.cancel();
+		const onAbort = () => {
+			cancel.cancel();
+			release();
+		};
 		if (signal.aborted) {
 			cancel.cancel();
 		} else {
@@ -122,7 +134,7 @@ export function createModuleSend(client: IAxisDaemonClient, declared: ReadonlySe
 			const code = error instanceof AxisDaemonCallError && (AXIS_ERROR_CODES as readonly string[]).includes(error.code) ? error.code : 'E_INTERNAL';
 			return { ok: false, code };
 		} finally {
-			inFlight--;
+			release();
 			signal.removeEventListener('abort', onAbort);
 			cancel.dispose();
 		}

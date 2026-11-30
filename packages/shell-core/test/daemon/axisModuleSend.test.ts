@@ -107,6 +107,36 @@ suite('Axis module send (OS-14a)', () => {
 		c.dispose();
 	});
 
+	test('an abort frees its slot at once, after the cancel ran, and exactly once', async () => {
+		const c = client();
+		const calls: { token: { isCancellationRequested: boolean; onCancellationRequested(l: () => void): { dispose(): void } }; release(): void }[] = [];
+		const seen: string[] = [];
+		(c as { request: unknown }).request = (_c: never, _m: string, _p: object, token: (typeof calls)[number]['token']) =>
+			new Promise(resolve => calls.push({ token, release: () => resolve({ entries: [] }) }));
+		const send = createModuleSend(c, ALL);
+		const ctl = new AbortController();
+		const first = send('axis.files/1', 'list', { target, path: '' }, ctl.signal);
+		const rest = Array.from({ length: 3 }, () => send('axis.files/1', 'list', { target, path: '' }, signal()));
+		await Promise.resolve();
+		assert.strictEqual(calls.length, 4);
+		// While the cancel runs, the slot is still held: a call made from inside it is busy.
+		const sub = calls[0]!.token.onCancellationRequested(() => void send('axis.files/1', 'list', { target, path: '' }, signal()).then(r => seen.push(r.ok ? 'ok' : r.code)));
+		ctl.abort();
+		sub.dispose();
+		const fifth = send('axis.files/1', 'list', { target, path: '' }, signal());
+		await Promise.resolve();
+		assert.deepStrictEqual(seen, ['E_BACKPRESSURE'], 'held while the cancel ran');
+		assert.strictEqual(calls.length, 5, 'free right after the abort: a call in the same tick is sent');
+		calls[0]!.release();
+		await first;
+		assert.deepStrictEqual(await send('axis.files/1', 'list', { target, path: '' }, signal()), { ok: false, code: 'E_BACKPRESSURE' }, 'the settle of the aborted call frees nothing more');
+		for (const x of calls.slice(1)) {
+			x.release();
+		}
+		await Promise.all([...rest, fifth]);
+		c.dispose();
+	});
+
 	test('an aborted signal cancels the call', async () => {
 		let token: { isCancellationRequested: boolean } | undefined;
 		const c = client();
