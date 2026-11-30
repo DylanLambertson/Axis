@@ -14,7 +14,7 @@ const D = `${root}/packages/daemon-host/dist`;
 const F = {
   c: `${D}/src/net/egress-client.js`, l: `${D}/src/net/egress-limits.js`, e: `${D}/src/net/egress-errors.js`,
   w: `${root}/scripts/code-oss/web-rules.mjs`, r: `${root}/scripts/code-oss/egress-rules.mjs`, v: `${root}/scripts/code-oss/stage-verify.mjs`,
-  g: `${root}/scripts/code-oss/check-daemon-graph.mjs`, a: `${root}/scripts/code-oss/stage-ast.mjs`, i: `${root}/test/packages/imports.test.mjs`,
+  g: `${root}/scripts/code-oss/check-daemon-graph.mjs`, a: `${root}/scripts/code-oss/stage-ast.mjs`, i: `${root}/test/packages/imports-rules.mjs`,
   x: `${root}/scripts/code-oss/egress-client-imports.mjs`,
 };
 const NET = [`${D}/test/net/egress-client.test.js`, `${D}/test/net/egress-limits.test.js`, `${D}/test/net/egress-wiring.test.js`, `${D}/test/net/egress-hardening.test.js`];
@@ -62,7 +62,7 @@ const M = [
   ["c", "filter and continue", "                if (resolvedRefusal(addresses) !== null)\n                    return cb(new EgressError(\"address_refused\")); // none, or any one not public\n                const list = addresses.map", "                const list = addresses.filter((a) => resolvedRefusal([a]) === null).map"],
   ["c", "agent TLS", "autoSelectFamily: true, rejectUnauthorized: true, minVersion", "autoSelectFamily: true, rejectUnauthorized: false, minVersion"],
   ["c", "seam CA in production", "...(seam === undefined ? {} : { ca: seam.ca })", "...(seam === undefined ? { ca: \"x\" } : { ca: seam.ca })"],
-  ["c", "production resolver", "seam?.resolve ?? systemResolve", "seam?.resolve ?? (async () => [\"93.184.215.14\"])"],
+  ["c", "production resolver", "seam?.resolve ?? systemResolver(seam?.dnsLookup ?? lookup)", "seam?.resolve ?? (async () => [\"93.184.215.14\"])"],
   ["c", "raw path", "path: `${snap.target.url.pathname}${snap.target.url.search}`", "path: req.url.slice(req.url.indexOf(\"/\", 8))"],
   ["c", "max header size", "maxHeaderSize: EGRESS_LIMITS.responseHeaderBytes,", ""],
   ["c", "target check", "if (typeof target === \"string\")\n        throw new EgressError(\"target_refused\");", ""],
@@ -96,7 +96,7 @@ const M = [
   ["l", "depth limit", "if (++depth > limit)", "if (++depth > limit + 1)"],
   ["l", "depth strings", "else if (c === 0x22)\n            inString = true;", ""],
   ["l", "depth escape", "if (c === 0x5c)\n                i++;", "if (false)\n                i++;"],
-  ["l", "depth close", "depth--;", ""],
+  ["l", "depth close", "depth--;", "void 0;"],
   ["l", "depth before parse", "if (jsonDepthOver(text, EGRESS_LIMITS.jsonDepth))\n        throw new EgressError(\"json_too_deep\");", ""],
   ["l", "fatal utf8", "{ fatal: true }", "{ fatal: false }"],
   ["l", "retry digits", "/^[0-9]{1,10}$/", "/^[0-9.]{1,10}$/"],
