@@ -217,13 +217,15 @@ test("the sweep: an exact name only, the first 200 parents only, the root's own 
   let first = true;
   const otherMount = w.make({ now: () => OLD, mountId: async () => (first ? ((first = false), "1") : "2") });
   assert.equal(await otherMount.sweepTemps("w", ["a/f.txt"], w.signal), 0, "a directory on another mount is never swept");
-  // Cancelled after the first directory: the second is not visited.
+  // Cancelled while in the first directory: checked before each entry, so nothing more is removed, there or after.
   mkdirSync(join(w.wt, "b"));
+  writeFileSync(join(w.wt, `a/${T(4)}`), "x");
   writeFileSync(join(w.wt, `b/${T(5)}`), "x");
   const ac = new AbortController();
   const cancelling = w.make({ now: () => OLD, fs: hooked({ afterOpenDir: (p) => void (p.includes("/a") && ac.abort()) }) });
-  assert.equal(await cancelling.sweepTemps("w", ["a/f.txt", "b/f.txt"], ac.signal), 1);
-  assert.equal(readFileSync(join(w.wt, `b/${T(5)}`), "utf8"), "x");
+  assert.equal(await cancelling.sweepTemps("w", ["a/f.txt", "b/f.txt"], ac.signal), 0);
+  assert.equal(readFileSync(join(w.wt, `a/${T(4)}`), "utf8"), "x", "the next entry is not removed");
+  assert.equal(readFileSync(join(w.wt, `b/${T(5)}`), "utf8"), "x", "the next directory is not visited");
 });
 
 test("replace takes only a file this call's intake returned, frozen; a forged or copied one is refused and nothing written", { skip }, async () => {
@@ -336,4 +338,20 @@ test("intake hands the caller the sizes before any byte is read, refuses a size 
   assert.ok(f !== undefined);
   f.bytes[0] = 0x7a; // changing a copy
   assert.equal(Buffer.from(f.bytes).toString(), "aaaa\n", "the bytes the backup and the digest keep cannot be changed through the object");
+});
+
+test("the sweep's grace is an integer from 0 to 60 s; a file grown past the bound between its lookup and its read is changed", { skip }, async () => {
+  const w = discardWorld();
+  const d = w.make({ now: () => OLD });
+  for (const bad of [-1, SWEEP_GRACE_MS + 1, 1.5, Number.NaN]) await assert.rejects(d.sweepTemps("w", ["f.txt"], w.signal, { graceMs: bad }), TypeError, String(bad));
+  for (const ok of [0, SWEEP_GRACE_MS]) assert.equal(await d.sweepTemps("w", ["f.txt"], w.signal, { graceMs: ok }), 0, String(ok));
+  // The sweep counts what it could not remove, separately.
+  writeFileSync(join(w.wt, T(7)), "x");
+  let left = -1;
+  assert.equal(await w.make({ now: () => OLD, fs: hooked({ failTempRemoval: true }) }).sweepTemps("w", ["f.txt"], w.signal, { report: (n) => void (left = n) }), 0);
+  assert.equal(left, 1);
+  // Grown past the per-file bound after the lookup: the reservation's size no longer holds, so `changed`.
+  writeFileSync(join(w.wt, "g.txt"), "small\n");
+  const growing = w.make({ fs: hooked({ beforeRead: (p) => void (p.endsWith("/g.txt") && writeFileSync(join(w.wt, "g.txt"), Buffer.alloc(2 * 1024 * 1024, 0x61))) }) });
+  assert.equal(await why(intake(growing, w.signal, ["g.txt"])), "changed");
 });

@@ -25,7 +25,7 @@ import type { DiscardRelease } from "./release.js";
 export type ObservePort = (workspaceId: string, path: string, signal: AbortSignal) => Promise<string | null>;
 
 export interface DiscardSettlementDeps {
-  readonly journal: Pick<Journal, "discardReads">;
+  readonly journal: Pick<Journal, "discardReads" | "getWorkspace">;
   readonly store: Pick<BackupStore, "sweep" | "sweepState" | "live">;
   readonly core: Pick<DiscardCore, "settle">;
   readonly release: Pick<DiscardRelease, "completePending">;
@@ -42,7 +42,7 @@ export interface DiscardSettlementDeps {
    * `sweepTemps`, under the project mutex). Called once per settled open operation, before its transaction; a failure
    * counts nothing and never stops the settle.
    */
-  readonly sweepTemps?: (workspaceId: string, paths: readonly string[], signal: AbortSignal) => Promise<number>;
+  readonly sweepTemps?: (workspaceId: string, paths: readonly string[], signal: AbortSignal, o?: { readonly graceMs?: number; readonly report?: (left: number) => void }) => Promise<number>;
   /** Told a closed name (never text) when settlement cannot complete: `release_stuck`, a pending release it cannot finish. */
   readonly onDiagnostic?: (kind: "release_stuck") => void;
 }
@@ -59,6 +59,52 @@ export function createDiscardSettlement(deps: DiscardSettlementDeps) {
   const deadline = bounded(deps.observeDeadlineMs, 30_000, 600_000);
   let settled = false;
   let starting: Promise<void> | undefined;
+  /**
+   * Leftovers a handler's own sweep found and could not remove, by workspace, retried at that workspace's next live
+   * settlement (under the project mutex, so with no grace). In this process only: a restart does not retry them (a
+   * documented residual, docs/design/discard-file-system.md section 5). Bounded: 64 workspaces, 200 paths each; an entry
+   * for a workspace that is no longer READY (finalised, removing, unknown) is dropped, at its retry and whenever the cap
+   * is reached, and then the oldest entry makes room: a new entry is never refused.
+   */
+  const retries = new Map<string, Set<string>>();
+  const live = (workspaceId: string): boolean => {
+    try {
+      return journal.getWorkspace(workspaceId)?.state === "READY";
+    } catch {
+      return false;
+    }
+  };
+  const retryOnce = async (workspaceId: string): Promise<void> => {
+    const paths = retries.get(workspaceId);
+    if (paths === undefined || deps.sweepTemps === undefined) return;
+    if (!live(workspaceId)) {
+      retries.delete(workspaceId);
+      return;
+    }
+    // Raced against the timeout: past it, aborted (the sweep stops at its next entry) and awaited for at most the
+    // timeout once more, then left behind. The entry stays for the next settlement; the mutex is released whatever the
+    // file system does, so a hung call never holds the project.
+    const ac = new AbortController();
+    let left = 0;
+    const work = Promise.resolve()
+      .then(() => (deps.sweepTemps as NonNullable<typeof deps.sweepTemps>)(workspaceId, [...paths], ac.signal, { graceMs: 0, report: (n) => void (left = n) }))
+      .then(() => "done" as const, () => "failed" as const);
+    const within = async (ms: number): Promise<"done" | "failed" | "late"> => {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        return await Promise.race([work, new Promise<"late">((r) => (timer = setTimeout(() => r("late"), ms) as unknown as NodeJS.Timeout))]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
+    const got = await within(timeout);
+    if (got === "late") {
+      ac.abort();
+      await within(timeout);
+      return; // kept for the next settlement
+    }
+    if (got === "done" && left === 0) retries.delete(workspaceId);
+  };
 
   /** One observation, bounded: a throw, a timeout or an odd answer is `neither`. */
   const observeOne = async (workspaceId: string, path: string, before: string, after: string, budgetMs: number): Promise<"after" | "before" | "neither"> => {
@@ -149,6 +195,21 @@ export function createDiscardSettlement(deps: DiscardSettlementDeps) {
     },
     /** DC-4f's predicate for serving the discard methods. */
     ready,
+    /** A handler's sweep left something (or could not run): retry it at this workspace's next live settlement. */
+    retrySweep(workspaceId: string, paths: readonly string[]): void {
+      if (typeof workspaceId !== "string") return;
+      if (!retries.has(workspaceId) && retries.size >= 64) {
+        for (const id of [...retries.keys()]) if (!live(id)) retries.delete(id);
+        // Still full: the oldest entry makes room (a Map keeps insertion order).
+        if (retries.size >= 64) retries.delete(retries.keys().next().value as string);
+      }
+      const set = retries.get(workspaceId) ?? new Set<string>();
+      retries.delete(workspaceId); // re-inserted: the most recent entry is the last to be evicted
+      for (const p of paths) if (set.size < 200 && typeof p === "string") set.add(p);
+      retries.set(workspaceId, set);
+    },
+    /** How many workspaces have a sweep to retry (for tests and diagnostics). */
+    pendingSweeps: (): number => retries.size,
     /**
      * Live settlement before admitting a discard, restore or release in `workspaceId` (section 10.1): its unresolved
      * operation, if any, is busy while its call still runs in this process, and is otherwise settled now, as at startup.
@@ -156,6 +217,7 @@ export function createDiscardSettlement(deps: DiscardSettlementDeps) {
     async settleWorkspace(workspaceId: string, running: (operationId: string) => boolean): Promise<void> {
       try {
         if (!ready()) throw unavailable();
+        await retryOnce(workspaceId);
         // The workspace's one unresolved operation, looked up as such: not its newest, since a release of an older
         // operation takes no new sequence.
         const latest = journal.discardReads.unresolvedIn(workspaceId);

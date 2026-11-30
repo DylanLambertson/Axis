@@ -92,11 +92,42 @@ Each step refuses the whole call before anything is written, until the intent:
 - **The reads** answer any workspace the journal knows (a finalised or removing one's history stays readable); an unknown
   one is `workspace_not_ready`, and another workspace's operation is `operation_not_found`, so no id is probed.
 
-## 6. How DC-4f attaches
+## 6. The restore (DC-4f, `discard/restore-handler.ts`)
 
-- **The restore** uses the same running registry, backup admission, mutex, settlement and trust gate. `beginRestore` is
-  gated the same way, and its review ids are translated by matching `fileIdOf(path)` against the source operation's rows
-  (`file_not_found` otherwise).
+`restoreBackup` follows the discard's order and shares its pieces (`handler-common.ts`): the bare non-user answer, the
+project mutex from live settlement on, the four file-system functions, the registry, the gate, the last cancellation
+point, the ticket spent as `beginRestore`'s first statement and T1/T4 inside its transaction and before each file.
+- **The source:** a discard of THIS workspace (`operation_not_found`). Each review `fileId` is matched to the source's row
+  by `fileIdOf` of its stored path (`file_not_found`); the core and the journal see only their own ids.
+- **States first, where the byte check would hide them:** a file already restored (`already_restored`), never applied
+  (`not_applied`), or uncertain without `acceptUncertain` (`uncertain_needs_decision`) answers why before its bytes are
+  compared. The intent re-checks these and the rest (a released backup, a reserved file, one last observed as `neither`)
+  in its transaction with the same answers.
+- **The compare-and-swap:** the file's bytes, read once, must be the discard's after digest (section 10.2), else
+  `changed`; those bytes are the replace's base. With `acceptUncertain`, an uncertain file is restored only when it
+  holds the discarded version: the flag widens the STATES a restore accepts, never the bytes, so a user's edit after
+  the discard is never overwritten. A file now over the per-file bound answers `changed` too (the discard's own write
+  was within it).
+- **What it holds, bounded before any read:** the files it reads and the backups it will read and hold while it writes
+  (their journal sizes), each within the operation's 16 MiB (`backup_quota`), both admitted against the daemon-wide
+  admission (`E_UNAVAILABLE`), which the restore keeps to the end of the call. So one restore can take the whole 32 MiB
+  admission (16 MiB of files and 16 MiB of backups), and a discard at most 16 MiB of it: no call holds more than twice
+  the per-operation bound. The reply's shape is checked before any effect, as the discard's is.
+- **A file that already holds its original text** (a discard's `uncertain` consistent with `before`, or a
+  `restore_uncertain` consistent with `after`, where the restore landed) can never become `restored`: its bytes are not
+  the discarded version, so every retry answers `changed`. That is spec-conformant and safe. OS-15 must read
+  `consistentWith` and tell the user "this file already holds its original text", and must not offer a restore that
+  can only say `changed`.
+- **The audit rows** are the discard's keys for a restore operation: `operationId`, `workspaceId`, `phase`, `fileCount`,
+  `hunkCount`, `lostChangeCount`, the closing counts (`written`, ...) and the sweep's; no `secretFindingCount`. A
+  restore's `hunkCount` is its file count (the core's convention since DC-4c: a restore puts back whole files).
+- **Every blob before any file:** the backups are read and checked against the journal first. A missing or wrong one
+  (`backup_missing`) touches no file, and the restore ends with its files `not_applied`.
+- **The crash matrix** (six points, restarted twice): the file is exactly the discarded or the restored version, the
+  restore is reconciled, the source's file is never left reserved, and each row exists once.
+
+## 7. How DC-4f attaches
+
 - **The release** keeps its workspace check and the tier-4 synchronous in-transaction spend.
 - **Serving:** the five rows move from `plannedContracts` to the served table in one change, and the handlers are
   registered in compose with `ready()` checked on every call. ONE core, release, settlement, running registry and backup
