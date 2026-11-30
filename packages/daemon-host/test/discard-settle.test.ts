@@ -31,7 +31,7 @@ const reason = async (p: Promise<unknown>): Promise<string> => {
 const atStart = async (c: { dir: string; workspace: string }): Promise<CoreRig> =>
   coreRig(c.dir, { workspace: c.workspace, store: await openBackupStore(c.dir, { lock: lockFor(c.dir), uid: process.getuid?.(), platform: "linux" }) });
 const blobs = (dir: string): string[] => readdirSync(join(dir, STORE_DIR)).filter((n) => n.endsWith(".blob"));
-const settlement = (r: CoreRig, observe: ObservePort, o: { observeTimeoutMs?: number } = {}): ReturnType<typeof createDiscardSettlement> => {
+const settlement = (r: CoreRig, observe: ObservePort, o: { observeTimeoutMs?: number; sweepTemps?: (w: string, p: readonly string[], s: AbortSignal) => Promise<number> } = {}): ReturnType<typeof createDiscardSettlement> => {
   const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, tx: journalTx(r.db), store: r.store });
   return createDiscardSettlement({ journal: r.journal, store: r.store, core: r.core, release, observe, ...o });
 };
@@ -159,4 +159,32 @@ test("live settlement finds an OLDER operation's pending release, not the newest
   await s.settleWorkspace(r.workspace, () => false);
   assert.equal(r.journal.discardReads.detail(a.operationId)?.operation.release, "done");
   assert.equal(await reason(r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "c", before: Buffer.from("c"), afterDigest: D("c") }] })), "ok", "the workspace admits again without a restart");
+});
+
+test("a settled open operation's own directories are swept once, before its transaction; the count is in its reconciled row", { skip }, async () => {
+  for (const [label, sweep, expected] of [
+    ["two removed", async () => 2, { sweptCount: 2 }],
+    ["a sweep that throws", async () => Promise.reject(new Error("EIO")), { sweepFailed: 1 }],
+    ["a sweep that answers no count", async () => "2" as unknown as number, { sweepFailed: 1 }],
+  ] as const) {
+    const c = await crashed();
+    const r = await atStart(c);
+    const calls: Array<{ w: string; paths: readonly string[] }> = [];
+    await settlement(r, async () => null, { sweepTemps: async (w, paths) => (calls.push({ w, paths }), sweep()) }).start();
+    assert.deepEqual([calls.length, calls[0]?.w], [1, c.workspace], `${label}: once, for the open operation only`);
+    assert.deepEqual([...(calls[0]?.paths ?? [])].sort(), ["src/x", "src/y", "src/z"], `${label}: its own paths`);
+    const row = r.rows().find((x) => x.payload["phase"] === "reconciled" && x.payload["operationId"] === c.open);
+    assert.deepEqual({ ...(row?.payload["sweptCount"] === undefined ? {} : { sweptCount: row?.payload["sweptCount"] }), ...(row?.payload["sweepFailed"] === undefined ? {} : { sweepFailed: row?.payload["sweepFailed"] }) }, expected, label);
+    await r.store.close();
+    releaseLocks();
+  }
+});
+
+test("a sweep that never answers is cut off by its own deadline, and recorded as failed", { skip }, async () => {
+  const c = await crashed();
+  const r = await atStart(c);
+  const s = settlement(r, async () => null, { observeTimeoutMs: 50, sweepTemps: (_w, _p, signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")))) });
+  await s.start();
+  const row = r.rows().find((x) => x.payload["phase"] === "reconciled" && x.payload["operationId"] === c.open);
+  assert.equal(row?.payload["sweepFailed"], 1);
 });

@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { AxisError, withTransaction } from "@axis/audit";
 import { createDiscardCore, type DiscardCoreDeps } from "../src/discard/core.js";
 import { closed } from "../src/discard/errors.js";
-import { cleanup, coreRig, D, type CoreRig } from "./discard-core-rig.js";
+import { cleanup, coreRig, D, ticketed, type CoreRig, type RigCore } from "./discard-core-rig.js";
+import { mintTicket } from "../src/gate/project-ticket.js";
 import { releaseLocks } from "./backup-store-lock.js";
 
 const skip = process.platform === "linux" ? false : "the backup store needs /proc/self/fd (Linux)";
@@ -26,11 +27,11 @@ const reason = async (p: Promise<unknown> | (() => unknown)): Promise<string> =>
 };
 const one = (path = "a.ts"): { path: string; before: Uint8Array; afterDigest: string } => ({ path, before: Buffer.from("x"), afterDigest: D("y") });
 /** A core over `r`'s journal with its own store and audit wrappers, counting puts. */
-function withDeps(r: CoreRig, o: { store?: Partial<DiscardCoreDeps["store"]>; audit?: DiscardCoreDeps["audit"]; journal?: DiscardCoreDeps["journal"] } = {}): { core: ReturnType<typeof createDiscardCore>; puts: () => number } {
+function withDeps(r: CoreRig, o: { store?: Partial<DiscardCoreDeps["store"]>; audit?: DiscardCoreDeps["audit"]; journal?: DiscardCoreDeps["journal"] } = {}): { core: RigCore; puts: () => number } {
   let puts = 0;
   const inner = { ...r.store, ...o.store } as DiscardCoreDeps["store"];
   const store = { ...inner, put: (...a: Parameters<typeof r.store.put>) => (puts++, inner.put(...a)) } as DiscardCoreDeps["store"];
-  const core = createDiscardCore({ journal: o.journal ?? r.journal, audit: o.audit ?? { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store });
+  const core = ticketed(createDiscardCore({ journal: o.journal ?? r.journal, audit: o.audit ?? { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store, now: () => 0 }), r.journal);
   return { core, puts: () => puts };
 }
 
@@ -38,9 +39,10 @@ test("each request field is read once: a getter answering READY then REMOVING, a
   const r = await coreRig();
   const { core, puts } = withDeps(r);
   const reads: Record<string, number> = {};
-  const req = new Proxy({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [one()] }, { get: (t, k) => ((reads[String(k)] = (reads[String(k)] ?? 0) + 1), Reflect.get(t, k)) });
+  const ticket = mintTicket(r.journal.getWorkspace(r.workspace)?.projectId ?? "", r.workspace, 0);
+  const req = new Proxy({ ticket, stillTrusted: () => true, workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [one()] }, { get: (t, k) => ((reads[String(k)] = (reads[String(k)] ?? 0) + 1), Reflect.get(t, k)) });
   await core.beginDiscard(req);
-  for (const k of ["workspaceId", "hunkCount", "secretFindingCount", "files"]) assert.equal(reads[k], 1, k);
+  for (const k of ["ticket", "stillTrusted", "workspaceId", "hunkCount", "secretFindingCount", "files"]) assert.equal(reads[k], 1, k);
   let n = 0;
   const files = new Proxy([one("p.ts")], { get: (t, k) => (k === "length" ? (++n === 1 ? 1 : 300) : Reflect.get(t, k)) });
   const r2 = await coreRig();

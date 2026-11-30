@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { AxisError } from "@axis/audit";
 import { createAuditSeal } from "../src/compose-parts.js";
 import { STORE_DIR } from "../src/bindings/backup-store.js";
-import { cleanup, coreRig, D, newDir } from "./discard-core-rig.js";
+import { cleanup, coreRig, D, newDir, ticketed } from "./discard-core-rig.js";
 import { releaseLocks } from "./backup-store-lock.js";
 
 const skip = process.platform === "linux" ? false : "the backup store needs /proc/self/fd (Linux)";
@@ -180,7 +180,7 @@ test("the journal's side of the quota is checked again in the transaction: anoth
   } };
   const { createDiscardCore } = await import("../src/discard/core.js");
   const { withTransaction } = await import("@axis/audit");
-  const core = createDiscardCore({ journal, audit: { append: (e) => base.log.append(e) }, transact: (fn) => withTransaction(base.db, fn), store: store as typeof base.store });
+  const core = ticketed(createDiscardCore({ journal, audit: { append: (e) => base.log.append(e) }, transact: (fn) => withTransaction(base.db, fn), store: store as typeof base.store, now: () => 0 }), base.journal);
   assert.equal(await reason(core.beginDiscard({ workspaceId: base.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("x"), afterDigest: D("y") }] })), "backup_quota");
   assert.deepEqual(blobs(dir), []);
 });
