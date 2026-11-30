@@ -19,10 +19,11 @@ concurrency:
 
 jobs:
   mutation-renderer:
-    # The renderer boundary rules, the module system and host, the home, the project actions' client and the files module.
+    # The renderer boundary rules, the module system and host, the home, the project actions' client and the files module, and
+    # the egress client, request composition and the startup signal guard.
     # Advisory, like ci.yml's mutation job: every mutant must be killed and no anchor may be stale (test/gate/mutation-wired.test.mjs
     # fails when a runner is in no job).
-    name: Mutation (renderer and modules)
+    name: Mutation (renderer, modules and egress)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -72,11 +73,21 @@ jobs:
       - name: The files module (OS-14a)
         run: node scripts/mutation/os-14a-files.mjs "$PWD"
 
+      - name: The egress client and its lint rules (PV-N1d)
+        run: node scripts/mutation/egress-client.mjs "$PWD"
+
+      - name: Request composition and the authorized send (PV-N1e)
+        run: node scripts/mutation/request-composition.mjs "$PWD"
+
+      - name: The forked files' startup signal guard (audit C)
+        run: node scripts/mutation/startup-signal.mjs "$PWD"
+
   mutation-daemon:
-    # The discard core, journal, protocol, plan and file system, the backup store, and the egress client and request composition.
+    # The discard plan, file system and handler (the handler's set alone takes about half an hour), the effect-possible flag
+    # and the backup store.
     # Advisory, like ci.yml's mutation job: every mutant must be killed and no anchor may be stale (test/gate/mutation-wired.test.mjs
     # fails when a runner is in no job).
-    name: Mutation (daemon discard and egress)
+    name: Mutation (discard plan, files and handler)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -108,18 +119,6 @@ jobs:
       - name: Build the packages and the desktop app's tests
         run: npm run build && npx tsc -b apps/desktop
 
-      - name: The discard core (DC-4c)
-        run: node scripts/mutation/dc-4c-core.mjs "$PWD"
-
-      - name: The discard journal (DC-4c)
-        run: node scripts/mutation/dc-4c-journal.mjs "$PWD"
-
-      - name: The discard release and settlement (DC-4c)
-        run: node scripts/mutation/dc-4c-release.mjs "$PWD"
-
-      - name: The discard methods' protocol layer (DC-4d)
-        run: node scripts/mutation/dc-4d-protocol.mjs "$PWD"
-
       - name: The discard plan (DC-4e)
         run: node scripts/mutation/dc-4e-plan.mjs "$PWD"
 
@@ -135,20 +134,12 @@ jobs:
       - name: The backup store's responsiveness (DC-4b)
         run: node scripts/mutation/backup-store-lag.mjs "$PWD"
 
-      - name: The egress client and its lint rules (PV-N1d)
-        run: node scripts/mutation/egress-client.mjs "$PWD"
-
-      - name: Request composition and the authorized send (PV-N1e)
-        run: node scripts/mutation/request-composition.mjs "$PWD"
-
-      - name: The forked files' startup signal guard (audit C)
-        run: node scripts/mutation/startup-signal.mjs "$PWD"
-
   mutation-secrets:
-    # The secret broker and main's secret store, and the integrations' read, lifecycle and disconnect.
+    # The secret broker and main's secret store, the integrations' read, lifecycle and disconnect, and the discard core,
+    # journal, release and protocol layer.
     # Advisory, like ci.yml's mutation job: every mutant must be killed and no anchor may be stale (test/gate/mutation-wired.test.mjs
     # fails when a runner is in no job).
-    name: Mutation (secrets and integrations)
+    name: Mutation (secrets, integrations and the discard core)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -200,3 +191,15 @@ jobs:
 
       - name: The integrations' disconnect (PV-N2-disc)
         run: node scripts/mutation/integrations-disconnect.mjs "$PWD"
+
+      - name: The discard core (DC-4c)
+        run: node scripts/mutation/dc-4c-core.mjs "$PWD"
+
+      - name: The discard journal (DC-4c)
+        run: node scripts/mutation/dc-4c-journal.mjs "$PWD"
+
+      - name: The discard release and settlement (DC-4c)
+        run: node scripts/mutation/dc-4c-release.mjs "$PWD"
+
+      - name: The discard methods' protocol layer (DC-4d)
+        run: node scripts/mutation/dc-4d-protocol.mjs "$PWD"
