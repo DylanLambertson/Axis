@@ -6,7 +6,7 @@ import { AxisError } from "@axis/audit";
 import { DaemonError, type HandlerContext } from "@axis/daemon";
 import type { Journal } from "@axis/journal";
 import { DiscardFsRefusal } from "../bindings/discard-fs.js";
-import type { createDiscardCore } from "./core.js";
+import type { createDiscardCore, SweepOutcome } from "./core.js";
 import type { ObservePort } from "./settle.js";
 
 /** The discard file system's refusal by its wire reason. */
@@ -25,7 +25,11 @@ export const fsAnswer = (e: unknown): never => {
 
 export const cancelled = (): DaemonError => new DaemonError("E_CANCELLED", "The discard was cancelled");
 
-/** T1 and T4, synchronously: the project still trusted, and no revoke of the caller's window(s) for this workspace. */
+/**
+ * T1 and T4, synchronously, as the trust gate reads them: the project still trusted AND still the same repository the
+ * gate checked (its path, common directory and git directory id, read once when the reader is built, right after the
+ * gate's admission), and no revoke of the caller's window(s) for this workspace.
+ */
 export function trustReader(
   journal: Pick<Journal, "getProject">,
   revoked: { isRevoked(subject: { readonly windowId: string; readonly workspaceId?: string }): boolean },
@@ -35,28 +39,67 @@ export function trustReader(
 ): () => boolean {
   const identity = context.identity as { readonly windowId: string; readonly hostWindowId?: string };
   const windows = identity.hostWindowId === undefined ? [identity.windowId] : [identity.windowId, identity.hostWindowId];
-  return () => journal.getProject(projectId)?.trusted === true && windows.every((w) => !revoked.isRevoked({ windowId: w, workspaceId }));
+  const admitted = journal.getProject(projectId);
+  return () => {
+    const now = journal.getProject(projectId);
+    return (
+      admitted !== undefined && now !== undefined && now.trusted === true &&
+      now.path === admitted.path && now.commonDir === admitted.commonDir && now.gitDirId === admitted.gitDirId &&
+      windows.every((w) => !revoked.isRevoked({ windowId: w, workspaceId }))
+    );
+  };
 }
 
+/** How long one observation, and all of one operation's, may take before the rest count as `neither`. */
+export const OBSERVE_FILE_MS = 5_000;
+export const OBSERVE_OPERATION_MS = 30_000;
+
 /**
- * The end of a call that wrote files: the final transaction, or, when a file was left `replacing` (refused before its
- * rename), settlement by observation, as at startup (each such file `uncertain`, consistent with what it holds now).
+ * The end of a call that wrote files, under the project mutex. First the sweep of the operation's own directories for
+ * the call's own leftovers (a temporary file a write could not remove), with no grace, bounded by the same deadline;
+ * then the final transaction, or, when a file was left `replacing` (refused before its rename), settlement by
+ * observation with a deadline per file and per operation (each such file `uncertain`, consistent with what it holds now).
+ * Both rows are the user's: this is the user's call ending.
  */
 export async function finishOrSettle(
-  deps: { readonly core: Pick<ReturnType<typeof createDiscardCore>, "finish" | "settle">; readonly journal: Pick<Journal, "discardReads">; readonly observe: ObservePort },
+  deps: {
+    readonly core: Pick<ReturnType<typeof createDiscardCore>, "finish" | "settle">;
+    readonly journal: Pick<Journal, "discardReads">;
+    readonly observe: ObservePort;
+    readonly sweepTemps: (workspaceId: string, paths: readonly string[], signal: AbortSignal, o?: { readonly graceMs?: number }) => Promise<number>;
+  },
   operationId: string,
   workspaceId: string,
   unsettled: boolean,
+  paths: readonly string[],
 ): Promise<void> {
+  const ends = performance.now() + OBSERVE_OPERATION_MS;
+  const bounded = async <T>(work: (signal: AbortSignal) => Promise<T>, ms: number, late: T): Promise<T> => {
+    const ac = new AbortController();
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([work(ac.signal), new Promise<T>((r) => (timer = setTimeout(() => (ac.abort(), r(late)), Math.max(1, ms)) as unknown as NodeJS.Timeout))]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  };
+  let sweep: SweepOutcome;
+  try {
+    const n = await bounded((signal) => deps.sweepTemps(workspaceId, paths, signal, { graceMs: 0 }), ends - performance.now(), -1);
+    sweep = Number.isSafeInteger(n) && n >= 0 ? { removed: n } : "failed";
+  } catch {
+    sweep = "failed";
+  }
   if (!unsettled) {
-    deps.core.finish(operationId);
+    deps.core.finish(operationId, sweep);
     return;
   }
   const seen = new Map<string, "after" | "before" | "neither">();
   for (const f of deps.journal.discardReads.privateFiles(operationId)) {
     if (f.state !== "replacing") continue;
-    const got = await deps.observe(workspaceId, f.path, new AbortController().signal).catch(() => null);
-    seen.set(f.fileId, got === f.afterDigest ? "after" : got === f.beforeDigest ? "before" : "neither");
+    const left = ends - performance.now();
+    const got = left <= 0 ? null : await bounded((signal) => deps.observe(workspaceId, f.path, signal).catch(() => null), Math.min(OBSERVE_FILE_MS, left), null);
+    seen.set(f.fileId, typeof got !== "string" ? "neither" : got === f.afterDigest ? "after" : got === f.beforeDigest ? "before" : "neither");
   }
-  deps.core.settle(operationId, (fileId) => seen.get(fileId) ?? "neither");
+  deps.core.settle(operationId, (fileId) => seen.get(fileId) ?? "neither", sweep, "user");
 }

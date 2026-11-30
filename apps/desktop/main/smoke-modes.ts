@@ -4,7 +4,8 @@
 // proves no probe marker is in it). Each mode drives the page through its own preload API only.
 // - "anchor": the anchor cipher probe (smoke/anchor-cipher.test.mjs), before any window;
 // - "1": the mount report; "boundary": also the boundary probe; "connect": the connect probe; "tier4": the tier-4 probe;
-// - "projects": the project actions' tier-4 cases (projects-probe.ts), with main's scripted dialog port.
+// - "projects": the project actions' tier-4 cases (projects-probe.ts), with main's scripted dialog port;
+// - "client": the production page's own daemon client (client-probe.ts, OS-3.2b): no probe script on the preload.
 import type { AnchorCipher } from "@axis/daemon-host/main";
 import type { BrowserWindow } from "electron";
 import { randomUUID } from "node:crypto";
@@ -38,6 +39,8 @@ export interface WindowModeDeps {
   readonly platform: string;
   readonly safeStorage: { getSelectedStorageBackend(): string };
   readonly daemonReady: () => boolean;
+  /** The supervisor's state ("running", "backoff", "failed", ...), for the client mode. */
+  readonly supervisorState?: () => string;
   readonly events: () => ReadonlyArray<Record<string, unknown>>;
   readonly unregistered: () => Promise<BrowserWindow>;
   /** OS-3b: main's scripted dialog port, present only in the "projects" mode. */
@@ -90,6 +93,22 @@ export async function windowModes(d: WindowModeDeps): Promise<void> {
     probeWin.destroy();
     const pickerOnClose = await Promise.race([picked, wait(5000).then(() => ({ settled: false }))]);
     process.stdout.write(`${PROJECTS_MARKER} ${JSON.stringify({ ...result, pickerOnClose })}\n`);
+    app.quit();
+    return;
+  }
+  if (d.mode === "client") {
+    const { CLIENT_MARKER, runClientProbe } = await import("./client-probe.js");
+    const { app: electronApp } = await import("electron");
+    const result = await runClientProbe({
+      contents: win.webContents,
+      daemonReady: d.daemonReady,
+      supervisorState: d.supervisorState ?? (() => "unknown"),
+      daemonPid: () => electronApp.getAppMetrics().find((m) => m.type === "Utility" && m.name === "axis-daemon")?.pid,
+      killPid: (pid) => process.kill(pid, "SIGKILL"),
+      events: d.events,
+      wait,
+    });
+    process.stdout.write(`${CLIENT_MARKER} ${JSON.stringify(result)}\n`);
     app.quit();
     return;
   }

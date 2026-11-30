@@ -41,7 +41,8 @@ export const AXIS_SHELL_CONTRACTS: ReadonlyArray<{ readonly id: AxisReadContract
 	(['axis.projects', 'axis.worktrees', 'axis.cli-runs', 'axis.approvals', 'axis.agents', 'axis.runs', 'axis.attention', 'axis.audit', 'axis.files'] as const).map(id => Object.freeze({ id, versions: Object.freeze([1]) })),
 );
 
-const STOPPED: ReadonlySet<string> = new Set<AxisDaemonFailureReason>(['lock_held', 'bad_config', 'degraded', 'crash_loop']);
+/** Main's `stopped_<reason>` refusals (`CONNECT_REFUSALS` of @axis/daemon-host's connect broker; equal by test). */
+const STOPPED: ReadonlySet<string> = new Set<AxisDaemonFailureReason>(['lock_held', 'bad_config', 'degraded', 'crash_loop', 'pty_unavailable']);
 
 /**
  * Main's refusal of a connect, read through a closed map (PV-E0 F2): `stopped_<reason>` names a supervisor that stopped for good.
@@ -203,7 +204,14 @@ export class AxisReconnectingDaemonClient extends Disposable implements IAxisDae
 		this.retry = undefined;
 		let done = false;
 		let opened: IAxisConnectedClient | undefined;
+		// A close that comes before the connect has settled (the port closed between its welcome and this side adopting it, as a
+		// daemon restarting does) is remembered: that connection is a failed connect, never adopted as a live one.
+		let closedEarly = false;
 		const onClose = () => {
+			if (!done) {
+				closedEarly = true;
+				return;
+			}
 			if (this.client === opened && opened !== undefined) {
 				this.client = undefined;
 				if (this.stable === undefined) {
@@ -241,6 +249,12 @@ export class AxisReconnectingDaemonClient extends Disposable implements IAxisDae
 			}
 			if (client === undefined) {
 				this.failed(stopped);
+				return;
+			}
+			if (closedEarly) {
+				releaseBound();
+				client.close();
+				this.failed();
 				return;
 			}
 			opened = client;

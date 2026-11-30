@@ -55,6 +55,12 @@ A read-only FILE (mode 0444) in a writable directory is replaced with its mode k
 and copies the bytes out at their own length, so 200 small files hold their content, never 200 times the per-file
 bound.
 
+**Sizes before bytes.** Intake looks every file up first and hands the caller the sum of their sizes (`reserve`) before
+any byte is read: the caller checks its bounds there (the 16 MiB of one operation, the daemon-wide admission), so a
+refused call never holds the bytes. A file whose size changed between that lookup and its read is `changed`. The object
+intake returns is frozen and its `bytes` hands out a copy each time, so nothing outside can change the backup or the
+compare-and-swap base through it.
+
 **The owner rule.** A rename gives the file the temporary file's owner and group, so a file is replaced only when that
 changes neither:
 - the uid must be the daemon's effective uid (another user's file, root's included, is refused, never chowned);
@@ -122,7 +128,10 @@ a directory's) sweeps nothing there: the check fails closed. The paths are spell
   - it is owned by the daemon;
   - it is within the per-file bound;
   - it is older than 60 seconds (a grace against a live temporary file of a writer that does not hold the mutex).
-- **What it reports:** the count, for the settle's outcome row (`sweptCount`). No path is recorded.
+- **What it reports:** the count of files it REMOVED, for the closing row (`sweptCount`), or that it could not run
+  (`sweepFailed`). No path is recorded.
+- **The grace** is lowered to 0 only by the discard handler sweeping the operation it has just ended, under the project
+  mutex: every leftover there is its own (`discard-handler.md` section 1, step 10).
 
 Not swept: leftovers outside a discard's directories (a composer write killed mid-write), and a leftover past the first
 4,096 entries of its directory. They stay visible as untracked files (RR-103). Residual: an entry is checked and then

@@ -68,12 +68,29 @@ test("the synchronous trust check runs inside the intent's transaction: a revoke
     ["a truthy non-true", () => 1],
   ];
   for (const [label, check] of checks) {
-    const out = await reason(core.beginDiscard({ ...base(r), ticket: mintTicket(project(r), r.workspace, 0), stillTrusted: () => (seen.push(r.db.isTransaction), check()) as boolean }));
+    // Held at the first read (before any put), failing at the second (inside the transaction, after the blobs).
+    let calls = 0;
+    const stillTrusted = (): boolean => (++calls === 1 ? true : (seen.push(r.db.isTransaction), check()) as boolean);
+    const out = await reason(core.beginDiscard({ ...base(r), ticket: mintTicket(project(r), r.workspace, 0), stillTrusted }));
     assert.equal(out, "untrusted", label);
     assert.deepEqual([blobs(r), r.rows(), r.journal.discardReads.unresolvedIn(r.workspace)], [[], [], undefined], `${label}: nothing kept`);
   }
   assert.deepEqual(seen, [true, true, true], "read inside the transaction, after the blobs");
+  // A revoke already recorded at the spend refuses before any put.
+  const putsBefore = puts();
+  assert.equal(await reason(core.beginDiscard({ ...base(r), ticket: mintTicket(project(r), r.workspace, 0), stillTrusted: () => false })), "untrusted");
+  assert.equal(puts(), putsBefore, "no blob put for a revoke already recorded");
   const before = puts();
   assert.equal(await reason(core.beginDiscard({ ...base(r), ticket: mintTicket(project(r), r.workspace, 0), stillTrusted: "yes" as never })), "untrusted", "not a function");
   assert.equal(puts(), before, "refused before any blob is put");
+});
+
+test("an abort during the store's usage read is honoured before the first blob is put", { skip }, async () => {
+  const r = await coreRig();
+  const ac = new AbortController();
+  let puts = 0;
+  const store = { ...r.store, usage: async () => (ac.abort(), r.store.usage()), put: (...a: Parameters<typeof r.store.put>) => (puts++, r.store.put(...a)) };
+  const core = createDiscardCore({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store, now: () => 0 });
+  assert.equal(await reason(core.beginDiscard({ ...base(r), ticket: mintTicket(project(r), r.workspace, 0), stillTrusted: () => true, signal: ac.signal })), "E_CANCELLED");
+  assert.deepEqual([puts, blobs(r), r.rows()], [0, [], []]);
 });

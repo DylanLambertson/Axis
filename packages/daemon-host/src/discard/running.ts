@@ -41,6 +41,7 @@ export interface BackupAdmission {
 
 /** ONE per host, shared by the discard and the restore, as the running registry is. */
 export function createBackupAdmission(limit = BACKUP_ADMISSION_BYTES): BackupAdmission {
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new TypeError("a backup admission limit is a positive integer");
   let inFlight = 0;
   return {
     acquire(bytes) {

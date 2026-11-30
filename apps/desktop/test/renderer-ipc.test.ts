@@ -36,7 +36,7 @@ function frame(over: Partial<Frame> = {}): Frame {
   return f;
 }
 
-function rig(outcome: (id: number, epoch: number) => ConnectOutcome<string> = () => ({ ok: true, port: "renderer-end", windowId: "w1" }), pty: PtyStatus = "ok", projects?: { act(id: number, request: unknown): Promise<unknown> }) {
+function rig(outcome: (id: number, epoch: number) => ConnectOutcome<string> = () => ({ ok: true, port: "renderer-end", windowId: "w1" }), pty: PtyStatus = "ok", projects?: { act(id: number, request: unknown): Promise<unknown> }, clock?: { now: () => number; events: unknown[][] }) {
   const registry = new WindowRegistry();
   const entry = registry.add(7)!;
   registry.setDocument(entry.id, "4:doc1");
@@ -57,6 +57,7 @@ function rig(outcome: (id: number, epoch: number) => ConnectOutcome<string> = ()
     closePort: (p) => void closedPorts.push(p),
     ptyStatus: () => pty,
     ...(projects === undefined ? {} : { projects }),
+    ...(clock === undefined ? {} : { now: clock.now, onEvent: (...e: unknown[]) => void clock.events.push(e) }),
   });
   const send = (channel: string, f: Frame | null, ...args: unknown[]): void => handlers.get(channel)!({ sender: { id: 7, isDestroyed: () => false }, senderFrame: f }, ...args);
   return { registry, id: entry.id, handlers, calls, closedPorts, pruned, order, send };
@@ -329,4 +330,31 @@ test("projectAction (OS-3b): an action that throws or rejects is answered the cl
     await new Promise((res) => setImmediate(res));
     assert.deepEqual(f.posted, [{ channel: IPC_REPLY_CHANNELS.projectAction, message: { nonce: "p7", outcome: "unavailable" } }], "no error text, just the closed outcome");
   }
+});
+
+test("OS-3.2b: a refused connect is logged once a second per window and reason, with the count; a flood costs a bounded log", () => {
+  let now = 0;
+  let reasonNow = "not_ready";
+  const events: unknown[][] = [];
+  const r = rig(() => ({ ok: false, reason: reasonNow as never }), "ok", undefined, { now: () => now, events });
+  const doc = frame();
+  for (let i = 0; i < 10_000; i++) {
+    r.send("axis:connect", doc, `n${i}`);
+    now += 1; // 10,000 attempts in 10 simulated seconds
+  }
+  const lines = () => events.filter((e) => e[0] === "refused");
+  assert.equal(lines().length, 10, "one line a second");
+  assert.deepEqual(lines()[0], ["refused", "axis:connect", "not_ready", 1], "the first is logged at once");
+  assert.deepEqual(lines().slice(1).map((e) => e[3]), Array(9).fill(1000), "each later line stands for the second before it");
+  // Another reason has its own line at once, whatever the first reason's last line was.
+  reasonNow = "stopped_crash_loop";
+  r.send("axis:connect", doc, "s1");
+  assert.deepEqual(lines().at(-1), ["refused", "axis:connect", "stopped_crash_loop", 1]);
+  // The window closes: its carried counts are written, and its entries go (a new one would log at once).
+  r.registry.close(r.id);
+  const closing = lines().slice(11);
+  assert.deepEqual(closing.map((e) => [e[2], e[3]]), [["not_ready", 999]], "the leftover 999 written at close; nothing left for the other reason");
+  const total = lines().filter((e) => e[2] === "not_ready").reduce((n, e) => n + (e[3] as number), 0);
+  assert.equal(total, 10_000, "every refusal is counted in exactly one line");
+  assert.equal(r.calls.length, 10_001, "every attempt still reaches the broker (its own limits bound the work)");
 });

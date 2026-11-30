@@ -136,10 +136,11 @@ test("a revoke between files stops the restore before the next file", { skip }, 
 });
 
 test("a file never applied answers not_applied, and one left uncertain holding the original needs the decision, not changed", { skip }, async () => {
-  // A revoke between files: the first written, the second never applied (and never touched).
+  // A revoke between files: the first written, the second never applied (and never touched). The discard reads trust
+  // before its puts (1), inside its intent (2) and before each file (3, 4): revoked from the fourth.
   const spec = newHandlerWorld({ "a.txt": TEN, "b.txt": TEN });
   for (const p of ["a.txt", "b.txt"]) writeFileSync(join(spec.wt, p), EDITED);
-  const r = await openHandlerRig(spec, { revokedAfter: 2 });
+  const r = await openHandlerRig(spec, { revokedAfter: 3 });
   await r.settlement.start();
   const op = ((await r.discard([await r.select("a.txt", [0]), await r.select("b.txt", [0])])) as { operationId: string }).operationId;
   await r.close();
@@ -210,4 +211,58 @@ test("a workspace not READY is refused first; an ended call's operation is settl
   await refusing.settlement.start();
   assert.equal(await answer(refusing.restore(n.op, ["a.txt"])), "changed");
   assert.equal(refusing.journal.discardReads.unresolvedIn(refusing.workspaceId), undefined, "settled, not left open");
+});
+
+test("the restore keeps its key from the commit on, stops before a file on a cancel or a revoke, and maps the workspace call's own refusals", { skip }, async () => {
+  const { DiscardFsRefusal } = await import("../src/bindings/discard-fs.js");
+  const { createBackupAdmission } = await import("../src/discard/running.js");
+  // Cancelled right after the restore's intent commits: E_CANCELLED, nothing written, the key kept.
+  const d = await discarded(["a.txt"]);
+  await d.r.close();
+  releaseLocks();
+  const ac = new AbortController();
+  const admission = createBackupAdmission();
+  const c = await openHandlerRig(d.r.spec, { admission, wrapRestoreCore: (core) => ({ ...core, beginRestore: (req) => {
+    const out = core.beginRestore(req);
+    ac.abort();
+    return out;
+  } }) });
+  await c.settlement.start();
+  assert.equal(await answer(c.restore(d.op, ["a.txt"], { signal: ac.signal })), "E_CANCELLED");
+  assert.equal(c.effects.count, 1, "the key is kept: the intent was committed");
+  assert.equal(readFileSync(join(c.spec.wt, "a.txt"), "utf8"), TEN);
+  assert.equal(admission.inFlight, 0, "the admission is given back");
+  await c.close();
+  releaseLocks();
+  // A revoke before any write: untrusted (reads: inside the intent (1), before the first file (2)).
+  const v = await openHandlerRig(d.r.spec, { revokedAfter: 1 });
+  await v.settlement.start();
+  assert.equal(await answer(v.restore(d.op, ["a.txt"])), "untrusted");
+  assert.equal(readFileSync(join(v.spec.wt, "a.txt"), "utf8"), TEN);
+  await v.close();
+  releaseLocks();
+  // The workspace call refused as a whole.
+  for (const [reason, expected] of [["not_found", "workspace_not_ready"], ["unavailable", "E_UNAVAILABLE"]] as const) {
+    const w = await openHandlerRig(d.r.spec, { wrapFs: () => ({ withWorkspace: async () => Promise.reject(new DiscardFsRefusal(reason)) }) });
+    await w.settlement.start();
+    assert.equal(await answer(w.restore(d.op, ["a.txt"])), expected, reason);
+    await w.close();
+    releaseLocks();
+  }
+  // Over the 16 MiB of one operation by size (reported by the file system before any read): backup_quota.
+  const big = await openHandlerRig(d.r.spec, { wrapFs: (fs) => ({ withWorkspace: (ws, sig, work) => fs.withWorkspace(ws, sig, (w) => work({ intake: async (paths, reserve) => {
+    reserve?.(17 * 1024 * 1024);
+    return w.intake(paths);
+  }, replace: w.replace })) }) });
+  await big.settlement.start();
+  assert.equal(await answer(big.restore(d.op, ["a.txt"])), "backup_quota");
+  await big.close();
+  releaseLocks();
+  // The admission full: E_UNAVAILABLE, nothing recorded.
+  const full = await openHandlerRig(d.r.spec, { admission: { acquire: () => undefined, inFlight: 0 } });
+  await full.settlement.start();
+  const restores = (): number => full.journal.discardReads.list(full.workspaceId).items.filter((o) => o.kind === "restore").length;
+  const before = restores();
+  assert.equal(await answer(full.restore(d.op, ["a.txt"])), "E_UNAVAILABLE");
+  assert.equal(restores(), before, "no restore recorded");
 });

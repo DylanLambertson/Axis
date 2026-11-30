@@ -29,6 +29,7 @@ suite('Axis daemon notice and changes label', () => {
 			['f-lock', notice({ kind: 'failed', reason: 'lock_held' })],
 			['f-config', notice({ kind: 'failed', reason: 'bad_config' })],
 			['f-pty', notice({ kind: 'failed', reason: 'pty_required' })],
+			['f-pty-unavailable', notice({ kind: 'failed', reason: 'pty_unavailable' })],
 			['stale', notice({ kind: 'ready' }, { staleError: 'E_TIMEOUT' })],
 			['no-data', notice({ kind: 'ready' }, { staleError: 'E_TIMEOUT', hasRows: false })],
 			['not-registered', notice({ kind: 'ready' }, { notRegistered: true })],

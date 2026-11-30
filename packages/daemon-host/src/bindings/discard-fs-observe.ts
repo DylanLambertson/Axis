@@ -86,7 +86,8 @@ const fdOf = (base: string | undefined): number | undefined => {
  * check of an entry and its removal (both by name through the directory's handle) a same-user process could put another
  * file at that name, which is then removed instead.
  */
-export async function sweepIn(inner: DiscardInner, workspaceId: string, paths: readonly string[], signal: AbortSignal): Promise<number> {
+export async function sweepIn(inner: DiscardInner, workspaceId: string, paths: readonly string[], signal: AbortSignal, graceMs = SWEEP_GRACE_MS): Promise<number> {
+  if (!Number.isSafeInteger(graceMs) || graceMs < 0 || graceMs > SWEEP_GRACE_MS) throw new TypeError("a sweep grace is 0 to 60 s");
   const parents = [...new Set(paths.map(parentDir))].slice(0, MAX_SWEEP_PARENTS);
   return inner.withCall(workspaceId, signal, async (call) => {
     const rootDev = devOf(call.deps.anchor?.id ?? "");
@@ -115,7 +116,7 @@ export async function sweepIn(inner: DiscardInner, workspaceId: string, paths: r
             const st = await open.dir.lstatChild(raw).catch(() => undefined);
             if (st === undefined || st.kind !== "file" || st.nlink !== 1 || st.uid !== inner.ids().uid || st.size > inner.max) continue;
             const ageMs = inner.now() - Number(BigInt(st.mtime) / 1_000_000n);
-            if (!(ageMs >= SWEEP_GRACE_MS)) continue;
+            if (!(ageMs >= graceMs)) continue;
             await unlink(`${base}/${raw.toString("latin1")}`).then(() => void removed++, () => undefined);
           }
         } finally {

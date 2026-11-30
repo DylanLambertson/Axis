@@ -12,7 +12,7 @@
 // caller's signal.
 import type { Journal } from "@axis/journal";
 import type { BackupStore } from "../bindings/backup-store.js";
-import type { DiscardCore } from "./core.js";
+import type { DiscardCore, SweepOutcome } from "./core.js";
 import { closed, discardError, unavailable } from "./errors.js";
 import type { DiscardRelease } from "./release.js";
 
@@ -89,15 +89,15 @@ export function createDiscardSettlement(deps: DiscardSettlementDeps) {
     for (const f of files) {
       if (f.state === "replacing") seen.set(f.fileId, await observeOne(d.operation.workspaceId, f.path, f.beforeDigest, f.afterDigest, ends - performance.now()));
     }
-    let swept: number | undefined;
+    let swept: SweepOutcome | undefined;
     if (deps.sweepTemps !== undefined) {
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), Math.max(1, Math.min(timeout, ends - performance.now())));
       try {
         const n: unknown = await deps.sweepTemps(d.operation.workspaceId, files.map((f) => f.path), ac.signal);
-        swept = typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : 0;
+        swept = typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? { removed: n } : "failed";
       } catch {
-        swept = 0; // a sweep that failed removed nothing it can vouch for; the settle goes on
+        swept = "failed"; // recorded as such: a sweep that could not run is not a sweep that removed nothing
       } finally {
         clearTimeout(timer);
       }

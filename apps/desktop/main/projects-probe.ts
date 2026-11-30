@@ -13,6 +13,8 @@
 // draws no dialog (an observation: its delivery is not proven here; the accept guard is pinned at unit level); (c) a push whose
 // confirmation was SPENT asks main's trust.check after the spend, main answers false once the epoch ended, and the gate refuses
 // the call E_CONFLICT untrusted. Main prints one line `AXIS_DESKTOP_PROJECTS <json>`.
+import { HOLD_BRIDGE_CLOSE } from "./connect-probe.js";
+
 
 export const PROJECTS_MARKER = "AXIS_DESKTOP_PROJECTS";
 
@@ -85,14 +87,18 @@ const pageAction = (nonce: string, action: string, projectId?: string): string =
 })`;
 
 /** Evaluated in the page: connect once and keep the port as `window.__axisP`, with the contracts the probe calls. */
+// The production page connects by itself (OS-3.2b) and its bridge closes every connect port that is not its own; the probe
+// holds that close for its own port (HOLD_BRIDGE_CLOSE, connect-probe.ts).
 const PAGE_CONNECT = `new Promise((res) => {
   const n = "pj-" + Math.random().toString(36).slice(2, 10);
-  const t = setTimeout(() => res({ timeout: true }), 20000);
+  ${HOLD_BRIDGE_CLOSE}
+  const t = setTimeout(() => (release(undefined), res({ timeout: true })), 20000);
   addEventListener("message", function on(e) {
     const d = e.data;
     if (!d || d.channel !== "axis:connectResult" || !d.data || d.data.nonce !== n) return;
     removeEventListener("message", on);
     const port = e.ports[0];
+    release(port);
     if (!port) { clearTimeout(t); res({ connect: d.data.error || "no_port" }); return; }
     window.__axisP = port; window.__axisWait = new Map();
     port.onmessage = (m) => {

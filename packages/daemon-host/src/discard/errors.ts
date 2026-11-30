@@ -47,6 +47,7 @@ export function closed(e: unknown): AxisError {
       if (e.code === "E_INTERNAL" && typeof sqlite === "number" && (sqlite & 0xff) === SQLITE_CONSTRAINT) return discardError("journal_refused");
       if (e.code === "E_NOT_FOUND") return discardError("workspace_not_ready"); // the journal's bare workspace check
       if (e.code === "E_UNAVAILABLE") return unavailable();
+      if (e.code === "E_CANCELLED") return new AxisError("E_CANCELLED", "The discard was cancelled");
       return internal();
     }
     if (e instanceof Error && e.name === "StoreRefusal") return unavailable();

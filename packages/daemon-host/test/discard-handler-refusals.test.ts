@@ -39,7 +39,7 @@ async function rig(knobs: HandlerKnobs = {}, files: Record<string, string> = { "
 test("the caller and the request: a non-user is bare E_NOT_FOUND, an invalid selection is refused before any review round", { skip }, async () => {
   const r = await rig();
   const sel = await r.select("a.txt", [0]);
-  assert.equal(await answer(r.discard([sel], undefined, "agent")), "E_NOT_FOUND");
+  assert.equal(await answer(r.discard([sel], undefined, "plugin")), "E_NOT_FOUND");
   let opened = 0;
   const open = r.review.open.bind(r.review);
   (r.deps.review as { open: typeof open }).open = (...a) => (opened++, open(...a));
@@ -84,8 +84,9 @@ test("the raw round trip: with an eol conversion the plan's object bytes are not
 });
 
 test("a revoke between files stops before the next one: the first is written, the second is not applied, the reply names one", { skip }, async () => {
-  // T1/T4 are read inside the intent (1), before the first file (2) and before the second (3): revoked from the third on.
-  const r = await rig({ revokedAfter: 2 }, { "a.txt": TEN, "b.txt": TEN }, { "a.txt": EDITED, "b.txt": EDITED });
+  // T1/T4 are read before the puts (1), inside the intent (2), before the first file (3) and before the second (4):
+  // revoked from the fourth on.
+  const r = await rig({ revokedAfter: 3 }, { "a.txt": TEN, "b.txt": TEN }, { "a.txt": EDITED, "b.txt": EDITED });
   const a = await r.select("a.txt", [0]);
   const b = await r.select("b.txt", [0]);
   const reply = (await r.discard([a, b])) as { operationId: string; discarded: Array<{ fileId: string }> };

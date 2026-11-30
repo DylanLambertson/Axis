@@ -206,7 +206,7 @@ async function ready(): Promise<void> {
     broker,
     closePort: (port) => port.close(),
     ptyStatus: () => seam?.ptyStatus() ?? "unavailable",
-    onEvent: (event, channel, reason) => seamEvent({ kind: "ipc", event, channel, ...(reason === undefined ? {} : { reason }) }),
+    onEvent: (event, channel, reason, count) => seamEvent({ kind: "ipc", event, channel, ...(reason === undefined ? {} : { reason }), ...(count === undefined || count === 1 ? {} : { count }) }),
   });
   hardenAppSession(session.fromPartition(APP_PARTITION) as unknown as AppSessionLike, { bundleRoot: join(dir, "renderer"), packaged: PACKAGED, onEvent: log });
   const opener = createMainExternalOpener({
@@ -247,6 +247,7 @@ async function ready(): Promise<void> {
       platform: PLATFORM,
       safeStorage,
       daemonReady: () => seam?.supervisor.state() === "running",
+      supervisorState: () => seam?.supervisor.state() ?? "none",
       events: () => seamEvents,
       ...(scripted === undefined ? {} : { scripted }), // inside the smoke-only branch
       unregistered: async () => {
