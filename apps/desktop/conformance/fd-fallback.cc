@@ -4,15 +4,21 @@
 // run by fd-fallback.mjs (CI, and locally: it is this repository's own code, not the built module):
 //   fd-fallback none|close-range|listed|below
 // It opens fds 103 and 5000 (no close-on-exec), lowers the soft open-file limit below 5000 for "listed" (a limit lowered after
-// an fd opened must not hide it), forks, runs the chosen path in the child, and execs `ls /proc/self/fd`. "none" marks nothing
-// and must show the leaks, so the harness itself cannot pass blind.
+// an fd opened must not hide it), forks, runs the chosen path in the child, checks that fds 0, 1 and 2 are NOT close-on-exec
+// (exit 75: a marked fd 2 would be reopened on /dev/null by the C library at exec and look fine in the listing, while a real
+// shell's stderr would vanish), and execs `ls /proc/self/fd`. "close-range" first checks that close_range itself succeeds
+// (exit 76 when the kernel lacks it). "none" marks nothing and must show the leaks, so the harness itself cannot pass blind.
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef AXIS_FRAGMENT
+#include AXIS_FRAGMENT
+#else
 #include "../native/pty-close-fds.inc"
+#endif
 
 int main(int argc, char **argv) {
   if (argc != 2) return 64;
@@ -32,10 +38,17 @@ int main(int argc, char **argv) {
   pid_t pid = fork();
   if (pid < 0) return 69;
   if (pid == 0) {
-    if (strcmp(mode, "close-range") == 0) axis_close_inherited_fds(limit);
+    if (strcmp(mode, "close-range") == 0) {
+      if (syscall(SYS_close_range, 3, ~0U, CLOSE_RANGE_CLOEXEC) != 0) _exit(errno == ENOSYS || errno == EINVAL ? 76 : 77);
+      axis_close_inherited_fds(limit);
+    }
     else if (strcmp(mode, "listed") == 0) { if (axis_mark_listed_fds() != 0) _exit(70); }
     else if (strcmp(mode, "below") == 0) axis_mark_fds_below(limit);
     else if (strcmp(mode, "none") != 0) _exit(71);
+    for (int fd = 0; fd <= 2; fd++) {
+      int flags = fcntl(fd, F_GETFD);
+      if (flags == -1 || (flags & FD_CLOEXEC)) _exit(75);
+    }
     execl("/bin/ls", "ls", "/proc/self/fd", static_cast<char *>(nullptr));
     _exit(72);
   }

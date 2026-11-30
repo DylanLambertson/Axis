@@ -67,5 +67,7 @@ export function applyNativePatch({ manifest, repoRoot, pkgDir }) {
   } finally {
     closeSync(fd);
   }
+  // Read back: what node-gyp will compile is exactly the pinned result.
+  if (sha256(readFileSync(target)) !== p.patchedSha256) refuse(`patch: ${PATCH_FILE} changed while it was written`);
   return { originalSha256: p.originalSha256, patchSha256: p.patchSha256, patchedSha256: p.patchedSha256 };
 }

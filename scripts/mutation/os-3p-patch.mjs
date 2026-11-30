@@ -20,6 +20,7 @@ const M = [
   ["p", "another result accepted", "if (sha256(patched) !== p.patchedSha256) refuse", "if (false) refuse"],
   ["p", "another file or source accepted", "if (p?.file !== PATCH_FILE || p.source !== PATCH_SOURCE) refuse", "if (p === undefined) refuse"],
   ["p", "the patched bytes not written", "    writeSync(fd, patched);\n", ""],
+  ["p", "the written file not read back", "  if (sha256(readFileSync(target)) !== p.patchedSha256) refuse(`patch: ${PATCH_FILE} changed while it was written`);\n", "", "the file was just written with exactly those bytes, through O_NOFOLLOW, in the build's private work tree: only a race could change it (a backstop)"],
   ["p", "the call in the parent, before the fork", '["call", "      {\\n        char **old = environ;\\n        environ = env;\\n        execvp(argv[0], argv);\\n"', '["call", "  pid = forkpty(&master, nullptr, static_cast<termios*>(term), static_cast<winsize*>(&winp));\\n"'],
   ["p", "a link on the patched file's path followed", "if (st.isSymbolicLink() || ", "if (", "lstat reports a link as neither a directory nor a regular file, so the type check on each component refuses it too (the link check names the reason)"],
   ["p", "a dollar pattern expanded", "text.replace(anchor, () => `${insert}${anchor}`)", "text.replace(anchor, `${insert}${anchor}`)"],
@@ -28,6 +29,8 @@ const M = [
   ["b", "the build without the source change", "    const patch = applyNativePatch({ manifest, repoRoot, pkgDir: join(inDir, \"src\", \"node-pty\") });\n", "    const patch = { originalSha256: \"\", patchSha256: \"\", patchedSha256: \"\" };\n"],
   // The promotion's check of each run.
   ["r", "a run with another source change accepted", "if (patchLine !== `patch original ${p.originalSha256} patch ${p.patchSha256} patched ${p.patchedSha256}`) refuse", "if (false) refuse"],
+  ["r", "the patch line accepted twice or from another job", "if (hits.length !== 1) refuse", "if (hits.length === 0) refuse"],
+  ["r", "only the patched hash compared", "if (patchLine !== `patch original ${p.originalSha256} patch ${p.patchSha256} patched ${p.patchedSha256}`) refuse", "if (!patchLine.endsWith(`patched ${p.patchedSha256}`)) refuse"],
   ["r", "the patch dropped from the attestation", "    patch: { file: manifest.patch.file, originalSha256: manifest.patch.originalSha256, patchSha256: manifest.patch.patchSha256, patchedSha256: manifest.patch.patchedSha256 },\n", ""],
   // The C text.
   ["c", "the close_range number left to the headers", "#ifndef SYS_close_range\n#define SYS_close_range 436\n#endif\n", ""],

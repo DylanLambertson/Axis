@@ -153,6 +153,10 @@ test("the run must have built exactly the promoted inputs: the manifest and lock
     ["other tools logged", { tools: { "1002": { ...REAL.build.tools, make: "4.4" } } }, /other tools/],
     ["another patched result logged", { patch: { "1002": `native build: patch original ${REAL.patch.originalSha256} patch ${REAL.patch.patchSha256} patched ${"0".repeat(64)}` } }, /another source change/],
     ["no patch line (an unpatched build)", { patch: { "1001": "native build: something else" } }, /exactly once/],
+    ["the patch line twice", { log: (id, std) => std + line(`native build: patch original ${REAL.patch.originalSha256} patch ${REAL.patch.patchSha256} patched ${REAL.patch.patchedSha256}`) + "\n" }, /exactly once/],
+    ["the patch line from another job only", { patch: { "1002": "native build: none here" }, log: (id, std) => std + `Other job\tstep\t2026-11-29T00:00:00Z ${`native build: patch original ${REAL.patch.originalSha256} patch ${REAL.patch.patchSha256} patched ${REAL.patch.patchedSha256}`}\n` }, /exactly once/],
+    ["a wrong original beside the right result", { patch: { "1001": `native build: patch original ${"0".repeat(64)} patch ${REAL.patch.patchSha256} patched ${REAL.patch.patchedSha256}` } }, /another source change/],
+    ["a wrong patch text beside the right result", { patch: { "1002": `native build: patch original ${REAL.patch.originalSha256} patch ${"0".repeat(64)} patched ${REAL.patch.patchedSha256}` } }, /another source change/],
     ["a record line twice", { log: (id, std) => std + std }, /exactly once/],
     ["a record line outside the build job", { log: (id, std) => std.replaceAll(`${JOB}\t`, "Other job\t") }, /exactly once/],
   ]) {
