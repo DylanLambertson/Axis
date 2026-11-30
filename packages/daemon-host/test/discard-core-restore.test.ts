@@ -129,3 +129,20 @@ test("a release that begins or completes while the blob is read answers release_
   assert.equal(await racing("done"), "backup_released");
   assert.equal(await racing("failing"), "release_pending", "a failing read is judged after the release state");
 });
+
+test("the reservation is atomic with the intent: a refusal on the second file leaves the first unreserved, with no operation or row", { skip }, async () => {
+  const r = await coreRig();
+  const { operationId, fileIds } = await r.core.beginDiscard({
+    workspaceId: r.workspace, hunkCount: 2, secretFindingCount: 0,
+    files: [{ path: "src/x.ts", before: Buffer.from("X0"), afterDigest: D("X1") }, { path: "src/y.ts", before: Buffer.from("Y0"), afterDigest: D("Y1") }],
+  });
+  for (const f of fileIds) r.core.mark(operationId, f, "replacing");
+  r.core.mark(operationId, fileIds[0] as string, "written");
+  r.core.settle(operationId, () => "neither"); // the second: uncertain, last observed as neither
+  const rows = r.rows().length;
+  assert.equal(await reason(() => r.core.beginRestore({ workspaceId: r.workspace, sourceOperationId: operationId, fileIds: [...fileIds], acceptUncertain: true })), "changed");
+  assert.deepEqual(r.journal.discardReads.detail(operationId)?.files.map((f) => f.state).sort(), ["uncertain", "written"], "unchanged");
+  assert.ok(!r.journal.discardReads.detail(operationId)?.files.some((f) => f.state === "reserved"), "nothing reserved");
+  assert.equal(r.journal.discardReads.list(r.workspace).items.filter((o) => o.kind === "restore").length, 0);
+  assert.equal(r.rows().length, rows, "no row");
+});

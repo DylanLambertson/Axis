@@ -70,7 +70,7 @@ const M = [
   ["o", "a linked directory swept", "if (!sameSegments(t))\n                    continue;", ""],
   ["o", "more than 200 parents visited", ".slice(0, MAX_SWEEP_PARENTS)", ""],
   ["o", "another mount swept", "|| (await inner.mountId(fd)) !== rootMount)", ")"],
-  ["o", "a cancelled sweep going on", "if (signal.aborted)\n                break;", ""],
+  ["o", "a cancelled sweep going on", "if (signal.aborted)\n                break;", "", "equivalent: the check before each entry stops a cancelled sweep in the next directory before it removes anything"],
   ["d", "a forged file replaced", "open && produced.has(file) ? track(replace(call, file, data))", "open ? track(replace(call, file, data))"],
   ["d", "the calls still running not awaited", "while (running.size > 0)\n                        await Promise.allSettled([...running]);", ""],
   ["d", "a constant mount id", "export const readMountId = (fd) => readFile(`/proc/self/fdinfo/${fd}`, \"utf8\").then(parseMountId, () => undefined);", "export const readMountId = (fd) => Promise.resolve(\"1\");"],
@@ -81,9 +81,9 @@ const M = [
   ["d", "no reservation before the reads", "reserve?.(sizes.reduce((n, s) => n + s, 0));", ""],
   ["d", "a size changed since the lookup accepted", "if (o.stat.size !== planned)\n                return refuse(\"changed\");", ""],
   ["d", "the bytes lent by reference", "return own.slice();", "return own;"],
-  ["o", "a cancel checked per directory only", "if (signal.aborted)\n                            break; // checked per entry", ""],
+  ["o", "a cancel checked per directory only", "if (signal.aborted)\n                            break; // checked per entry: a sweep cut off stops at the next one", ""],
   ["o", "a failed removal not counted as left", "() => void left++);", "() => undefined);"],
-  ["o", "what is left never reported", "report?.(left);", ""],
+  ["o", "what is left never reported", "report?.(left);", "void 0;"],
   ["d", "a file grown past the bound answered as too large", "if (o.stat.size !== planned)\n                return refuse(\"changed\");", ""],
 ];
 runMutants({ root, files: F, tests: T, mutants: M, timeoutMs: 900_000 });

@@ -51,7 +51,7 @@ export interface RestoreHandlerDeps {
   readonly fs: Pick<DiscardFs, "withWorkspace">;
   /** The sweep of the operation's own directories (one of the file system's four functions). */
   readonly sweepTemps: DiscardFs["sweepTemps"];
-  /** Section 9.3's daemon-wide admission: the bytes a restore holds while it runs are bounded as a discard's are. */
+  /** Section 9.3's daemon-wide admission: the files a restore reads and the backups it holds, to the end of the call. */
   readonly admission: BackupAdmission;
   readonly observe: ObservePort;
   /** The deadline of the end's sweep and observations (handler-common.ts; tests shorten it). */
@@ -65,6 +65,8 @@ interface Picked {
   readonly path: string;
   /** The discard's after digest: what the file must hold now. */
   readonly afterDigest: string;
+  /** The size of its backup blob, which this call reads and holds while it writes. */
+  readonly blobBytes: number;
 }
 
 export function createRestoreHandler(deps: RestoreHandlerDeps): Handler {
@@ -100,8 +102,11 @@ export function createRestoreHandler(deps: RestoreHandlerDeps): Handler {
     const picked: Picked[] = reviewIds.map((rid) => {
       const row = rows.get(rid);
       if (row === undefined) throw discardError("file_not_found");
-      return { reviewFileId: rid, fileId: row.fileId, path: row.path, afterDigest: row.afterDigest };
+      return { reviewFileId: rid, fileId: row.fileId, path: row.path, afterDigest: row.afterDigest, blobBytes: row.bytes };
     });
+    // The reply's shape, checked before any effect with every file as restored.
+    const sample = { operationId: "A".repeat(22), restored: picked.map((p) => p.reviewFileId), lostChange: [] };
+    if (!restoreBackupResponseSchema.safeParse(sample).success) throw new AxisError("E_INTERNAL", "the reply would not fit");
     // 4b. The file states whose own answer the byte comparison below would hide (their bytes are not the discarded
     // version, so it would say `changed`): a file already restored, never applied, or uncertain without the user's
     // decision. The intent re-checks these, and the rest (a released backup, a reserved file, one last observed as
@@ -116,15 +121,22 @@ export function createRestoreHandler(deps: RestoreHandlerDeps): Handler {
     // 5. No run of the workspace.
     if (deps.runs.hasActiveRun(workspaceId)) throw new AxisError("E_CONFLICT", "refused", { reason: "run_active" });
     return deps.fs.withWorkspace(workspaceId, context.signal, async (call) => {
-      // 6. The sizes first (the operation's 16 MiB and the daemon-wide admission bound the bytes this call holds), then
-      // read once; those bytes must be the discarded version, and they are the compare-and-swap base.
+      // 6. The sizes first, then read once; those bytes must be the discarded version, and they are the compare-and-swap
+      // base. What this call holds is bounded before any byte is read: the files it reads AND the backups it will read
+      // and hold while it writes (the journal's sizes), each within the operation's 16 MiB, both counted in the
+      // daemon-wide admission, which it keeps to the end of the call.
+      const blobs = picked.reduce((n, p) => n + p.blobBytes, 0);
       let admitted: (() => void) | undefined;
       try {
         const files = await call.intake(picked.map((p) => p.path), (total) => {
-          if (total > OPERATION_BYTES) throw discardError("backup_quota");
-          admitted = deps.admission.acquire(total);
+          if (total > OPERATION_BYTES || blobs > OPERATION_BYTES) throw discardError("backup_quota");
+          admitted = deps.admission.acquire(total + blobs);
           if (admitted === undefined) throw new AxisError("E_UNAVAILABLE", "refused");
-        }).catch(fsAnswer);
+        }).catch((e: unknown) => {
+          // Over the per-file bound now: the discard's own write was within it, so the file is not the discarded version.
+          if (e instanceof DiscardFsRefusal && e.reason === "too_large") throw discardError("changed");
+          return fsAnswer(e);
+        });
         files.forEach((f, i) => {
           if (f.digest !== (picked[i] as Picked).afterDigest) throw discardError("changed");
         });
