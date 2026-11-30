@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync } from "node:fs";
 import fsModule from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { cpus, loadavg, release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { lockFor, releaseLocks } from "./backup-store-lock.js";
@@ -46,10 +47,10 @@ test("a kill after each step of a write: no blob or the whole blob, and the next
   }
 });
 
-/** The bound for one attempt: relative to the same host's idle lag, with an absolute floor (a store on the event loop
- * blocks it for about a second here: 200 synchronous writes and syncs of the 16 MiB, run in one tick). */
 /** statfs(2)'s f_type for tmpfs. */
 const TMPFS_MAGIC = 0x01021994;
+/** The bound for one attempt: relative to the same host's idle lag, with an absolute floor (a store on the event loop
+ * blocks it for about a second here: 200 synchronous writes and syncs of the 16 MiB, run in one tick). */
 const lagBound = (idle: number): number => Math.max(8 * idle, 150);
 
 test("a 16 MiB, 200-file backup keeps the event loop responsive: within max(8x idle, 150 ms) in at least 2 of up to 5 attempts", { skip }, async (t) => {
@@ -108,10 +109,12 @@ test("a backup does no synchronous file I/O: no node:fs *Sync call runs while 20
   const saved = new Map(names.map((k) => [k, fs[k]]));
   const calls: string[] = [];
   for (const k of names) fs[k] = (...a: unknown[]) => (calls.push(k), (saved.get(k) as (...a: unknown[]) => unknown)(...a));
+  syncBuiltinESMExports(); // the named and namespace ES imports of node:fs now see the wrappers too
   try {
     await Promise.all(Array.from({ length: 20 }, (_, i) => s.put(`${"S".repeat(20)}00`, `F${String(i).padStart(21, "0")}`, Buffer.alloc(4096, 0x63))));
   } finally {
     for (const [k, v] of saved) fs[k] = v;
+    syncBuiltinESMExports();
   }
   await s.close();
   assert.deepEqual(calls, [], "every store call goes through node:fs/promises");
