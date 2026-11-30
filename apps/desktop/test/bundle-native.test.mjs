@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bundle } from "../scripts/bundle.mjs";
+import { TEST_BUNDLE_MARKER, assertShippable, bundle } from "../scripts/bundle.mjs";
 import { NativeInputError } from "../scripts/native-stage.mjs";
 
 const UNAVAILABLE = "native terminal backend unavailable";
@@ -50,6 +50,13 @@ test("on: only the pty entry holds the loader, with the manifest's list (EMPTY w
       assert.deepEqual(hits, [], `the ${name} bundle holds native terminal code`);
     }
   }
+});
+
+test("a native-terminal build is a TEST bundle (stamped, refused by assertShippable); the off build is not", () => {
+  assert.equal(existsSync(join(on.out, TEST_BUNDLE_MARKER)), true);
+  assert.throws(() => assertShippable(on.out), /must never ship/);
+  assert.equal(existsSync(join(off.out, TEST_BUNDLE_MARKER)), false);
+  assertShippable(off.out);
 });
 
 test("no bundle names the attestations: they are a record, never a run-time input", () => {
