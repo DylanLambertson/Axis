@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-# The mutation sets beyond the own shell's main and hand-over (that job is in ci.yml): three parallel advisory jobs, split by
+# The mutation sets beyond the own shell's main and hand-over (that job is in ci.yml): four parallel advisory jobs, split by
 # measured time. Each runner edits one compiled or lint file per mutant, runs the tests that must catch it, and restores it
 # (scripts/mutation/run.mjs). test/gate/mutation-wired.test.mjs fails when a runner is a step of no workflow.
 name: Mutation
@@ -25,7 +25,7 @@ jobs:
     # fails when a runner is in no job).
     name: Mutation (renderer, modules and egress)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,13 +83,13 @@ jobs:
         run: node scripts/mutation/startup-signal.mjs "$PWD"
 
   mutation-daemon:
-    # The discard plan, file system and handler (the handler's set alone takes about half an hour), the restore handler, the
-    # effect-possible flag and the backup store.
+    # The discard plan and file system, the restore handler, the effect-possible flag and the backup store (the discard
+    # handler's set has its own job: about 43 minutes on its own).
     # Advisory, like ci.yml's mutation job: every mutant must be killed and no anchor may be stale (test/gate/mutation-wired.test.mjs
     # fails when a runner is in no job).
-    name: Mutation (discard plan, files, handler and restore)
+    name: Mutation (discard plan, files and restore)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,9 +125,6 @@ jobs:
       - name: The discard's file system (DC-4e)
         run: node scripts/mutation/dc-4e-fs.mjs "$PWD"
 
-      - name: The discard handler and its recovery reads (DC-4e)
-        run: node scripts/mutation/dc-4e-handler.mjs "$PWD"
-
       - name: The restore handler and the restore's trust in the core (DC-4f)
         run: node scripts/mutation/dc-4f-restore.mjs "$PWD"
 
@@ -137,6 +134,45 @@ jobs:
       - name: The backup store's responsiveness (DC-4b)
         run: node scripts/mutation/backup-store-lag.mjs "$PWD"
 
+  mutation-handler:
+    # The discard handler and its recovery reads: one set of about 43 minutes, so its own job.
+    # Advisory, like ci.yml's mutation job: every mutant must be killed and no anchor may be stale (test/gate/mutation-wired.test.mjs
+    # fails when a runner is in no job).
+    name: Mutation (discard handler)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned Node version from the manifest
+        id: manifest
+        run: |
+          set -euo pipefail
+          node_version="$(jq -er '.node' code-oss/upstream.json)"
+          [[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error file=code-oss/upstream.json::node is not MAJOR.MINOR.PATCH: $node_version"
+            exit 1
+          }
+          echo "node=$node_version" >>"$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.manifest.outputs.node }}
+          package-manager-cache: false
+
+      - name: Install dependencies (lockfile only, no install scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Build the packages and the desktop app's tests
+        run: npm run build && npx tsc -b apps/desktop
+
+      - name: The discard handler and its recovery reads (DC-4e)
+        run: node scripts/mutation/dc-4e-handler.mjs "$PWD"
+
   mutation-secrets:
     # The secret broker and main's secret store, the integrations' read, lifecycle and disconnect, and the discard core,
     # journal, release and protocol layer.
@@ -144,7 +180,7 @@ jobs:
     # fails when a runner is in no job).
     name: Mutation (secrets, integrations and the discard core)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
