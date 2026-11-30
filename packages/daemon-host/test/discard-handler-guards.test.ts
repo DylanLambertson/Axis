@@ -266,3 +266,47 @@ test("the admission is held from before the reads to the intent's commit, and gi
   assert.equal(atRename, 0, "given back at the commit, before the writes");
   assert.equal(admission.inFlight, 0);
 });
+
+test("a retried sweep whose file-system call hangs is cut off: the next call proceeds within the bound, the retry kept", { skip }, async () => {
+  const h: { failTemp?: "sync"; failTempRemoval?: boolean } = { failTemp: "sync", failTempRemoval: true };
+  let hang = false;
+  const r = await rig({ brokerFs: hooked(h), settlementTimeoutMs: 50, settlementSweep: (real, ...a) => (hang ? new Promise<number>(() => undefined) : real(...a)) });
+  assert.equal(await answer(r.discard([await r.select("a.txt", [0])])), "changed");
+  assert.equal(r.settlement.pendingSweeps(), 1);
+  hang = true;
+  delete h.failTemp;
+  h.failTempRemoval = false;
+  const t0 = performance.now();
+  // The next call: its live settlement retries the hung sweep, cuts it off, and the call proceeds under the mutex.
+  assert.equal(await answer(r.discard([await r.select("a.txt", [0])])), "ok");
+  assert.ok(performance.now() - t0 < 15_000, "bounded");
+  assert.equal(r.settlement.pendingSweeps(), 1, "kept for the next settlement");
+});
+
+test("the retry list: a workspace no longer READY is dropped, the oldest entry makes room at the cap, a refused sweep is not queued", { skip }, async () => {
+  const r = await rig();
+  // 64 entries for workspaces the journal does not know: the 65th, a live one, still gets in.
+  for (let i = 0; i < 64; i++) r.settlement.retrySweep(`gone-${i}`, ["a.txt"]);
+  assert.equal(r.settlement.pendingSweeps(), 64);
+  r.settlement.retrySweep(r.workspaceId, ["a.txt"]);
+  assert.equal(r.settlement.pendingSweeps(), 1, "the unknown workspaces were dropped to make room");
+  // At the cap with live workspaces only: the oldest makes room.
+  const live = await rig();
+  for (let i = 0; i < 64; i++) {
+    const id = live.journal.createWorkspace({ projectId: "p", branch: `axis/r${i}`, baseRef: "main", baseSha: "a".repeat(40), createdBy: "user" }).value.id;
+    live.journal.setWorktreePath(id, join(live.spec.root, `r${i}`), "user");
+    live.journal.transitionWorkspace(id, "READY");
+    live.settlement.retrySweep(id, ["a.txt"]);
+  }
+  live.settlement.retrySweep(live.workspaceId, ["a.txt"]);
+  assert.equal(live.settlement.pendingSweeps(), 64, "never refused: the oldest made room");
+  // A workspace that left READY is dropped at its retry.
+  live.journal.transitionWorkspace(live.workspaceId, "REMOVING");
+  await live.settlement.settleWorkspace(live.workspaceId, () => false).catch(() => undefined);
+  assert.equal(live.settlement.pendingSweeps(), 63);
+  // A sweep the workspace call itself refused is not queued.
+  const refused = await rig({ sweepTemps: async () => Promise.reject(new DiscardFsRefusal("unavailable")) });
+  await refused.discard([await refused.select("a.txt", [0])]);
+  assert.equal(lastRow(refused)["sweepFailed"], 1);
+  assert.equal(refused.settlement.pendingSweeps(), 0);
+});

@@ -92,6 +92,7 @@ export async function finishOrSettle(
   // sweep of this call still runs once the mutex is released.
   let sweep: SweepOutcome;
   let left = 0;
+  let refused = false;
   try {
     const ac = new AbortController();
     const work = deps.sweepTemps(workspaceId, paths, ac.signal, { graceMs: 0, report: (n) => void (left = n) });
@@ -105,11 +106,12 @@ export async function finishOrSettle(
     } else {
       sweep = Number.isSafeInteger(n) && n >= 0 ? { removed: n, left } : "failed";
     }
-  } catch {
+  } catch (e) {
     sweep = "failed";
+    refused = e instanceof DiscardFsRefusal; // the workspace call itself refused: nothing a retry could do now
   }
   // What it found and could not remove is retried at this workspace's next live settlement (in this process only).
-  if (sweep === "failed" || left > 0) deps.settlement?.retrySweep?.(workspaceId, paths);
+  if ((sweep === "failed" && !refused) || left > 0) deps.settlement?.retrySweep?.(workspaceId, paths);
   if (!unsettled) {
     deps.core.finish(operationId, sweep);
     return;
