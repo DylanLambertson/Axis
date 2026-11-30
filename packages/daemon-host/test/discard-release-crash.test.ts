@@ -21,7 +21,7 @@ after(() => {
 });
 const blobs = (dir: string): number => readdirSync(join(dir, STORE_DIR)).filter((n) => n.endsWith(".blob")).length;
 const restart = async (r: CoreRig): Promise<void> => {
-  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store: r.store });
+  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), inTransaction: () => r.db.isTransaction, store: r.store });
   await createDiscardSettlement({ journal: r.journal, store: r.store, core: r.core, release, observe: async () => null }).start();
 };
 const done = (r: CoreRig): number => r.rows().filter((x) => x.action === "worktree.release_backup" && x.payload["phase"] === "done").length;

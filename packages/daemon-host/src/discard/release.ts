@@ -9,7 +9,7 @@
 // The intent commits before the first removal, so a crash in between leaves `release: pending` with the blobs intact, and
 // settlement repeats steps 2 and 3 from the recorded intent without a new approval.
 import type { AuditEventInput } from "@axis/audit";
-import type { Journal } from "@axis/journal";
+import { OPERATION_ID, type Journal } from "@axis/journal";
 import type { BackupStore } from "../bindings/backup-store.js";
 import { closed, discardError } from "./errors.js";
 
@@ -27,26 +27,50 @@ export interface DiscardReleaseDeps {
   /** The sealed writer, sharing the journal's database (as for the core). */
   readonly audit: { append(e: AuditEventInput): unknown };
   readonly transact: <T>(fn: () => T) => T;
+  /**
+   * True while a transaction is open on the journal's database handle (`() => db.isTransaction`). A release must start at
+   * the top level: inside an open transaction its intent would not be committed when the blobs are removed, and a later
+   * rollback would leave the blobs gone with no release recorded.
+   */
+  readonly inTransaction: () => boolean;
   readonly store: Pick<BackupStore, "remove">;
 }
 
 export function createDiscardRelease(deps: DiscardReleaseDeps) {
   const { journal, transact } = deps;
-  const row = (workspaceId: string, operationId: string, phase: "start" | "done"): void =>
-    void deps.audit.append({ actor: "user", action: "worktree.release_backup", target: `workspace:${workspaceId}`, outcome: "success", payload: { workspaceId, operationId, phase } });
+  const row = (workspaceId: string, operationId: string, phase: "start" | "done", actor: "user" | "daemon"): void =>
+    void deps.audit.append({ actor, action: "worktree.release_backup", target: `workspace:${workspaceId}`, outcome: "success", payload: { workspaceId, operationId, phase } });
+  /** At the top level only, with a well-formed id: anything else is refused before any effect. */
+  const entry = (operationId: unknown): string => {
+    if (typeof operationId !== "string" || !OPERATION_ID.test(operationId)) throw discardError("not_allowed");
+    if (deps.inTransaction()) throw discardError("not_allowed");
+    return operationId;
+  };
+  /** The release state as COMMITTED: read only at the top level, so an uncommitted intent is never taken for one. */
+  const committedRelease = (operationId: string): string | undefined => {
+    if (deps.inTransaction()) throw discardError("not_allowed");
+    return journal.discardReads.detail(operationId)?.operation.release;
+  };
 
-  /** Steps 2 and 3 of a recorded intent: delete every blob, then finalise once. A blob already gone is a no-op. */
-  const complete = async (operationId: string): Promise<void> => {
+  /**
+   * Steps 2 and 3 of a recorded intent: delete every blob, then finalise once. Before EACH removal the committed state is
+   * read again and must still be `pending`. A blob already gone is a no-op. The `done` row is the caller's: the user's for
+   * a release call, the daemon's for settlement.
+   */
+  const complete = async (operationId: string, actor: "user" | "daemon"): Promise<void> => {
     const d = journal.discardReads.detail(operationId);
-    if (d === undefined) throw discardError("operation_not_found");
-    if (d.operation.release === "done") return;
-    if (d.operation.release !== "pending") throw discardError("not_allowed");
-    for (const f of journal.discardReads.privateFiles(operationId)) await deps.store.remove(operationId, f.fileId);
+    if (d === undefined || d.operation.kind !== "discard") throw discardError("operation_not_found");
+    if (committedRelease(operationId) === "done") return;
+    if (committedRelease(operationId) !== "pending") throw discardError("not_allowed");
+    for (const f of journal.discardReads.privateFiles(operationId)) {
+      if (committedRelease(operationId) !== "pending") throw discardError("not_allowed");
+      await deps.store.remove(operationId, f.fileId);
+    }
     transact(() => {
       const now = journal.discardReads.detail(operationId)?.operation.release;
       if (now === "done") return; // another settlement finished first: its row is the one
       journal.discards.releaseDone(operationId);
-      row(d.operation.workspaceId, operationId, "done");
+      row(d.operation.workspaceId, operationId, "done", actor);
     });
   };
 
@@ -55,21 +79,29 @@ export function createDiscardRelease(deps: DiscardReleaseDeps) {
      * One release call. The approval is required and consumed once inside the intent's transaction, for an operation
      * that may still be released, or for one whose release is already pending or done (a new call is a new tier-4
      * decision; it records no second intent). Then the deletion and the finalisation. Answers `released: true` once done.
+     * The hook's `consume` is read once; it must answer exactly `true`, and a throw is a refusal whatever it throws.
      */
     async releaseBackup(operationId: string, approval: ReleaseApproval | undefined): Promise<{ readonly released: true }> {
       try {
-        if (approval === undefined || typeof approval.consume !== "function") throw discardError("not_allowed");
+        const op = entry(operationId);
+        const consume: unknown = approval !== null && typeof approval === "object" ? (approval as { consume?: unknown }).consume : undefined;
+        if (typeof consume !== "function") throw discardError("not_allowed");
         transact(() => {
-          const d = journal.discardReads.detail(operationId);
+          const d = journal.discardReads.detail(op);
           if (d === undefined || d.operation.kind !== "discard") throw discardError("operation_not_found");
           // The journal's refusals (busy, not terminal) come first, so no approval is consumed for a call that cannot
-          // proceed; the hook then decides, and a refusal rolls the intent back with everything else.
-          // The start row is written before the hook, so once the approval is consumed only the commit can still fail.
-          const state = journal.discards.releaseIntent(operationId);
-          if (state === "pending") row(d.operation.workspaceId, operationId, "start");
-          if (approval.consume(operationId) !== true) throw discardError("not_allowed");
+          // proceed; the start row is written before the hook, so once the approval is consumed only the commit can fail.
+          const state = journal.discards.releaseIntent(op);
+          if (state === "pending") row(d.operation.workspaceId, op, "start", "user");
+          let answer: unknown;
+          try {
+            answer = (consume as (id: string) => unknown).call(approval, op);
+          } catch {
+            throw discardError("not_allowed"); // a throwing hook never chooses the caller's answer
+          }
+          if (answer !== true) throw discardError("not_allowed");
         });
-        await complete(operationId);
+        await complete(op, "user");
         return { released: true };
       } catch (e) {
         throw closed(e);
@@ -78,7 +110,7 @@ export function createDiscardRelease(deps: DiscardReleaseDeps) {
     /** Settlement of a recorded intent (startup, or before a conflicting admission): no approval, steps 2 and 3 only. */
     async completePending(operationId: string): Promise<void> {
       try {
-        await complete(operationId);
+        await complete(entry(operationId), "daemon");
       } catch (e) {
         throw closed(e);
       }

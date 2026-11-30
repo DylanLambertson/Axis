@@ -30,26 +30,42 @@ export interface DiscardSettlementDeps {
   readonly core: Pick<DiscardCore, "settle">;
   readonly release: Pick<DiscardRelease, "completePending">;
   readonly observe: ObservePort;
-  /** How long one observation may take before the file counts as `neither` (default 5000 ms). */
+  /** How long one observation may take before the file counts as `neither` (default 5000 ms; 1 to 60000). */
   readonly observeTimeoutMs?: number;
+  /**
+   * How long all the observations of one operation may take together (default 30000 ms; 1 to 600000): past it, the rest
+   * of its replacing files are `neither` without being observed, so a hung mount cannot hold startup for 200 timeouts.
+   */
+  readonly observeDeadlineMs?: number;
+  /** Told a closed name (never text) when settlement cannot complete: `release_stuck`, a pending release it cannot finish. */
+  readonly onDiagnostic?: (kind: "release_stuck") => void;
 }
+
+const bounded = (v: number | undefined, fallback: number, max: number): number => {
+  const n = v ?? fallback;
+  if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || n > max) throw new TypeError("a settlement time bound is not valid");
+  return n;
+};
 
 export function createDiscardSettlement(deps: DiscardSettlementDeps) {
   const { journal } = deps;
-  const timeout = deps.observeTimeoutMs ?? 5_000;
+  const timeout = bounded(deps.observeTimeoutMs, 5_000, 60_000);
+  const deadline = bounded(deps.observeDeadlineMs, 30_000, 600_000);
   let settled = false;
   let starting: Promise<void> | undefined;
 
   /** One observation, bounded: a throw, a timeout or an odd answer is `neither`. */
-  const observeOne = async (workspaceId: string, path: string, before: string, after: string): Promise<"after" | "before" | "neither"> => {
+  const observeOne = async (workspaceId: string, path: string, before: string, after: string, budgetMs: number): Promise<"after" | "before" | "neither"> => {
+    if (budgetMs <= 0) return "neither";
     const ac = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     try {
       const late = new Promise<"late">((r) => {
-        timer = setTimeout(() => (ac.abort(), r("late")), timeout) as unknown as NodeJS.Timeout;
+        timer = setTimeout(() => (ac.abort(), r("late")), Math.min(timeout, budgetMs)) as unknown as NodeJS.Timeout;
       });
       const got = await Promise.race([deps.observe(workspaceId, path, ac.signal), late]);
-      return got === after ? "after" : got === before ? "before" : "neither";
+      // Only a primitive string equal to a digest counts: a String object, a proxy or anything coercible is `neither`.
+      return typeof got !== "string" ? "neither" : got === after ? "after" : got === before ? "before" : "neither";
     } catch {
       return "neither";
     } finally {
@@ -62,8 +78,9 @@ export function createDiscardSettlement(deps: DiscardSettlementDeps) {
     const d = journal.discardReads.detail(operationId);
     if (d === undefined || d.operation.state !== "open") return;
     const seen = new Map<string, "after" | "before" | "neither">();
+    const ends = performance.now() + deadline;
     for (const f of journal.discardReads.privateFiles(operationId)) {
-      if (f.state === "replacing") seen.set(f.fileId, await observeOne(d.operation.workspaceId, f.path, f.beforeDigest, f.afterDigest));
+      if (f.state === "replacing") seen.set(f.fileId, await observeOne(d.operation.workspaceId, f.path, f.beforeDigest, f.afterDigest, ends - performance.now()));
     }
     deps.core.settle(operationId, (fileId) => seen.get(fileId) ?? "neither");
   };
@@ -86,7 +103,12 @@ export function createDiscardSettlement(deps: DiscardSettlementDeps) {
       await deps.store.sweep((op) => journal.discardReads.isLive(op), signal).catch(() => Promise.reject(unavailable()));
     }
     if (deps.store.sweepState() !== "done") throw unavailable();
-    await each((u) => u.release === "pending", (id) => deps.release.completePending(id));
+    await each((u) => u.release === "pending", (id) =>
+      deps.release.completePending(id).catch((e: unknown) => {
+        deps.onDiagnostic?.("release_stuck"); // fail closed, and say why, in a closed word
+        throw e;
+      }),
+    );
     await each((u) => u.state === "open", settleOpen);
     settled = true;
   };

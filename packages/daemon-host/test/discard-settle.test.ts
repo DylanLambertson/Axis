@@ -32,7 +32,7 @@ const atStart = async (c: { dir: string; workspace: string }): Promise<CoreRig> 
   coreRig(c.dir, { workspace: c.workspace, store: await openBackupStore(c.dir, { lock: lockFor(c.dir), uid: process.getuid?.(), platform: "linux" }) });
 const blobs = (dir: string): string[] => readdirSync(join(dir, STORE_DIR)).filter((n) => n.endsWith(".blob"));
 const settlement = (r: CoreRig, observe: ObservePort, o: { observeTimeoutMs?: number } = {}): ReturnType<typeof createDiscardSettlement> => {
-  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store: r.store });
+  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), inTransaction: () => r.db.isTransaction, store: r.store });
   return createDiscardSettlement({ journal: r.journal, store: r.store, core: r.core, release, observe, ...o });
 };
 
@@ -112,7 +112,7 @@ test("a sweep that cannot end done leaves the methods unavailable and ready() fa
   const r = await atStart(c);
   const s = createDiscardSettlement({
     journal: r.journal, core: r.core, observe: async () => null,
-    release: createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store: r.store }),
+    release: createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), inTransaction: () => r.db.isTransaction, store: r.store }),
     store: { sweep: () => Promise.reject(Object.assign(new Error("x"), { name: "StoreRefusal" })), sweepState: () => "failed", live: () => true },
   });
   assert.equal(await reason(s.start()), "E_UNAVAILABLE");
@@ -136,7 +136,7 @@ test("live settlement: a running call is busy; an ended one is settled now, as a
 test("a sweep that returns without ending done, or a settlement that fails, leaves ready() false and nothing settled first", { skip }, async () => {
   const c = await crashed();
   const r = await atStart(c);
-  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store: r.store });
+  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), inTransaction: () => r.db.isTransaction, store: r.store });
   const cancelled = createDiscardSettlement({ journal: r.journal, core: r.core, observe: async () => null, release, store: { sweep: async () => ({ removed: 0 }), sweepState: () => "cancelled", live: () => true } });
   assert.equal(await reason(cancelled.start()), "E_UNAVAILABLE");
   assert.equal(r.journal.discardReads.detail(c.open)?.operation.state, "open", "nothing settled when the sweep did not end done");

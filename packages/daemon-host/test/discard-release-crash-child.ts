@@ -15,6 +15,6 @@ const store = { remove: async (op: string, f: string) => {
   if (step === "after-one-removal" && ++removals === 1) process.kill(process.pid, "SIGKILL");
 } };
 const r = await coreRig(dir, { workspace, store: real });
-const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store });
+const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), inTransaction: () => r.db.isTransaction, store });
 await release.releaseBackup(operation, { consume: () => true });
 process.kill(process.pid, "SIGKILL");
