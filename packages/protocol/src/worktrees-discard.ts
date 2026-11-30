@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+// `axis.worktrees/1`'s discard methods (DC-4d; docs/design/discard-hunks.md section 2): discard hunks, restore a backup,
+// release it (tier 4), and read the history. Additive methods of the contract (ADR 0003: within a major version, changes
+// are additive only); planned, so no client can call one and no daemon serve one, until DC-4f serves them together.
+//
+// No path is on the wire: a selection names `axis.review/1`'s file, version and hunk ids, and a restore or release names a
+// journalled operation. `fileId` is review's identity of a file (the SHA-256 of its repository path; see review-ids.ts:
+// "an identity, not a secret"), so a history read carries it, as review's own replies do, and nothing else of the file.
+import { z } from "zod";
+import { challengeReferenceSchema } from "./challenge.js";
+import { countSchema, guarded } from "./guard.js";
+import { fileIdSchema } from "./review-ids.js";
+import { hunkIdSchema, MAX_SELECTION_HUNK_IDS, versionIdSchema } from "./review-hunks.js";
+import { objectIdSchema } from "./git.js";
+import { workspaceIdSchema, type MethodSpec } from "./worktrees.js";
+
+/** A journalled operation: 16 random bytes, base64url (the journal's OPERATION_ID). */
+export const discardOperationIdSchema = z.string().regex(/^[A-Za-z0-9_-]{22}$/);
+/** An opaque page position, checked by the journal (anything it refuses is `bad_cursor`). */
+export const discardCursorSchema = z.string().min(1).max(512).regex(/^[A-Za-z0-9_-]+$/);
+
+export const DISCARD_FILES_MAX = 200;
+export const DISCARD_PAGE_MAX = 50;
+const unique = (ids: readonly string[]): boolean => new Set(ids).size === ids.length;
+const fileIds = z.array(fileIdSchema).min(1).max(DISCARD_FILES_MAX).refine(unique, "duplicate file id");
+const hunkIds = z.array(hunkIdSchema).max(200).refine(unique, "duplicate hunk id");
+
+/**
+ * One file of a discard: the hunks to discard, and among them the cut (`truncated`) ones the user acknowledged (section 6:
+ * a selected truncated hunk that is not acknowledged refuses `truncated_hunk`; an acknowledged hunk that is not truncated
+ * needs nothing and is ignored). An acknowledged hunk must be selected.
+ */
+const discardItemSchema = z
+  .strictObject({ fileId: fileIdSchema, versionId: versionIdSchema, hunkIds: hunkIds.min(1), acknowledgedHunkIds: hunkIds.optional() })
+  .refine((s) => (s.acknowledgedHunkIds ?? []).every((id) => s.hunkIds.includes(id)), "an acknowledged hunk is not selected");
+const idsIn = (s: z.infer<typeof discardItemSchema>): number => s.hunkIds.length + (s.acknowledgedHunkIds?.length ?? 0);
+
+// discardHunks (write, tier 2, project trust, idempotency required).
+export const discardHunksRequestSchema = z.strictObject({
+  id: workspaceIdSchema,
+  head: objectIdSchema,
+  selection: z
+    .array(discardItemSchema)
+    .min(1)
+    .max(DISCARD_FILES_MAX)
+    .refine((sel) => unique(sel.map((s) => s.fileId)), "duplicate file id")
+    .refine((sel) => sel.reduce((n, s) => n + idsIn(s), 0) <= MAX_SELECTION_HUNK_IDS, "too many hunk ids"),
+});
+export const discardHunksResponseSchema = z.strictObject({
+  operationId: discardOperationIdSchema,
+  discarded: z.array(z.strictObject({ fileId: fileIdSchema, hunkIds: hunkIds.min(1) })).max(DISCARD_FILES_MAX),
+  lostChange: z.array(fileIdSchema).max(DISCARD_FILES_MAX),
+  secretInBackup: z.boolean(),
+});
+
+// restoreBackup (write, tier 2, project trust, idempotency required). acceptUncertain is only ever `true`.
+export const restoreBackupRequestSchema = z.strictObject({ id: workspaceIdSchema, operationId: discardOperationIdSchema, fileIds, acceptUncertain: z.literal(true).optional() });
+export const restoreBackupResponseSchema = z.strictObject({
+  operationId: discardOperationIdSchema,
+  restored: z.array(fileIdSchema).max(DISCARD_FILES_MAX),
+  lostChange: z.array(fileIdSchema).max(DISCARD_FILES_MAX),
+});
+
+// releaseBackup (destructive, tier 4: challenge plus native confirmation, idempotency required), as finalise and remove.
+export const releaseBackupRequestSchema = z.strictObject({
+  id: workspaceIdSchema,
+  operationId: discardOperationIdSchema,
+  /** Present on the retry after the user approved the challenge. */
+  approval: challengeReferenceSchema.optional(),
+});
+export const releaseBackupResponseSchema = z.strictObject({ released: z.literal(true) });
+
+const FILE_STATES = ["pending", "replacing", "written", "possibly_written", "not_applied", "uncertain", "reserved", "restored", "restore_uncertain"] as const;
+export const discardFileStateSchema = z.enum(FILE_STATES);
+export const discardOperationSummarySchema = z.strictObject({
+  operationId: discardOperationIdSchema,
+  kind: z.enum(["discard", "restore"]),
+  state: z.enum(["open", "done", "partial", "reconciled"]),
+  sourceOperationId: discardOperationIdSchema.optional(),
+  fileCount: countSchema.max(DISCARD_FILES_MAX),
+  counts: z.strictObject(Object.fromEntries(FILE_STATES.map((s) => [s, countSchema.max(DISCARD_FILES_MAX).optional()])) as Record<(typeof FILE_STATES)[number], z.ZodOptional<z.ZodNumber>>),
+  secretInBackup: z.boolean(),
+  release: z.enum(["none", "pending", "done"]),
+});
+
+// discardOperations (read, tier 0): newest first, at most 50 a page.
+export const discardOperationsRequestSchema = z.strictObject({ id: workspaceIdSchema, cursor: discardCursorSchema.optional() });
+export const discardOperationsResponseSchema = z.strictObject({ operations: z.array(discardOperationSummarySchema).max(DISCARD_PAGE_MAX), nextCursor: discardCursorSchema.optional() });
+
+// discardOperation (read, tier 0): one operation and its files (at most 200, at most 5 values each).
+export const discardOperationRequestSchema = z.strictObject({ id: workspaceIdSchema, operationId: discardOperationIdSchema });
+export const discardOperationResponseSchema = z.strictObject({
+  summary: discardOperationSummarySchema,
+  files: z
+    .array(z.strictObject({ fileId: fileIdSchema, state: discardFileStateSchema, consistentWith: z.enum(["after", "before", "neither"]).optional(), observedAt: countSchema.optional() }))
+    .max(DISCARD_FILES_MAX),
+});
+
+/**
+ * The closed reasons each method can answer, by error code (section 10.4, with `workspace_not_ready` for a workspace that
+ * is finalised, removing or unknown: one answer, so no id is probed). A pending release answers `backup_released`: gone or
+ * going is one answer. The core's `journal_refused` and `not_allowed` are never on the wire: past the schemas they are
+ * defects, answered `E_INTERNAL`.
+ */
+export const DISCARD_HUNKS_REASONS = {
+  E_CONFLICT: ["head_moved", "not_head", "selection_stale", "changed", "not_hunk_discardable", "unsupported_conversion", "unsafe_path", "filtered_path", "symlink", "alias", "hard_link", "truncated_hunk", "run_active", "backup_refused", "backup_quota", "operation_busy", "workspace_not_ready"],
+  E_NOT_FOUND: ["file_not_found"],
+  E_INVALID_ARGUMENT: ["no_hunks"],
+} as const;
+export const RESTORE_BACKUP_REASONS = {
+  E_CONFLICT: ["changed", "unsafe_path", "symlink", "alias", "hard_link", "run_active", "backup_missing", "backup_released", "already_restored", "not_applied", "uncertain_needs_decision", "operation_busy", "workspace_not_ready"],
+  E_NOT_FOUND: ["file_not_found", "operation_not_found"],
+} as const;
+export const RELEASE_BACKUP_REASONS = { E_CONFLICT: ["operation_busy"], E_NOT_FOUND: ["operation_not_found"] } as const;
+export const DISCARD_OPERATIONS_REASONS = { E_INVALID_ARGUMENT: ["bad_cursor"] } as const;
+export const DISCARD_OPERATION_REASONS = { E_NOT_FOUND: ["operation_not_found"] } as const;
+
+export const discardHunksRequest = guarded(discardHunksRequestSchema);
+export const discardHunksResponse = guarded(discardHunksResponseSchema);
+export const restoreBackupRequest = guarded(restoreBackupRequestSchema);
+export const restoreBackupResponse = guarded(restoreBackupResponseSchema);
+export const releaseBackupRequest = guarded(releaseBackupRequestSchema);
+export const releaseBackupResponse = guarded(releaseBackupResponseSchema);
+export const discardOperationsRequest = guarded(discardOperationsRequestSchema);
+export const discardOperationsResponse = guarded(discardOperationsResponseSchema);
+export const discardOperationRequest = guarded(discardOperationRequestSchema);
+export const discardOperationResponse = guarded(discardOperationResponseSchema);
+
+/**
+ * The methods, PLANNED in contracts.ts (`plannedContracts`, `axis.worktrees/1` split by method) until DC-4f serves them. Tiers (section 7): the discard and the restore at 2 with
+ * project trust, the release at 4 (a native confirmation exists only at tier 4 and above), the reads at 0. Idempotency
+ * (packages/daemon/src/pipeline.ts, step 3): a replay with the same key returns the stored reply without running the
+ * handler again (so a release's approval is never consumed twice); the same key while the first call runs answers
+ * `E_CONFLICT` (`in-progress`); the same key with a different request answers `E_IDEMPOTENCY_CONFLICT`; a tier 4 replay
+ * from another connection asks the approval again and then returns the stored reply.
+ */
+export const worktreesDiscardMethods = {
+  discardHunks: { request: discardHunksRequest, response: discardHunksResponse, sideEffect: "write", tier: 2, idempotency: "required", timeoutMs: 30_000 },
+  restoreBackup: { request: restoreBackupRequest, response: restoreBackupResponse, sideEffect: "write", tier: 2, idempotency: "required", timeoutMs: 30_000 },
+  releaseBackup: { request: releaseBackupRequest, response: releaseBackupResponse, sideEffect: "destructive", tier: 4, idempotency: "required", timeoutMs: 30_000 },
+  discardOperations: { request: discardOperationsRequest, response: discardOperationsResponse, sideEffect: "read", tier: 0, idempotency: "none", timeoutMs: 10_000 },
+  discardOperation: { request: discardOperationRequest, response: discardOperationResponse, sideEffect: "read", tier: 0, idempotency: "none", timeoutMs: 10_000 },
+} as const satisfies Record<string, MethodSpec>;

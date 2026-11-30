@@ -23,6 +23,7 @@ import { REVIEW_CONTRACT, REVIEW_VERSION, reviewMethods } from "./review.js";
 import { USAGE_CONTRACT, USAGE_VERSION, usageMethods } from "./usage.js";
 import { contractIdSchema, contractVersionSchema } from "./version.js";
 import { WORKTREES_CONTRACT, WORKTREES_VERSION, worktreesMethods, type MethodSpec } from "./worktrees.js";
+import { worktreesDiscardMethods } from "./worktrees-discard.js";
 
 type Table = Readonly<Record<string, Readonly<Record<string, MethodSpec>>>>;
 
@@ -76,11 +77,13 @@ export const contracts: Table = Object.freeze({
  * (`axis.messages/1` moved with ticket PV-M3, `axis.forge/1` with PV-D2 slice 2, `axis.agents/1` and `axis.agent-groups/1`
  * with PV-G3, `axis.pages/1` with PV-Q1 slice 2, `axis.tasks/1` with PV-T1 slice 2a). A contract may also be split by method:
  * `axis.integrations/1` serves list, status, read (PV-N1f) and disconnect (PV-N2-disc) and keeps connect and write here;
- * `axis.net/1` (PV-N1a, ADR 0009) is wholly planned. `axis.terminals/1` moved to `contracts` with DC-3c, `axis.files/1` with DC-1a PR 5b. A method is never in both tables.
+ * `axis.net/1` (PV-N1a, ADR 0009) is wholly planned; `axis.worktrees/1` keeps its discard methods here until DC-4f. `axis.terminals/1` moved to `contracts` with DC-3c, `axis.files/1` with DC-1a PR 5b. A method is never in both tables.
  */
 export const plannedContracts: Table = Object.freeze({
   [`${INTEGRATIONS_CONTRACT}/${INTEGRATIONS_VERSION}`]: frozen(plannedIntegrations),
   [`${NET_CONTRACT}/${NET_VERSION}`]: frozen(netMethods),
+  // The discard methods (DC-4d): planned until DC-4f registers their handlers and serves them together.
+  [`${WORKTREES_CONTRACT}/${WORKTREES_VERSION}`]: frozen(worktreesDiscardMethods),
 });
 
 const SIDE_EFFECTS: ReadonlySet<unknown> = new Set(["none", "read", "write", "network", "destructive", "credential"]);
