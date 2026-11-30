@@ -1,0 +1,199 @@
+# Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+# The mutation sets beyond the own shell's main and hand-over (that job is in ci.yml): three parallel advisory jobs, split by
+# measured time. Each runner edits one compiled or lint file per mutant, runs the tests that must catch it, and restores it
+# (scripts/mutation/run.mjs). test/gate/mutation-wired.test.mjs fails when a runner is a step of no workflow.
+name: Mutation
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # As in ci.yml: PR runs share a group per ref (a newer push cancels the older run); push runs get a group per commit.
+  group: mutation-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  mutation-renderer:
+    # The renderer boundary rules, the module system and host, the home, the project actions' client and the files module.
+    # Advisory, like ci.yml's mutation job: every mutant must be killed and no anchor may be stale (test/gate/mutation-wired.test.mjs
+    # fails when a runner is in no job).
+    name: Mutation (renderer and modules)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned Node version from the manifest
+        id: manifest
+        run: |
+          set -euo pipefail
+          node_version="$(jq -er '.node' code-oss/upstream.json)"
+          [[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error file=code-oss/upstream.json::node is not MAJOR.MINOR.PATCH: $node_version"
+            exit 1
+          }
+          echo "node=$node_version" >>"$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.manifest.outputs.node }}
+          package-manager-cache: false
+
+      - name: Install dependencies (lockfile only, no install scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Build the packages and the desktop app's tests
+        run: npm run build && npx tsc -b apps/desktop
+
+      - name: The module system core and the module pins (OS-7, OS-20)
+        run: node scripts/mutation/os-7.mjs "$PWD"
+
+      - name: The renderer boundary rules (OS-20)
+        run: node scripts/mutation/renderer-rules.mjs "$PWD"
+
+      - name: The home's readers and snapshot (OS-8)
+        run: node scripts/mutation/os-8-home.mjs "$PWD"
+
+      - name: The project actions in the renderer (OS-9)
+        run: node scripts/mutation/os-9.mjs "$PWD"
+
+      - name: Modules in the frame (OS-14a)
+        run: node scripts/mutation/os-14a.mjs "$PWD"
+
+      - name: The files module (OS-14a)
+        run: node scripts/mutation/os-14a-files.mjs "$PWD"
+
+  mutation-daemon:
+    # The discard core, journal, protocol, plan and file system, the backup store, and the egress client and request composition.
+    # Advisory, like ci.yml's mutation job: every mutant must be killed and no anchor may be stale (test/gate/mutation-wired.test.mjs
+    # fails when a runner is in no job).
+    name: Mutation (daemon discard and egress)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned Node version from the manifest
+        id: manifest
+        run: |
+          set -euo pipefail
+          node_version="$(jq -er '.node' code-oss/upstream.json)"
+          [[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error file=code-oss/upstream.json::node is not MAJOR.MINOR.PATCH: $node_version"
+            exit 1
+          }
+          echo "node=$node_version" >>"$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.manifest.outputs.node }}
+          package-manager-cache: false
+
+      - name: Install dependencies (lockfile only, no install scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Build the packages and the desktop app's tests
+        run: npm run build && npx tsc -b apps/desktop
+
+      - name: The discard core (DC-4c)
+        run: node scripts/mutation/dc-4c-core.mjs "$PWD"
+
+      - name: The discard journal (DC-4c)
+        run: node scripts/mutation/dc-4c-journal.mjs "$PWD"
+
+      - name: The discard release and settlement (DC-4c)
+        run: node scripts/mutation/dc-4c-release.mjs "$PWD"
+
+      - name: The discard methods' protocol layer (DC-4d)
+        run: node scripts/mutation/dc-4d-protocol.mjs "$PWD"
+
+      - name: The discard plan (DC-4e)
+        run: node scripts/mutation/dc-4e-plan.mjs "$PWD"
+
+      - name: The discard's file system (DC-4e)
+        run: node scripts/mutation/dc-4e-fs.mjs "$PWD"
+
+      - name: The daemon's effect-possible flag
+        run: node scripts/mutation/daemon-effect-possible.mjs "$PWD"
+
+      - name: The backup store's responsiveness (DC-4b)
+        run: node scripts/mutation/backup-store-lag.mjs "$PWD"
+
+      - name: The egress client and its lint rules (PV-N1d)
+        run: node scripts/mutation/egress-client.mjs "$PWD"
+
+      - name: Request composition and the authorized send (PV-N1e)
+        run: node scripts/mutation/request-composition.mjs "$PWD"
+
+      - name: The forked files' startup signal guard (audit C)
+        run: node scripts/mutation/startup-signal.mjs "$PWD"
+
+  mutation-secrets:
+    # The secret broker and main's secret store, and the integrations' read, lifecycle and disconnect.
+    # Advisory, like ci.yml's mutation job: every mutant must be killed and no anchor may be stale (test/gate/mutation-wired.test.mjs
+    # fails when a runner is in no job).
+    name: Mutation (secrets and integrations)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned Node version from the manifest
+        id: manifest
+        run: |
+          set -euo pipefail
+          node_version="$(jq -er '.node' code-oss/upstream.json)"
+          [[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error file=code-oss/upstream.json::node is not MAJOR.MINOR.PATCH: $node_version"
+            exit 1
+          }
+          echo "node=$node_version" >>"$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.manifest.outputs.node }}
+          package-manager-cache: false
+
+      - name: Install dependencies (lockfile only, no install scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Build the packages and the desktop app's tests
+        run: npm run build && npx tsc -b apps/desktop
+
+      - name: The secret broker, daemon side (PV-N0c-1)
+        run: node scripts/mutation/secret-broker.mjs "$PWD"
+
+      - name: Main's secret store over an async cipher (PV-N0c-2)
+        run: node scripts/mutation/secret-store-async.mjs "$PWD"
+
+      - name: safeStorage as main's secret store cipher (PV-N0c-2)
+        run: node scripts/mutation/secret-main-wiring.mjs "$PWD"
+
+      - name: The secret conformance list (PV-N0c-2)
+        run: node scripts/mutation/secret-conformance.mjs "$PWD"
+
+      - name: The integrations' read slice (PV-N1f)
+        run: node scripts/mutation/integrations-read.mjs "$PWD"
+
+      - name: The integrations' lifecycle record (PV-N2-disc)
+        run: node scripts/mutation/integrations-lifecycle.mjs "$PWD"
+
+      - name: The integrations' disconnect (PV-N2-disc)
+        run: node scripts/mutation/integrations-disconnect.mjs "$PWD"
