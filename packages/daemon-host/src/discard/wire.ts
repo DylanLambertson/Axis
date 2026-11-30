@@ -33,6 +33,7 @@ export const CORE_TO_WIRE: Readonly<Record<DiscardReason | "bad_cursor", WireAns
   bad_cursor: { code: "E_INVALID_ARGUMENT", reason: "bad_cursor" },
   not_allowed: { code: "E_INTERNAL" },
   journal_refused: { code: "E_INTERNAL" },
+  untrusted: { code: "E_CONFLICT", reason: "untrusted" },
 });
 
 const MESSAGES: Readonly<Record<WireCode, string>> = Object.freeze({

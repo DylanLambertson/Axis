@@ -10,13 +10,13 @@ const SQLITE_CONSTRAINT = 19;
 export type DiscardReason =
   | "operation_busy" | "operation_not_found" | "file_not_found" | "backup_quota" | "backup_missing" | "backup_released"
   | "release_pending" | "already_restored" | "not_applied" | "uncertain_needs_decision" | "changed" | "not_allowed"
-  | "workspace_not_ready" | "journal_refused";
+  | "workspace_not_ready" | "journal_refused" | "untrusted";
 
 export const CODES: Readonly<Record<DiscardReason, "E_CONFLICT" | "E_NOT_FOUND">> = Object.freeze({
   operation_busy: "E_CONFLICT", operation_not_found: "E_NOT_FOUND", file_not_found: "E_NOT_FOUND", backup_quota: "E_CONFLICT",
   backup_missing: "E_CONFLICT", backup_released: "E_CONFLICT", release_pending: "E_CONFLICT", already_restored: "E_CONFLICT",
   not_applied: "E_CONFLICT", uncertain_needs_decision: "E_CONFLICT", changed: "E_CONFLICT", not_allowed: "E_CONFLICT",
-  workspace_not_ready: "E_CONFLICT", journal_refused: "E_CONFLICT",
+  workspace_not_ready: "E_CONFLICT", journal_refused: "E_CONFLICT", untrusted: "E_CONFLICT",
 });
 
 export function discardError(reason: DiscardReason): AxisError {

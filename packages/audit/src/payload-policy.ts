@@ -7,7 +7,7 @@ export const MAX_PAYLOAD_CHARS = 8192;
 const MAX_FIELD_CHARS = 256;
 
 const POLICY_KEYS = ["tier", "sideEffect", "connectionId", "decision", "reason", "replay", "phase", "code"] as const;
-const DISCARD_COUNT_KEYS = ["fileCount", "hunkCount", "written", "possiblyWritten", "notApplied", "uncertain", "lostChangeCount", "secretFindingCount"] as const;
+const DISCARD_COUNT_KEYS = ["fileCount", "hunkCount", "written", "possiblyWritten", "notApplied", "uncertain", "lostChangeCount", "secretFindingCount", "sweptCount"] as const;
 const DISCARD_AUDIT_KEYS = ["workspaceId", "operationId", "phase", ...DISCARD_COUNT_KEYS] as const;
 
 /**

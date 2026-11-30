@@ -131,12 +131,12 @@ export const discardOperationResponseSchema = z.strictObject({
  * defects, answered `E_INTERNAL`.
  */
 export const DISCARD_HUNKS_REASONS = {
-  E_CONFLICT: ["head_moved", "not_head", "selection_stale", "changed", "not_hunk_discardable", "unsupported_conversion", "unsafe_path", "filtered_path", "symlink", "alias", "hard_link", "truncated_hunk", "run_active", "backup_refused", "backup_quota", "operation_busy", "workspace_not_ready"],
+  E_CONFLICT: ["head_moved", "not_head", "selection_stale", "changed", "not_hunk_discardable", "unsupported_conversion", "unsafe_path", "filtered_path", "symlink", "alias", "hard_link", "not_owned", "not_writable", "truncated_hunk", "run_active", "backup_refused", "backup_quota", "operation_busy", "workspace_not_ready", "untrusted"],
   E_NOT_FOUND: ["file_not_found"],
   E_INVALID_ARGUMENT: ["no_hunks"],
 } as const;
 export const RESTORE_BACKUP_REASONS = {
-  E_CONFLICT: ["changed", "unsafe_path", "symlink", "alias", "hard_link", "run_active", "backup_missing", "backup_released", "already_restored", "not_applied", "uncertain_needs_decision", "operation_busy", "backup_quota", "workspace_not_ready"],
+  E_CONFLICT: ["changed", "unsafe_path", "symlink", "alias", "hard_link", "not_owned", "not_writable", "run_active", "backup_missing", "backup_released", "already_restored", "not_applied", "uncertain_needs_decision", "operation_busy", "backup_quota", "workspace_not_ready", "untrusted"],
   E_NOT_FOUND: ["file_not_found", "operation_not_found"],
 } as const;
 export const RELEASE_BACKUP_REASONS = { E_CONFLICT: ["operation_busy", "workspace_not_ready"], E_NOT_FOUND: ["operation_not_found"] } as const;
