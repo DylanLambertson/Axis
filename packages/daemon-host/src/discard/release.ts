@@ -57,7 +57,16 @@ export function createDiscardRelease(deps: DiscardReleaseDeps) {
    * read again and must still be `pending`. A blob already gone is a no-op. The `done` row is the caller's: the user's for
    * a release call, the daemon's for settlement.
    */
-  const complete = async (operationId: string, actor: "user" | "daemon"): Promise<void> => {
+  /** Completions in flight, by operation: a second one joins the first instead of removing the same blobs again. */
+  const completing = new Map<string, Promise<void>>();
+  const complete = (operationId: string, actor: "user" | "daemon"): Promise<void> => {
+    const running = completing.get(operationId);
+    if (running !== undefined) return running;
+    const p = completeOnce(operationId, actor).finally(() => completing.delete(operationId));
+    completing.set(operationId, p);
+    return p;
+  };
+  const completeOnce = async (operationId: string, actor: "user" | "daemon"): Promise<void> => {
     const d = journal.discardReads.detail(operationId);
     if (d === undefined || d.operation.kind !== "discard") throw discardError("operation_not_found");
     if (committedRelease(operationId) === "done") return;

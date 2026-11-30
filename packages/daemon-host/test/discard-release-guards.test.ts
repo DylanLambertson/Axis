@@ -204,3 +204,28 @@ test("concurrent starts are one settlement: a pending release is completed once"
   await s.start();
   assert.equal(completions, 1);
 });
+
+test("two completions of one release at once join: each blob is removed once", { skip }, async () => {
+  const r = await coreRig();
+  const id = await settled(r);
+  r.journal.discards.releaseIntent(id);
+  let removals = 0;
+  const release = releaseOf(r, { store: { remove: async (...a: Parameters<typeof r.store.remove>) => {
+    removals++;
+    await new Promise((res) => setTimeout(res, 20)); // both completions are in flight together
+    return r.store.remove(...a);
+  } } });
+  await Promise.all([release.completePending(id), release.completePending(id)]);
+  assert.equal(removals, 2, "two blobs, each removed once");
+  assert.deepEqual(rows(r), ["done"]);
+});
+
+test("two release instances completing one release at once write one done row (the finalisation re-checks in its transaction)", { skip }, async () => {
+  const r = await coreRig();
+  const id = await settled(r);
+  r.journal.discards.releaseIntent(id);
+  const slow = { remove: async (...a: Parameters<typeof r.store.remove>) => (await new Promise((res) => setTimeout(res, 20)), r.store.remove(...a).catch(() => undefined)) };
+  await Promise.all([releaseOf(r, { store: slow }).completePending(id), releaseOf(r, { store: slow }).completePending(id)]);
+  assert.equal(r.journal.discardReads.detail(id)?.operation.release, "done");
+  assert.deepEqual(rows(r), ["done"]);
+});

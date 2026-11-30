@@ -32,6 +32,7 @@ const M = [
   ["r", "a second finalisation attempted", 'if (now === "done")\n                return; // another settlement finished first: its row is the one', ""],
   ["r", "no done row", '            row(d.operation.workspaceId, operationId, "done", actor);', ""],
   ["r", "settlement's done row written as the user", 'await complete(entry(operationId), "daemon");', 'await complete(entry(operationId), "user");'],
+  ["r", "concurrent completions not joined", "if (running !== undefined)\n            return running;", ""],
   // The settlement.
   ["s", "a coerced observation taken for a digest", 'return typeof got !== "string" ? "neither" : got === after', "return got == after ? \"after\" : got == before ? \"before\" : \"neither\"; (got === after"],
   ["s", "no deadline per operation", "if (budgetMs <= 0)\n            return \"neither\";", ""],
