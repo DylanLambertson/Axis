@@ -4,11 +4,11 @@
 // readelf and objdump fixtures are those tools' output for the built module e333c757…. Mutants: scripts/mutation/os-3p-conform.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ConformanceError, LEVEL1_LOAD, PINNED, checkBinary, checkChildFds, checkClosedLine, checkLoaded, checkNoNetwork, checkRecord, checkSession, checkTree, checkVersion, compareVersions, finalError, gone, inetInodes, mapsDevice, maxVersions, parseDynamic, recorder, strays } from "../conformance/checks.mjs";
+import { ConformanceError, LEVEL1_LOAD, PINNED, checkBinary, checkChildFds, checkClosedLine, checkLoaded, checkNoNetwork, checkRecord, checkSession, checkTree, checkVersion, compareVersions, finalError, gone, localInodes, mapsDevice, maxVersions, parseDynamic, recorder, strays } from "../conformance/checks.mjs";
 import { FIRST_BUILD_SHA256, expectedHash, staleConstant } from "../conformance/expected.mjs";
 import { outsideRepo, stage } from "../conformance/stage.mjs";
 import { TEST_BUNDLE_MARKER, assertShippable, bundle } from "../scripts/bundle.mjs";
@@ -61,10 +61,11 @@ test("the maps: exactly one native module mapped, the staged path, with the veri
     ["the module from elsewhere", map("/other/build/Release/pty.node", 42), /mapped are/],
   ]) assert.throws(() => checkLoaded(maps, P, 42, "08:01"), fails(re), what);
   // The device as maps prints it, cross-checked against the real /proc: the file this process runs is mapped with stat's device.
-  const exe = readFileSync("/proc/self/maps", "utf8").split("\n").find((l) => l.endsWith(` ${process.execPath}`) || l.includes(" /"));
-  const [, dev, ino, path] = /^\S+\s+\S+\s+\S+\s+(\S+)\s+(\d+)\s+(\/\S+)/.exec(exe);
-  const st = statSync(path);
-  assert.deepEqual([mapsDevice(st.dev), String(st.ino)], [dev, ino], path);
+  const exePath = realpathSync(process.execPath);
+  const exe = readFileSync("/proc/self/maps", "utf8").split("\n").find((l) => l.endsWith(` ${exePath}`));
+  const [, dev, ino] = /^\S+\s+\S+\s+\S+\s+(\S+)\s+(\d+)\s/.exec(exe);
+  const st = statSync(exePath, { bigint: true });
+  assert.deepEqual([mapsDevice(st.dev), st.ino.toString()], [dev, ino], exePath);
   assert.equal(mapsDevice(66305), "103:01", "a major above 255");
 });
 
@@ -92,19 +93,40 @@ test("the session: the shell leads its session and group, with a controlling ter
   }
 });
 
-test("no network: the process's sockets are Unix sockets only, none in any of its six internet tables; nothing unread", () => {
-  const tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:B3A9 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 713514473 1 0000000000000000 100 0 0 10 0\n";
-  const empty = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
-  const six = (at = 0, t = tcp) => [0, 1, 2, 3, 4, 5].map((i) => (i === at ? t : empty));
-  assert.deepEqual(inetInodes(tcp), [713514473]);
-  assert.equal(checkNoNetwork(["socket:[11]", "socket:[12]", "/dev/null", "pipe:[3]"], six()), 2);
-  for (const at of [0, 3, 5]) assert.throws(() => checkNoNetwork(["socket:[713514473]"], six(at)), fails(/internet sockets 713514473/), `table ${at}`);
-  assert.throws(() => checkNoNetwork(["socket:[1]", null], six()), fails(/not readable/), "an unreadable link");
-  assert.throws(() => checkNoNetwork(["socket:[1]"], [...six().slice(0, 5), null]), fails(/not readable/), "an unreadable table");
-  assert.throws(() => checkNoNetwork(["socket:[1]"], six().slice(0, 5)), fails(/not readable/), "a missing table");
-  assert.throws(() => checkNoNetwork([], six()), fails(/not readable/), "no fd at all");
-  assert.throws(() => checkNoNetwork(["/dev/null", "pipe:[3]"], six()), fails(/no socket seen/), "a snapshot that saw no socket");
-  assert.throws(() => inetInodes("no header"), fails(/no inode column/));
+test("no network: every socket of the process is a Unix or netlink socket (an allowlist), with nothing unread", async () => {
+  // The real tables of this process: a Unix socket it opens is listed, an internet socket it opens is not, so it fails.
+  const net = await import("node:net");
+  const { readdirSync, readlinkSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "axis-net-"));
+  const unixServer = net.createServer().listen(join(dir, "s"));
+  const tcpServer = net.createServer().listen(0, "127.0.0.1");
+  await new Promise((r) => setTimeout(r, 100));
+  try {
+    const read = (n) => readFileSync(`/proc/self/net/${n}`, "utf8");
+    const links = readdirSync("/proc/self/fd").map((n) => { try { return readlinkSync(`/proc/self/fd/${n}`); } catch { return "gone"; } });
+    const sockets = links.filter((l) => l.startsWith("socket:"));
+    const unix = read("unix");
+    const local = new Set(localInodes(unix));
+    const mineLocal = sockets.filter((l) => local.has(Number(/\[([0-9]+)\]/.exec(l)[1])));
+    assert.ok(mineLocal.length >= 1, "the Unix socket is in the unix table");
+    assert.throws(() => checkNoNetwork(sockets, { unix, netlink: read("netlink") }), fails(/not Unix or netlink/), "the TCP listener is caught");
+    assert.equal(checkNoNetwork(mineLocal, { unix, netlink: read("netlink") }), mineLocal.length);
+  } finally {
+    unixServer.close();
+    tcpServer.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const U = "Num       RefCount Protocol Flags    Type St Inode Path\n0000000000000000: 00000003 00000000 00000000 0001 03 11 @x\n0000000000000000: 00000003 00000000 00000000 0001 03 12\n";
+  const N = "sk               Eth Pid        Groups   Rmem     Wmem     Dump  Locks    Drops    Inode\n0000000000000000 0   320126     00000113 0        0        0     2        0        13\n";
+  assert.deepEqual([localInodes(U), localInodes(N)], [[11, 12], [13]]);
+  assert.equal(checkNoNetwork(["socket:[11]", "socket:[13]", "/dev/null", "pipe:[3]"], { unix: U, netlink: N }), 2);
+  assert.throws(() => checkNoNetwork(["socket:[13]", "socket:[99]"], { unix: U, netlink: N }), fails(/not Unix or netlink: 99/), "an ICMP or packet socket is in neither");
+  assert.throws(() => checkNoNetwork(["socket:[13]"], { unix: U, netlink: "sk Eth Pid\n" }), fails(/no inode column/));
+  assert.throws(() => checkNoNetwork(["socket:[11]", null], { unix: U, netlink: N }), fails(/not readable/), "an unreadable link");
+  assert.throws(() => checkNoNetwork(["socket:[11]"], { unix: null, netlink: N }), fails(/not readable/), "an unreadable table");
+  assert.throws(() => checkNoNetwork([], { unix: U, netlink: N }), fails(/not readable/), "no fd at all");
+  assert.throws(() => checkNoNetwork(["/dev/null", "pipe:[3]"], { unix: U, netlink: N }), fails(/no socket seen/), "a snapshot that saw no socket");
+  assert.throws(() => localInodes("no header"), fails(/no inode column/));
 });
 
 test("the run's rules: the pinned version, the one closed line, the record of checks, the cleanup kept beside the first failure", async (t) => {
@@ -129,6 +151,7 @@ test("the run's rules: the pinned version, the one closed line, the record of ch
   assert.equal(finalError(undefined, []), undefined);
   assert.equal(finalError(new Error("FAILED check: io: z"), [7]).message, "FAILED check: io: z\nFAILED check: cleanup: processes left 7", "the first failure is kept");
   assert.equal(finalError(undefined, [7, 8]).message, "FAILED check: cleanup: processes left 7, 8");
+  assert.equal(finalError("a thrown string", [7]).message, "a thrown string\nFAILED check: cleanup: processes left 7", "a non-Error first failure is kept");
   assert.deepEqual(strays([1, 2, 3], (p) => p !== 2), [2]);
   // gone(): this process is alive; a zombie counts as gone; a pid that does not exist is gone.
   const proc = tmp(t);

@@ -82,7 +82,7 @@ export function mappingsOf(maps, path) {
 export function mapsDevice(dev) {
   const d = BigInt(dev);
   const major = ((d >> 8n) & 0xfffn) | ((d >> 32n) & ~0xfffn);
-  const minor = (d & 0xffn) | ((d >> 12n) & ~0xffn);
+  const minor = (d & 0xffn) | ((d >> 12n) & 0xffffff00n);
   return `${major.toString(16).padStart(2, "0")}:${minor.toString(16).padStart(2, "0")}`;
 }
 
@@ -176,33 +176,32 @@ export function socketInodes(targets) {
   return targets.map((t) => /^socket:\[([0-9]+)\]$/.exec(t)?.[1]).filter((x) => x !== undefined).map(Number);
 }
 
-/** The socket inodes a /proc/<pid>/net/{tcp,tcp6,udp,udp6,raw,raw6} table lists (its inode column). */
-export function inetInodes(table) {
-  const out = [];
+/** The inodes a /proc/<pid>/net/unix or /proc/<pid>/net/netlink table lists (its Inode column lines up with the header). */
+export function localInodes(table) {
   const lines = table.split("\n");
-  const head = (lines[0] ?? "").trim().split(/\s+/);
-  const at = head.indexOf("inode");
+  const at = (lines[0] ?? "").trim().split(/\s+/).findIndex((h) => h.toLowerCase() === "inode");
   if (at === -1) fail("net: no inode column");
-  // The header's "tx_queue rx_queue" and "tr tm->when" are ONE field each in a row, so a row's inode is two fields to the left.
+  const out = [];
   for (const line of lines.slice(1)) {
     const f = line.trim().split(/\s+/);
-    if (f.length > at - 2 && f[0] !== "") out.push(Number(f[at - 2]));
+    if (f.length > at && f[0] !== "") out.push(Number(f[at]));
   }
   return out;
 }
 
 /**
- * No socket of the process is an internet socket, at the instant of the snapshot: its IPC is Unix sockets only. Every fd link
- * and every table must have been readable (null: not read), and at least one socket must be seen (the process's own IPC), so
- * the check cannot pass on a process it could not look at.
+ * Every socket of the process is a Unix or netlink socket, at the instant of the snapshot (an allowlist: an internet, ICMP,
+ * UDP-Lite or packet socket is in neither table, so it fails). Every fd link and both tables must have been readable (null: not
+ * read), and at least one socket must be seen (the process's own IPC), so the check cannot pass on a process it could not see.
  */
-export function checkNoNetwork(targets, tables) {
-  if (targets.length === 0 || targets.includes(null) || tables.length !== 6 || tables.includes(null)) fail("network: an fd link or a net table was not readable");
-  const mine = new Set(socketInodes(targets));
-  if (mine.size === 0) fail("network: no socket seen (the snapshot saw nothing)");
-  const hits = tables.flatMap(inetInodes).filter((i) => mine.has(i));
-  if (hits.length > 0) fail(`network: internet sockets ${hits.join(", ")}`);
-  return mine.size;
+export function checkNoNetwork(targets, { unix, netlink }) {
+  if (targets.length === 0 || targets.includes(null) || typeof unix !== "string" || typeof netlink !== "string") fail("network: an fd link or a net table was not readable");
+  const mine = socketInodes(targets);
+  if (mine.length === 0) fail("network: no socket seen (the snapshot saw nothing)");
+  const local = new Set([...localInodes(unix), ...localInodes(netlink)]);
+  const other = mine.filter((i) => !local.has(i));
+  if (other.length > 0) fail(`network: sockets that are not Unix or netlink: ${other.join(", ")}`);
+  return mine.length;
 }
 
 /** The pinned Electron is the one running (the ABI tested is the shipped one). */
@@ -267,7 +266,8 @@ export function recorder() {
 
 /** The error a run ends with: its own first failure, with a cleanup failure added after it, never in its place. */
 export function finalError(primary, left) {
-  const lines = [primary?.message, left.length > 0 ? `FAILED check: cleanup: processes left ${left.join(", ")}` : undefined].filter(Boolean);
+  const first = primary === undefined ? undefined : primary instanceof Error ? primary.message : String(primary);
+  const lines = [first, left.length > 0 ? `FAILED check: cleanup: processes left ${left.join(", ")}` : undefined].filter(Boolean);
   return lines.length === 0 ? undefined : new ConformanceError(lines.join("\n"));
 }
 

@@ -96,8 +96,8 @@ export async function stage({ artifact, work, umask = currentUmask(), manifestFi
   mkdirSync(join(trees.extra.root, "build", "Debug"), { mode: 0o700 });
   writeFileSync(join(trees.extra.root, "build", "Debug", "pty.node"), bytes, { flag: "wx", mode: 0o644 });
   const binary = checkBinary({ dynamic: execFileSync("readelf", ["-d", trees.good.native], { encoding: "utf8" }), objdump: execFileSync("objdump", ["-T", trees.good.native], { encoding: "utf8" }) });
-  const st = statSync(trees.good.native);
-  const record = { sha256: got, manifestPath, scratch: manifestPath !== manifestFile, inode: st.ino, device: mapsDevice(st.dev), binary, trees };
+  const st = statSync(trees.good.native, { bigint: true });
+  const record = { sha256: got, manifestPath, scratch: manifestPath !== manifestFile, inode: st.ino.toString(), device: mapsDevice(st.dev), binary, trees };
   writeFileSync(join(work, "stage.json"), `${JSON.stringify(record, null, 2)}\n`, { flag: "wx" });
   return record;
 }

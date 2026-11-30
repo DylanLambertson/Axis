@@ -8,8 +8,9 @@
 // `--expect load` runs every named check of a working terminal (after the spawn, all of them, each failure reported);
 // `--expect refuse` checks that the real loader REFUSED (the closed spawn_failed, one closed stderr line, no native module
 // mapped, the process alive and exec working). Each run records which checks ran (checks.mjs LEVEL1_*), writes the record next
-// to the stage, and fails if one is missing. The decisions themselves are the pure rules in checks.mjs (unit-tested); this file
-// gathers what they judge. Every wait is bounded; every shell's process group is killed in a finally, then checked gone.
+// to the stage, and fails if one is missing (the record proves a check RAN, not what it judged). The named rules (the version,
+// the closed line, the record, the cleanup, the maps, the fds, the network, the session) are pure functions in checks.mjs with
+// unit tests; the remaining comparisons (an exit code, a printed value) are inline here and run only in CI. Every wait is bounded; every shell's process group is killed in a finally, then checked gone.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -22,7 +23,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const REPO = realpathSync(join(here, "..", "..", ".."));
 const UNAVAILABLE = "native terminal backend unavailable";
 const SHELL_ENV = { PATH: "/usr/bin:/bin", TERM: "xterm-256color", LANG: "C" };
-const NET_TABLES = ["tcp", "tcp6", "udp", "udp6", "raw", "raw6"];
 
 const within = (ms, promise, what) =>
   Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what}: no answer within ${ms} ms`)), ms))]);
@@ -98,6 +98,7 @@ export async function run(electron, argv) {
   child.on("exit", (c) => (exitCode = c));
   const shells = [];
   const others = [];
+  const handles = [];
   let port;
   let primary;
   try {
@@ -117,6 +118,7 @@ export async function run(electron, argv) {
     const spawn = () => within(20_000, port.spawn({ runId: "conformance", argv: ["/bin/sh"], cwd: work, env: { ...SHELL_ENV, HOME: work }, cols: 80, rows: 24 }), "spawn");
     const open = async () => {
       const h = await spawn();
+      handles.push(h); // tracked from the spawn: a shell whose attach or first command fails is still killed in the finally
       port.grantTerminal(h.terminalId, "conformance");
       // The grant goes over control and the attach over data, two unordered ports: a refused attach is tried again (bounded).
       let state = "waiting";
@@ -159,7 +161,8 @@ export async function run(electron, argv) {
     } else {
       const t1 = await check("spawn", open);
       // From here every check runs and each failure is reported (the spawn above stays fatal).
-      await soft("native-load", () => checkLoaded(readFileSync(`/proc/${child.pid}/maps`, "utf8"), tree.native, stage.inode, stage.device));
+      // Fatal like the spawn: nothing more is driven through a module that is not the verified one.
+      await check("native-load", () => checkLoaded(readFileSync(`/proc/${child.pid}/maps`, "utf8"), tree.native, stage.inode, stage.device));
       await soft("io", async () => {
         const got = await t1.run("printf '%s-%s\\n' marker $((6*7))");
         if (got !== "marker-42") throw new Error(JSON.stringify(got));
@@ -173,7 +176,8 @@ export async function run(electron, argv) {
       await soft("no-network", () => {
         const fd = `/proc/${child.pid}/fd`;
         const targets = readdirSync(fd).map((n) => readOrNull(() => readlinkSync(join(fd, n))));
-        checkNoNetwork(targets, NET_TABLES.map((n) => readOrNull(() => readFileSync(`/proc/${child.pid}/net/${n}`, "utf8"))));
+        const table = (n) => readOrNull(() => readFileSync(`/proc/${child.pid}/net/${n}`, "utf8"));
+        checkNoNetwork(targets, { unix: table("unix"), netlink: table("netlink") });
       });
       await soft("exit-code", async () => {
         t1.handle.write("exit 7\n");
@@ -231,13 +235,16 @@ export async function run(electron, argv) {
     primary = e;
     throw e;
   } finally {
-    for (const pid of shells) { try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ } }
-    for (const pid of others) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
-    port?.dispose();
-    child.kill();
+    // Each step guarded: nothing here may replace the run's first failure.
+    const quietly = (f) => { try { f(); } catch { /* reported by the strays check below */ } };
+    for (const h of handles) quietly(() => h.kill("SIGKILL"));
+    for (const pid of shells) quietly(() => process.kill(-pid, "SIGKILL"));
+    for (const pid of others) quietly(() => process.kill(pid, "SIGKILL"));
+    quietly(() => port?.dispose());
+    quietly(() => child.kill());
     for (let i = 0; i < 100 && exitCode === undefined; i++) await sleep(50);
     for (let i = 0; i < 40 && strays([...shells, ...others], gone).length > 0; i++) await sleep(50);
-    writeFileSync(join(work, `level1-${which}-${expect}.json`), `${JSON.stringify(record, null, 2)}\n`);
+    quietly(() => writeFileSync(join(work, `level1-${which}-${expect}.json`), `${JSON.stringify(record, null, 2)}\n`));
     console.log(`conformance level 1 record: ${JSON.stringify(record)}`);
     const end = finalError(primary, strays([...shells, ...others], gone));
     if (end !== undefined) throw end;

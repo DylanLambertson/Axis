@@ -123,6 +123,7 @@ jobs:
           path: ${{ runner.temp }}/native-artifact
 
       - name: Stage the test bundles (hash first) and check the tree and the binary
+        id: stage
         run: |
           set -euo pipefail
           umask 022
@@ -139,7 +140,7 @@ jobs:
 
       - name: Level 1, the real loader refuses a tampered module and an extra candidate
         # It runs even when the good tree failed (one run reports everything); the job still ends red from that step.
-        if: success() || failure()
+        if: (success() || failure()) && steps.stage.outcome == 'success'
         timeout-minutes: 3
         run: |
           set -euo pipefail
@@ -151,12 +152,12 @@ jobs:
           done
 
       - name: Level 1 ran every check (each run's record is complete)
-        if: success() || failure()
+        if: (success() || failure()) && steps.stage.outcome == 'success'
         run: node apps/desktop/conformance/record.mjs "$RUNNER_TEMP/conformance"
 
       - name: Level 1 is not vacuous, the tampered tree fails the load checks at spawn
         # It runs even when the good tree failed (one run reports everything); the job still ends red from that step.
-        if: success() || failure()
+        if: (success() || failure()) && steps.stage.outcome == 'success'
         timeout-minutes: 3
         run: |
           set -uo pipefail
@@ -172,7 +173,7 @@ jobs:
 
       - name: Level 2, node-pty on Electron's ABI through the real entry loader
         # It runs even when the good tree failed (one run reports everything); the job still ends red from that step.
-        if: success() || failure()
+        if: (success() || failure()) && steps.stage.outcome == 'success'
         timeout-minutes: 3
         run: |
           set -euo pipefail

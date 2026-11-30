@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 //
 // Mutation run for OS-3p P5, the native conformance's own parsers and guards (apps/desktop/conformance/checks.mjs, expected.mjs,
-// stage.mjs) and the TEST stamp of a conformance bundle (apps/desktop/scripts/bundle.mjs). level1.mjs and abi.mjs only gather
-// what these rules judge (they run in the CI job alone): every decision they make is a rule here, so a weakened rule is a
-// mutant here. The CI vacuity step covers one path more: a spawn failure under --expect load must fail.
+// stage.mjs) and the TEST stamp of a conformance bundle (apps/desktop/scripts/bundle.mjs). The named rules level1.mjs and abi.mjs
+// use (the version, the closed line, the record, the cleanup, the maps, the fds, the network, the session) live here, so a
+// weakened rule is a mutant here; their inline comparisons (an exit code, a printed value) run only in the CI job, whose
+// vacuity step covers one path more (a spawn failure under --expect load must fail).
 //
 //   npm run build && node scripts/mutation/os-3p-conform.mjs "$PWD"
 import { runMutants } from "./run.mjs";
@@ -42,19 +43,20 @@ const M = [
   ["c", "no terminal accepted", " || s.ttyNr === 0) fail", ") fail"],
   ["c", "the comm's parentheses misread", 'const close = text.lastIndexOf(")");', 'const close = text.indexOf(")");'],
   // The network.
-  ["c", "an internet socket accepted", "if (hits.length > 0) fail", "if (false) fail"],
-  ["c", "only the first net table read", "const hits = tables.flatMap(inetInodes)", "const hits = tables.slice(0, 1).flatMap(inetInodes)"],
-  ["c", "an unreadable link or table accepted", 'if (targets.length === 0 || targets.includes(null) || tables.length !== 6 || tables.includes(null)) fail', "if (false) fail"],
-  ["c", "a snapshot with no socket accepted", 'if (mine.size === 0) fail("network: no socket seen', 'if (false) fail("network: no socket seen'],
+  ["c", "a socket that is not Unix or netlink accepted", "if (other.length > 0) fail", "if (false) fail"],
+  ["c", "only the Unix table read", "const local = new Set([...localInodes(unix), ...localInodes(netlink)]);", "const local = new Set([...localInodes(unix)]);"],
+  ["c", "an unreadable link or table accepted", 'if (targets.length === 0 || targets.includes(null) || typeof unix !== "string" || typeof netlink !== "string") fail', "if (false) fail"],
+  ["c", "a snapshot with no socket accepted", 'if (mine.length === 0) fail("network: no socket seen', 'if (false) fail("network: no socket seen'],
+  ["c", "the inode column misread", "if (f.length > at && f[0] !== \"\") out.push(Number(f[at]));", "if (f.length > at && f[0] !== \"\") out.push(Number(f[at - 1]));"],
+  ["c", "a non-Error first failure dropped", "primary instanceof Error ? primary.message : String(primary)", "primary instanceof Error ? primary.message : undefined"],
   ["c", "another Electron accepted", 'if (typeof pinned !== "string" || running !== pinned) fail', "if (false) fail"],
   ["c", "the closed line counted loosely", "if (lines.length !== 1 || lines[0].trim() !== closed) fail", "if (lines.length === 0) fail"],
   ["c", "a refusal naming the file accepted", 'if (stderr.includes("pty.node") || stderr.includes(root)) fail', "if (false) fail"],
   ["c", "live processes ignored by the cleanup", "return pids.filter((p) => !gone(p));", "return [];"],
   ["c", "a skipped check accepted", "if (JSON.stringify(names) !== JSON.stringify(want)) fail(`record:", "if (false) fail(`record:"],
-  ["c", "the cleanup replaces the first failure", "const lines = [primary?.message, ", "const lines = ["],
+  ["c", "the cleanup replaces the first failure", "const lines = [first, ", "const lines = ["],
   ["c", "a soft failure not kept", "        failed.push(message(name, e));\n", ""],
   ["c", "a zombie counted as alive", '=== "Z";', '=== "X";'],
-  ["c", "the inode column misplaced", "out.push(Number(f[at - 2]))", "out.push(Number(f[at]))"],
   // The tree.
   ["c", "an unexpected entry accepted", "if (!st.isFile() || !files.has(rel)) fail", "if (!st.isFile()) fail"],
   ["c", "a link accepted in the tree", "if (!st.isFile() || !files.has(rel)) fail", "if (!files.has(rel)) fail"],
