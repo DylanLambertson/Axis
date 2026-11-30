@@ -48,6 +48,10 @@ test("each method answers only its own reasons with a fixed message; a defect is
   assert.equal(toWire("discardHunks", new AxisError("E_CONFLICT", "a handler's own words /home/u/secret", { reason: "head_moved" })).message, "The discard was refused", "a handler's own message never passes");
   assert.equal(toWire("restoreBackup", discardError("backup_quota")).details?.["reason"], "backup_quota", "a restore at the history bound");
   assert.equal(toWire("discardOperations", discardError("backup_quota"), onDefect).code, "E_INTERNAL", "a core reason that is not this method's is a defect");
+  assert.equal(toWire("releaseBackup", discardError("backup_released")).code, "E_INTERNAL", "the release answers its own table, not the restore's");
+  assert.deepEqual(toWire("releaseBackup", discardError("operation_busy")).details, { reason: "operation_busy" });
+  assert.equal(toWire("discardHunks", new AxisError("E_NOT_FOUND", "x", { reason: "head_moved" })).code, "E_INTERNAL", "a handler reason under the wrong code is a defect");
+  assert.deepEqual(toWire("discardHunks", new AxisError("E_CONFLICT", "x", { reason: "head_moved" })).details, { reason: "head_moved" }, "and under its own code it passes");
   for (const r of ["journal_refused", "not_allowed"] as const) {
     const d = toWire("discardHunks", discardError(r), onDefect);
     assert.deepEqual([d.code, d.message, d.details], ["E_INTERNAL", "The discard could not be completed", undefined]);
@@ -55,7 +59,17 @@ test("each method answers only its own reasons with a fixed message; a defect is
   let reads = 0;
   const shifty = Object.defineProperty(new AxisError("E_CONFLICT", "x", { reason: "operation_busy" }), "code", { get: () => (++reads === 1 ? "E_CONFLICT" : "/home/u/secret/path") });
   assert.deepEqual([toWire("discardHunks", shifty).code, reads], ["E_CONFLICT", 1], "the code read once");
+  let handlerReads = 0;
+  const shiftyHandler = Object.defineProperty(new AxisError("E_CONFLICT", "x", { reason: "head_moved" }), "code", { get: () => (++handlerReads === 1 ? "E_CONFLICT" : "/home/u/secret/path") });
+  const h = toWire("discardHunks", shiftyHandler);
+  assert.deepEqual([h.code, h.details, handlerReads], ["E_CONFLICT", { reason: "head_moved" }, 1], "the code read once on the handler path too");
   assert.equal(toWire("discardHunks", Object.defineProperty(new AxisError("E_CONFLICT", "x", { reason: "operation_busy" }), "code", { get: () => "/home/u/secret" })).code, "E_INTERNAL", "a code outside the closed list");
+  for (const code of ["E_CANCELLED", "E_UNAVAILABLE"] as const) {
+    for (const m of ["discardHunks", "restoreBackup", "releaseBackup"] as const) {
+      const b = toWire(m, new AxisError(code, "x", { reason: "changed" }));
+      assert.deepEqual([b.code, b.details], [code, undefined], `${m}: ${code} carrying a core reason is still bare`);
+    }
+  }
   assert.deepEqual([toWire("discardHunks", new AxisError("E_CANCELLED", "x", { reason: "x", at: "/secret" })).code, toWire("discardHunks", new AxisError("E_CANCELLED", "x", { reason: "x" })).details], ["E_CANCELLED", undefined], "a cancel is bare, its detail dropped");
   assert.deepEqual([toWire("discardHunks", new AxisError("E_CANCELLED", "x")).code, toWire("discardHunks", new AxisError("E_UNAVAILABLE", "lock lost at /secret")).message], ["E_CANCELLED", "The discard is unavailable now"]);
   let calls = 0;

@@ -80,7 +80,10 @@ export function toWire(method: DiscardMethod, e: unknown, onDefect: (kind: "not_
     if (e instanceof AxisError && table !== undefined) {
       const code: unknown = e.code;
       const reason: unknown = e.detail["reason"];
-      if (typeof code === "string" && CODES_ON_WIRE.has(code)) {
+      if (code === "E_UNAVAILABLE" || code === "E_CANCELLED") {
+        // bare, whatever reason or detail the error carried: the code decides before any reason is looked up
+        answer = new DaemonError(code, MESSAGES[code]);
+      } else if (typeof code === "string" && CODES_ON_WIRE.has(code)) {
         if (typeof reason === "string" && Object.prototype.hasOwnProperty.call(CORE_TO_WIRE, reason)) {
           const w = CORE_TO_WIRE[reason as keyof typeof CORE_TO_WIRE];
           if (DEFECTS.has(reason)) defect(reason as "not_allowed" | "journal_refused");
@@ -88,9 +91,6 @@ export function toWire(method: DiscardMethod, e: unknown, onDefect: (kind: "not_
           if (w.code === "E_INTERNAL") answer = new DaemonError("E_INTERNAL", MESSAGES.E_INTERNAL);
         } else if (typeof reason === "string" && table.get(reason) === code) {
           answer = new DaemonError(code as WireCode, MESSAGES[code as WireCode], { reason });
-        } else if (code === "E_UNAVAILABLE" || code === "E_CANCELLED") {
-          // bare, whatever detail the error carried
-          answer = new DaemonError(code, MESSAGES[code]);
         }
       }
     }

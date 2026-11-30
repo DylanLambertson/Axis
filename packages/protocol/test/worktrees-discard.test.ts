@@ -75,7 +75,7 @@ test("the largest page and the largest detail pass the client's own validation; 
   assert.equal(answers("discardOperations", { ...page, operations: [...page.operations, summary(50)] }), false, "51 summaries");
   assert.equal(answers("discardOperations", { ...page, nextCursor: "x".repeat(513) }), false, "a cursor past 512");
   const files = Array.from({ length: 200 }, (_, i) => ({ fileId: FILE(i), state: "uncertain" as const, consistentWith: "neither" as const, observedAt: 1_000_000 + i }));
-  const detail = { summary: summary(1), files };
+  const detail = { summary: { ...summary(1), counts: { uncertain: 200 } }, files };
   assert.equal(answers("discardOperation", detail), true, "200 files at 5 values each");
   assert.equal(answers("discardOperation", { ...detail, files: [...files, files[0]] }), false, "201 files");
   assert.equal(answers("discardOperation", { ...detail, files: [{ ...files[0], path: "src/a.ts" }] }), false, "no path in a detail");
@@ -84,7 +84,11 @@ test("the largest page and the largest detail pass the client's own validation; 
   const discarded = Array.from({ length: 200 }, (_, i) => ({ fileId: FILE(i), hunkIds: Array.from({ length: 10 }, (_, h) => HUNK(h)) }));
   assert.equal(answers("discardHunks", { operationId: OP, discarded, lostChange: discarded.map((d) => d.fileId), secretInBackup: false }), true);
   assert.equal(answers("discardHunks", { operationId: OP, discarded: [...discarded, discarded[0]], lostChange: [], secretInBackup: false }), false, "201 entries");
-  assert.equal(answers("discardHunks", { operationId: OP, discarded: [discarded[0], discarded[0]], lostChange: [], secretInBackup: false }), false, "one file twice, within the size limit");
+  // Two equal deep copies, not one object (or one array) twice: an aliased value is refused before the uniqueness check runs.
+  assert.equal(answers("discardHunks", { operationId: OP, discarded: [discarded[0], { fileId: discarded[0]!.fileId, hunkIds: [...discarded[0]!.hunkIds] }], lostChange: [], secretInBackup: false }), false, "one file twice, within the size limit");
+  assert.equal(answers("discardHunks", { operationId: OP, discarded: [discarded[0], { ...discarded[1] }], lostChange: [], secretInBackup: false }), true, "two files, each once");
+  const over = discarded.map((d, i) => (i === 0 ? { ...d, hunkIds: [...d.hunkIds, HUNK(10)] } : d));
+  assert.equal(answers("discardHunks", { operationId: OP, discarded: over, lostChange: [], secretInBackup: false }), false, "2,001 hunk ids discarded");
   assert.equal(answers("restoreBackup", { operationId: OP, restored: [FILE(1)], lostChange: [] }), true);
   assert.equal(answers("releaseBackup", { released: true }), true);
   assert.equal(answers("releaseBackup", { released: false }), false);
@@ -139,8 +143,28 @@ test("a reply is consistent: unique ids, counts that are the files, a restore na
   ] as const) {
     assert.equal(answers("discardOperation", d), false, label);
   }
-  assert.equal(answers("discardHunks", { operationId: OP, discarded: [], lostChange: [FILE(1), FILE(1)], secretInBackup: false }), false, "a lost change twice");
+  const one = [{ fileId: FILE(1), hunkIds: [HUNK(1)] }];
+  assert.equal(answers("discardHunks", { operationId: OP, discarded: one, lostChange: [FILE(1)], secretInBackup: false }), true, "a lost change of a discarded file");
+  assert.equal(answers("discardHunks", { operationId: OP, discarded: one, lostChange: [FILE(1), FILE(1)], secretInBackup: false }), false, "a lost change twice");
+  assert.equal(answers("discardHunks", { operationId: OP, discarded: one, lostChange: [FILE(2)], secretInBackup: false }), false, "a lost change outside the discarded files");
+  assert.equal(answers("discardHunks", { operationId: OP, discarded: [], lostChange: [], secretInBackup: false }), false, "nothing discarded");
+  assert.equal(answers("restoreBackup", { operationId: OP, restored: [FILE(1)], lostChange: [FILE(1)] }), true, "a lost change of a restored file");
+  assert.equal(answers("restoreBackup", { operationId: OP, restored: [FILE(1)], lostChange: [FILE(2)] }), false, "a lost change outside the restored files");
+  assert.equal(answers("restoreBackup", { operationId: OP, restored: [], lostChange: [] }), false, "nothing restored");
+  const ops = { operations: [summary(1), summary(2)] };
+  assert.equal(answers("discardOperations", ops), true);
+  assert.equal(answers("discardOperations", { operations: [summary(1), summary(1)] }), false, "one operation twice in a page");
+  assert.equal(answers("discardOperations", { operations: [{ ...summary(1), fileCount: 199 }] }), false, "a summary whose counts are not its files");
+  assert.equal(answers("discardOperation", detail({ kind: "restore", sourceOperationId: OP })), true, "a restore of another operation");
+  assert.equal(answers("discardOperation", detail({ kind: "restore", sourceOperationId: summary(1).operationId })), false, "a restore that is its own source");
+  assert.equal(answers("discardOperation", detail({ fileCount: 2, counts: { written: 2 } })), false, "fewer files than the summary counts");
+  assert.equal(answers("discardOperation", detail({ counts: { uncertain: 1 } })), false, "a file listed in a state the counts do not have");
   assert.equal(answers("restoreBackup", { operationId: OP, restored: [FILE(1), FILE(1)], lostChange: [] }), false, "a file restored twice");
   assert.equal(answers("discardOperation", detail({ fileCount: 1, counts: { reserved: 1 } }, [{ fileId: FILE(1), state: "reserved", consistentWith: "after", observedAt: 3 }])), true, "a reserved file keeps its observation");
-  assert.equal(answers("discardOperation", detail({ fileCount: 1, counts: { restored: 1 } }, [{ fileId: FILE(1), state: "restored", consistentWith: "after", observedAt: 3 }])), false, "a restored file has none");
+  // The observed set, both ways, for every state: only the journal's three keep an observation.
+  for (const state of ["pending", "replacing", "written", "possibly_written", "not_applied", "uncertain", "reserved", "restored", "restore_uncertain"]) {
+    const observed = ["uncertain", "reserved", "restore_uncertain"].includes(state);
+    assert.equal(answers("discardOperation", detail({ fileCount: 1, counts: { [state]: 1 } }, [{ fileId: FILE(1), state, consistentWith: "after", observedAt: 3 }])), observed, `${state} observed`);
+    assert.equal(answers("discardOperation", detail({ fileCount: 1, counts: { [state]: 1 } }, [{ fileId: FILE(1), state }])), true, `${state} without an observation`);
+  }
 });

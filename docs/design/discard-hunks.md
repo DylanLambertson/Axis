@@ -154,8 +154,9 @@ Equal digests show what the bytes ARE, not who wrote them.
   version and `before` the original text; for `restore_uncertain`, they mean the same two versions of the restore.
 - **UI wording** (OS-15) for `uncertain`: "Axis cannot tell whether it changed this file. When last checked it held the
   discarded version", or "its original text", or "something else". `neither` is never restorable.
-- **Failure reply** after the first `replacing` mark: `E_CONFLICT` (or the mapped code) with `details`: `operationId`,
-  `written`, `possiblyWritten`, `notApplied` and `lostChange`, at most 200 each, checked before effects.
+- **Failure reply** after the first `replacing` mark: `E_CONFLICT` (or the mapped code) with its closed reason only (the
+  daemon's error details allow a reason, never ids or lists). Which operation and which files: the recovery reads,
+  `discardOperations` and `discardOperation`, name them, each file by review's `fileId`.
 
 ## 6. Cut lines: the acknowledgement is required
 
@@ -205,6 +206,11 @@ transactional store is claimed, and none was relied on: the publication order be
   link); anything else refuses the store with a closed reason, and DC-4's methods answer `E_UNAVAILABLE`.
 - **One file per blob,** `<operationId>.<fileId>.blob`, 0600. Both ids are journal-minted base64url, each checked against
   its exact, case-exact pattern before any path is built (no separator, `.`, `..` or NUL).
+- **The journal's file id is never on the wire.** The wire names a file by review's `fileId`, the 64-hex digest review
+  mints from the repository path (`fileIdOf` in `packages/daemon-host/src/handlers/review-wire.ts`). The journal keeps its
+  own random id and the path, and the mapping is derived, not stored: review's id is `fileIdOf` of the journal's path,
+  through the one shared function. The discard and read handlers (DC-4e) and the restore handler (DC-4f) translate; the
+  core and the journal never see a review id. A review id that matches no file of the operation is `file_not_found`.
 - **Written durably with DC-4a's primitives** (an `O_EXCL | O_NOFOLLOW` temporary file, write, `fsync`, rename, directory
   `fsync`): a refused or failed write leaves no blob and no temporary file.
 
