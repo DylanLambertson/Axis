@@ -218,7 +218,7 @@ test("the stage refuses before anything is staged: another umask, a work directo
   await assert.rejects(stage({ artifact: art, work: join(tmp(t), "w"), umask: 0o002 }), fails(/umask is 2/));
   await assert.rejects(stage({ artifact: art, work: join(repo, "apps", "desktop", "dist", "conformance-x"), umask: 0o022 }), fails(/outside the repository/));
   const w = join(tmp(t), "w");
-  await assert.rejects(stage({ artifact: art, work: w, umask: 0o022 }), fails(/expected e333c757/));
+  await assert.rejects(stage({ artifact: art, work: w, umask: 0o022 }), fails(new RegExp(`expected ${FIRST_BUILD_SHA256}$`)));
   const { createHash: h0 } = await import("node:crypto");
   const real = h0("sha256").update("not the expected module").digest("hex");
   await assert.rejects(stage({ artifact: art, work: join(tmp(t), "wp"), umask: 0o022, first: `${real.slice(0, 63)}${real[63] === "0" ? "1" : "0"}` }), fails(/expected/), "the whole hash, not a prefix");
