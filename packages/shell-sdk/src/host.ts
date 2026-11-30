@@ -13,6 +13,7 @@ import { DAEMON_CODES, DaemonError, ModuleError, type DaemonCode, type ModuleCod
 import { WORKSPACE_ID, readIntentPayload, type IntentPayload } from "./intents.js";
 import type { IntentName, ModuleManifest } from "./manifest.js";
 import { contributionId, routePath, type RegisteredModule } from "./registry.js";
+import { linkCall, readCallOptions, signalState } from "./call-signal.js";
 import { readData } from "./snapshot.js";
 
 /** How long `activate` may take before the module counts as failed (it is retired and latched `failed`). */
@@ -67,7 +68,8 @@ export interface HostPorts {
 
 /** What `activate(ctx)` receives: nothing else (no raw client, no preload, no port, no terminal member). */
 export interface ModuleContext {
-  readonly daemon: { request(contract: string, method: string, params: object): Promise<unknown> };
+  /** `options.signal` cancels this one call: E_CANCELLED at once, one cancel sent, and never the late value (call-signal.ts). */
+  readonly daemon: { request(contract: string, method: string, params: object, options?: { readonly signal?: AbortSignal }): Promise<unknown> };
   // (At run time `request` takes unknown arguments and refuses anything but two strings and plain-data params.)
   readonly events: { subscribe(topic: string, listener: (event: unknown) => void): Disposable };
   readonly bind: {
@@ -341,7 +343,7 @@ export class ModuleHost {
     const declared = (kind: "routes" | "projectHomeSections" | "commands" | "settings", id: string): boolean => (manifest.contributes[kind] ?? []).some((c) => c.id === id);
     const api: ModuleContext = Object.freeze({
       daemon: Object.freeze({
-        request: (contract: unknown, method: unknown, params: unknown): Promise<unknown> => {
+        request: (contract: unknown, method: unknown, params: unknown, options?: unknown): Promise<unknown> => {
           if (ctx.dead) return Promise.reject(refusedDead());
           // Exact: both are primitive strings (an array, a boxed string or an object with its own toString is refused, so
           // the value checked is the value sent), and the pair is the snapshot's.
@@ -351,16 +353,23 @@ export class ModuleHost {
           // Params are plain data, read once into a frozen copy: what is sent cannot change after this check.
           const data = readData(params);
           if (data === undefined || typeof data !== "object" || data === null || Array.isArray(data)) return Promise.reject(new DaemonError("E_INVALID_ARGUMENT"));
+          const opts = readCallOptions(options);
+          if (!opts.ok) return Promise.reject(new DaemonError("E_INVALID_ARGUMENT"));
+          if (signalState(opts.signal) === "aborted") return Promise.reject(new DaemonError("E_CANCELLED"));
+          const link = linkCall(ctx.abort.signal, opts.signal);
           let sent: Promise<SendResult>;
           try {
-            sent = Promise.resolve(this.ports.send(contract, method, data, ctx.abort.signal, manifest.id));
+            sent = Promise.resolve(this.ports.send(contract, method, data, link.signal, manifest.id));
           } catch {
             sent = Promise.resolve({ ok: false, code: "E_INTERNAL" });
           }
+          sent = sent.finally(() => link.done());
           // A module gets a fresh frozen copy of read data, or a closed code: never the core's or the daemon's own value.
           return sent.then(
             (result) => {
               if (ctx.dead) throw refusedDead();
+              // Aborted before the reply was read, in either order: the module never sees the late value.
+              if (link.signal.aborted) throw new DaemonError("E_CANCELLED");
               if (result.ok) {
                 const copy = readData(result.value);
                 if (copy === undefined && result.value !== undefined) throw new DaemonError("E_INTERNAL");
