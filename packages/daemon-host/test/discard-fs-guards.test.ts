@@ -35,6 +35,12 @@ test("intake keeps each file's bytes at their own length: 200 tiny files hold by
   assert.equal(files.length, 200);
   for (const f of files) assert.equal(f.bytes.buffer.byteLength, f.bytes.length, `${f.path}: a buffer of its own length`);
   assert.equal(files.reduce((n, f) => n + f.bytes.buffer.byteLength, 0), 400);
+  // What intake itself keeps (its private copies, not the ones `bytes` lends): measured while all 200 are held.
+  const before = process.memoryUsage().arrayBuffers;
+  const held = await intake(w.make(), w.signal, paths);
+  const grown = process.memoryUsage().arrayBuffers - before;
+  assert.equal(held.length, 200);
+  assert.ok(grown < 32 * 1024 * 1024, `200 tiny files hold ${grown} bytes of buffers`);
 });
 
 test("intake: a file changed while it is read is changed; a cancel between files stops; the git directory and a lexical refusal are unsafe_path", { skip }, async () => {
@@ -218,4 +224,116 @@ test("the sweep: an exact name only, the first 200 parents only, the root's own 
   const cancelling = w.make({ now: () => OLD, fs: hooked({ afterOpenDir: (p) => void (p.includes("/a") && ac.abort()) }) });
   assert.equal(await cancelling.sweepTemps("w", ["a/f.txt", "b/f.txt"], ac.signal), 1);
   assert.equal(readFileSync(join(w.wt, `b/${T(5)}`), "utf8"), "x");
+});
+
+test("replace takes only a file this call's intake returned, frozen; a forged or copied one is refused and nothing written", { skip }, async () => {
+  const w = discardWorld();
+  writeFileSync(join(w.wt, "a.txt"), "a\n");
+  writeFileSync(join(w.wt, "never.txt"), "never read\n");
+  const d = w.make();
+  await d.withWorkspace("w", w.signal, async (c) => {
+    const [f] = await c.intake(["a.txt"]);
+    assert.ok(f !== undefined && Object.isFrozen(f));
+    const forged = { path: "never.txt", bytes: enc("never read\n"), digest: contentDigest(enc("never read\n")), id: f.id };
+    assert.equal(await why(c.replace(forged, enc("plan\n"))), "unavailable", "a file intake never produced");
+    assert.equal(await why(c.replace({ ...f }, enc("plan\n"))), "unavailable", "a copy of one it did");
+  });
+  assert.equal(readFileSync(join(w.wt, "never.txt"), "utf8"), "never read\n");
+  assert.equal(readFileSync(join(w.wt, "a.txt"), "utf8"), "a\n");
+});
+
+test("withWorkspace waits for the calls its callback started, and refuses new ones once the callback returned", { skip }, async () => {
+  const w = discardWorld();
+  writeFileSync(join(w.wt, "a.txt"), "a\n");
+  const d = w.make();
+  let late: Promise<unknown> | undefined;
+  let kept: { intake: (p: readonly string[]) => Promise<unknown> } | undefined;
+  let raced: Promise<string> | undefined;
+  await d.withWorkspace("w", w.signal, async (c) => {
+    const [f] = await c.intake(["a.txt"]);
+    late = c.replace(f as never, enc("plan\n")); // not awaited by the callback
+    kept = c;
+    // Started after the callback returned, while the call still waits for that write: refused, not run.
+    raced = (late as Promise<unknown>).then(() => why(c.intake(["a.txt"])));
+  });
+  assert.equal(await raced, "unavailable", "a call started after the callback returned, before the handles were settled");
+  // By the time withWorkspace resolved, the write it started has finished: nothing lands after it.
+  assert.equal(readFileSync(join(w.wt, "a.txt"), "utf8"), "plan\n");
+  assert.deepEqual(await late, { kind: "written", lostChange: false });
+  assert.equal(await why((kept as NonNullable<typeof kept>).intake(["a.txt"])), "unavailable", "a call after the callback returned");
+});
+
+test("the mount id: the kernel's reader distinguishes two mounts, garbage reads as none, and no root id means nothing swept", { skip }, async () => {
+  const { parseMountId, readMountId } = await import("../src/bindings/discard-fs.js");
+  const { openSync: open, closeSync: close } = await import("node:fs");
+  const w = discardWorld();
+  const a = open(w.wt, "r");
+  const p = open("/proc/self", "r");
+  try {
+    const [wt, proc] = [await readMountId(a), await readMountId(p)];
+    assert.match(String(wt), /^\d+$/);
+    assert.match(String(proc), /^\d+$/);
+    assert.notEqual(wt, proc, "procfs is a mount of its own");
+  } finally {
+    close(a);
+    close(p);
+  }
+  assert.equal(parseMountId("pos: 0\nflags: 02\n"), undefined);
+  assert.equal(parseMountId("mnt_id: x1\n"), undefined);
+  assert.equal(parseMountId("pos:\t0\nmnt_id:\t42\n"), "42");
+  assert.equal(await readMountId(2 ** 30), undefined, "no such descriptor");
+  mkdirSync(join(w.wt, "a"));
+  writeFileSync(join(w.wt, `a/${T(9)}`), "x");
+  assert.equal(await w.make({ now: () => OLD, mountId: async () => undefined }).sweepTemps("w", ["a/f.txt"], w.signal), 0, "fail closed: no root mount id, nothing swept");
+  const other = (path: string, id: string): string => (path.endsWith("/a") ? `999${id}` : id);
+  const otherDevice = w.make({ now: () => OLD, fs: hooked({ dirId: other, lstatId: other }) });
+  assert.equal(await otherDevice.sweepTemps("w", ["a/f.txt"], w.signal), 0, "a directory on another device is skipped");
+  assert.equal(await w.make({ now: () => OLD }).sweepTemps("w", ["a/f.txt"], w.signal), 1, "the same directory on the root's own mount is swept");
+});
+
+test("a replace started after the callback returned is refused; the sweep counts what it removed, not what it tried", { skip }, async () => {
+  const w = discardWorld();
+  writeFileSync(join(w.wt, "a.txt"), "a\n");
+  const d = w.make();
+  let raced: Promise<string> | undefined;
+  await d.withWorkspace("w", w.signal, async (c) => {
+    const [f] = await c.intake(["a.txt"]);
+    const late = c.replace(f as never, enc("plan\n")); // not awaited
+    raced = late.then(() => why(c.replace(f as never, enc("again\n"))));
+  });
+  assert.equal(await raced, "unavailable");
+  assert.equal(readFileSync(join(w.wt, "a.txt"), "utf8"), "plan\n", "only the first write");
+  mkdirSync(join(w.wt, "s"));
+  writeFileSync(join(w.wt, `s/${T(7)}`), "x");
+  assert.equal(await w.make({ now: () => OLD, fs: hooked({ failTempRemoval: true }) }).sweepTemps("w", ["s/f.txt"], w.signal), 0, "a failing removal is not counted");
+});
+
+test("intake hands the caller the sizes before any byte is read, refuses a size that changed by the read, and lends only copies", { skip }, async () => {
+  const w = discardWorld();
+  writeFileSync(join(w.wt, "a.txt"), "aaaa\n");
+  writeFileSync(join(w.wt, "b.txt"), "bb\n");
+  let reads = 0;
+  const d = w.make({ fs: hooked({ afterRead: (p) => void ((p.endsWith("/a.txt") || p.endsWith("/b.txt")) && reads++) }) });
+  let total = -1;
+  const refused = await why(d.withWorkspace("w", w.signal, (c) => c.intake(["a.txt", "b.txt"], (n) => {
+    total = n;
+    throw new DiscardFsRefusal("too_large");
+  })));
+  assert.deepEqual([refused, total, reads], ["too_large", 8, 0], "the sum of the sizes, and nothing read");
+  // A link put in place of the file between the lookup and its read: the read refuses it.
+  writeFileSync(join(w.wt, "same.txt"), "aaaa\n");
+  const { rmSync: rm, symlinkSync: link } = await import("node:fs");
+  assert.equal(await why(w.make().withWorkspace("w", w.signal, (c) => c.intake(["a.txt"], () => {
+    rm(join(w.wt, "a.txt"));
+    link("same.txt", join(w.wt, "a.txt"));
+  }))), "symlink");
+  rm(join(w.wt, "a.txt"));
+  writeFileSync(join(w.wt, "a.txt"), "aaaa\n");
+  // The file grows between the lookup and its read: changed.
+  assert.equal(await why(w.make().withWorkspace("w", w.signal, (c) => c.intake(["a.txt"], () => writeFileSync(join(w.wt, "a.txt"), "aaaa-grown\n")))), "changed");
+  writeFileSync(join(w.wt, "a.txt"), "aaaa\n");
+  const [f] = await w.make().withWorkspace("w", w.signal, (c) => c.intake(["a.txt"]));
+  assert.ok(f !== undefined);
+  f.bytes[0] = 0x7a; // changing a copy
+  assert.equal(Buffer.from(f.bytes).toString(), "aaaa\n", "the bytes the backup and the digest keep cannot be changed through the object");
 });

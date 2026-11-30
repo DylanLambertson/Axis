@@ -7,11 +7,16 @@ import { join } from "node:path";
 import { AuditLog, openDatabase, withTransaction, type AuditEventInput, type DatabaseSync } from "@axis/audit";
 import { Journal } from "@axis/journal";
 import { contentDigest, openBackupStore, type BackupStore } from "../src/bindings/backup-store.js";
-import { createDiscardCore, type DiscardCoreDeps } from "../src/discard/core.js";
+import { createDiscardCore, type DiscardCoreDeps, type DiscardIntent } from "../src/discard/core.js";
 import { lockFor } from "./backup-store-lock.js";
+import { mintTicket } from "../src/gate/project-ticket.js";
 
 export const T = "2026-11-29T00:00:00.000Z";
 export const D = (s: string): string => contentDigest(Buffer.from(s));
+type Core = ReturnType<typeof createDiscardCore>;
+/** An intent without the trust fields: the rig adds a genuine ticket and a holding trust check unless the test passes its own. */
+export type RigIntent = Omit<DiscardIntent, "ticket" | "stillTrusted"> & Partial<Pick<DiscardIntent, "ticket" | "stillTrusted">>;
+export type RigCore = Omit<Core, "beginDiscard"> & { beginDiscard(req: RigIntent): ReturnType<Core["beginDiscard"]> };
 export interface CoreRig {
   readonly dir: string;
   readonly db: DatabaseSync;
@@ -19,7 +24,9 @@ export interface CoreRig {
   readonly log: AuditLog;
   readonly store: BackupStore;
   readonly workspace: string;
-  readonly core: ReturnType<typeof createDiscardCore>;
+  readonly core: RigCore;
+  /** The core itself, with no ticket added. */
+  readonly raw: ReturnType<typeof createDiscardCore>;
   /** The audit rows of the discard actions, as stored. */
   readonly rows: () => { action: string; outcome: string; payload: Record<string, unknown> }[];
 }
@@ -49,8 +56,35 @@ export async function coreRig(dir = newDir(), o: { audit?: (log: AuditLog) => Di
     await store.sweep((op) => journal.discardReads.isLive(op));
   }
   const audit = o.audit?.(log) ?? { append: (e: AuditEventInput) => log.append(e) };
-  const core = createDiscardCore({ journal, audit, transact: (fn) => withTransaction(db, fn), store });
+  const raw = createDiscardCore({ journal, audit, transact: (fn) => withTransaction(db, fn), store, now: () => 0 });
+  // Every discard of the core tests carries a genuine ticket of its workspace's project and a trust check that holds, unless
+  // the test passes its own (discard-core-trust.test.ts).
+  const core = ticketed(raw, journal);
   const rows = (): { action: string; outcome: string; payload: Record<string, unknown> }[] =>
     (db.prepare("SELECT action, outcome, payload FROM audit_events WHERE action LIKE 'worktree.%_backup' OR action = 'worktree.discard_hunks' ORDER BY seq").all() as { action: string; outcome: string; payload: string }[]).map((r) => ({ action: r.action, outcome: r.outcome, payload: JSON.parse(r.payload) as Record<string, unknown> }));
-  return { dir, db, journal, log, store, workspace, core, rows };
+  return { dir, db, journal, log, store, workspace, core, raw, rows };
+}
+
+/**
+ * A core whose discards carry a genuine ticket of their workspace's project (minted at 0 on a core clock of 0) and a trust
+ * check that holds, unless the request brings its own. Only the trust tests call the core without it.
+ */
+export function ticketed(raw: Core, journal: Pick<Journal, "getWorkspace">): RigCore {
+  return {
+    ...raw,
+    beginDiscard: (req) => {
+      // Read the workspace through the request once, as the core does, so read-once tests count the core's reads only.
+      const fields = req as Partial<DiscardIntent>;
+      const hasTicket = Object.prototype.hasOwnProperty.call(fields, "ticket");
+      const hasCheck = Object.prototype.hasOwnProperty.call(fields, "stillTrusted");
+      if (hasTicket && hasCheck) return raw.beginDiscard(req as DiscardIntent);
+      return raw.beginDiscard(new Proxy(req as DiscardIntent, {
+        get(t, k, rcv) {
+          if (k === "ticket" && !hasTicket) return mintTicket(journal.getWorkspace(Reflect.get(t, "workspaceId") as string)?.projectId ?? "", Reflect.get(t, "workspaceId") as string, 0);
+          if (k === "stillTrusted" && !hasCheck) return () => true;
+          return Reflect.get(t, k, rcv);
+        },
+      }));
+    },
+  };
 }

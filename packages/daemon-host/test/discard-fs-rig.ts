@@ -26,6 +26,8 @@ export interface Hooks {
   readonly failTemp?: "write" | "sync";
   /** Removing a temporary file fails. */
   readonly failTempRemoval?: boolean;
+  /** Removing a temporary file fails the first time only (the write's own cleanup), then succeeds (a later sweep). */
+  readonly failTempRemovalOnce?: boolean;
   /** Runs right before a rename, with the target's descriptor path (a writer acting in the residual window). */
   readonly beforeRename?: (to: string) => void;
   /** The rename itself fails (the broker answers possibly-written). */
@@ -48,6 +50,10 @@ export interface Hooks {
   readonly fstatGidOffset?: { readonly match: (path: string) => boolean; readonly offset: number };
   /** Runs after a directory is opened. */
   readonly afterOpenDir?: (path: string) => void;
+  /** A directory's fstat reports this `dev:ino` instead (another device, as a btrfs subvolume would). */
+  readonly dirId?: (path: string, id: string) => string;
+  /** The same for an lstat by path, so a walk sees one consistent identity. */
+  readonly lstatId?: (path: string, id: string) => string;
 }
 const enospc = (): Error => Object.assign(new Error("no space"), { code: "ENOSPC" });
 const isTemp = (p: string): boolean => /\.axis-swap-[0-9a-f]{32}\.tmp$/.test(p);
@@ -55,6 +61,7 @@ const isTemp = (p: string): boolean => /\.axis-swap-[0-9a-f]{32}\.tmp$/.test(p);
 /** nodeBrokerFs with failures and interleavings injected at named points. */
 export function hooked(h: Hooks): BrokerFs {
   const base = nodeBrokerFs;
+  let removalFailed = false;
   return {
     ...base,
     async open(p, mode) {
@@ -98,9 +105,17 @@ export function hooked(h: Hooks): BrokerFs {
       await (base.rename as NonNullable<BrokerFs["rename"]>)(a, b);
       h.afterRename?.(b);
     },
+    async lstat(p) {
+      const st = await base.lstat(p);
+      return h.lstatId === undefined ? st : { ...st, id: h.lstatId(p, st.id) };
+    },
     async openDir(p) {
-      const dir = await (base.openDir as NonNullable<BrokerFs["openDir"]>)(p);
+      const raw = await (base.openDir as NonNullable<BrokerFs["openDir"]>)(p);
       h.afterOpenDir?.(p);
+      const dir = h.dirId === undefined ? raw : { ...raw, stat: async () => {
+        const st = await raw.stat();
+        return { ...st, id: (h.dirId as (p: string, id: string) => string)(p, st.id) };
+      }, fdPath: () => raw.fdPath(), names: () => raw.names(), childBase: () => raw.childBase(), lstatChild: (b: Buffer) => raw.lstatChild(b), close: () => raw.close(), ...(raw.sync === undefined ? {} : { sync: () => (raw.sync as () => Promise<void>)() }) };
       if (h.failDirSync !== true) return dir;
       return {
         stat: () => dir.stat(), fdPath: () => dir.fdPath(), names: () => dir.names(), childBase: () => dir.childBase(),
@@ -110,6 +125,10 @@ export function hooked(h: Hooks): BrokerFs {
     },
     async unlink(p) {
       if (isTemp(p) && h.failTempRemoval === true) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      if (isTemp(p) && h.failTempRemovalOnce === true && !removalFailed) {
+        removalFailed = true;
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
       return (base.unlink as NonNullable<BrokerFs["unlink"]>)(p);
     },
   };

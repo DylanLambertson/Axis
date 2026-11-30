@@ -12,7 +12,7 @@
 // caller's signal.
 import type { Journal } from "@axis/journal";
 import type { BackupStore } from "../bindings/backup-store.js";
-import type { DiscardCore } from "./core.js";
+import type { DiscardCore, SweepOutcome } from "./core.js";
 import { closed, discardError, unavailable } from "./errors.js";
 import type { DiscardRelease } from "./release.js";
 
@@ -37,6 +37,12 @@ export interface DiscardSettlementDeps {
    * of its replacing files are `neither` without being observed, so a hung mount cannot hold startup for 200 timeouts.
    */
   readonly observeDeadlineMs?: number;
+  /**
+   * Removes the anchored replace's crash leftovers in one operation's own directories and counts them (DC-4e's
+   * `sweepTemps`, under the project mutex). Called once per settled open operation, before its transaction; a failure
+   * counts nothing and never stops the settle.
+   */
+  readonly sweepTemps?: (workspaceId: string, paths: readonly string[], signal: AbortSignal) => Promise<number>;
   /** Told a closed name (never text) when settlement cannot complete: `release_stuck`, a pending release it cannot finish. */
   readonly onDiagnostic?: (kind: "release_stuck") => void;
 }
@@ -79,10 +85,24 @@ export function createDiscardSettlement(deps: DiscardSettlementDeps) {
     if (d === undefined || d.operation.state !== "open") return;
     const seen = new Map<string, "after" | "before" | "neither">();
     const ends = performance.now() + deadline;
-    for (const f of journal.discardReads.privateFiles(operationId)) {
+    const files = journal.discardReads.privateFiles(operationId);
+    for (const f of files) {
       if (f.state === "replacing") seen.set(f.fileId, await observeOne(d.operation.workspaceId, f.path, f.beforeDigest, f.afterDigest, ends - performance.now()));
     }
-    deps.core.settle(operationId, (fileId) => seen.get(fileId) ?? "neither");
+    let swept: SweepOutcome | undefined;
+    if (deps.sweepTemps !== undefined) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), Math.max(1, Math.min(timeout, ends - performance.now())));
+      try {
+        const n: unknown = await deps.sweepTemps(d.operation.workspaceId, files.map((f) => f.path), ac.signal);
+        swept = typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? { removed: n } : "failed";
+      } catch {
+        swept = "failed"; // recorded as such: a sweep that could not run is not a sweep that removed nothing
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    deps.core.settle(operationId, (fileId) => seen.get(fileId) ?? "neither", swept);
   };
 
   /** Every unresolved operation matching `want`, oldest first, paging past the ones settled meanwhile. */

@@ -78,8 +78,7 @@ Summary = { operationId, kind, state, sourceOperationId?, fileCount, counts, sec
     retained operation is reachable.
   - `discardOperation`: at most 200 files, each with at most 5 values; the whole detail is under 1,300 values.
 - **Message budget.** All replies are far inside the 10,000-value and 1 MiB walk. The maximum page and the maximum detail
-  are pinned through the real dispatch and client validation. Every candidate reply and error detail is checked before
-  any effect.
+  are pinned through the real dispatch and client validation. Replies and error details are checked before any effect.
 - **Callers.** User only. The policy rows are:
   - `userRule(2, "project")` for the discard and the restore;
   - `userRule(4)` for the release: the native confirmation, the `approval` retry reference, idempotency required, as
@@ -125,8 +124,7 @@ A new review round per call, as `build`. Each check refuses the whole call befor
   runs with `base: contentDigest(those bytes)`.
 - **The write** is DC-4a's durable swap, the mode kept, then a read-back.
 - **Only the selected files** are written.
-- **The real index is never staged into or written.** Classification reads are allowed, and the index file is byte for
-  byte unchanged.
+- **The real index is never staged into or written.** Classification reads are allowed; the index stays byte-identical.
 - **Edge cases** (the rules: `discard-file-system.md`): a discard of a file carrying extended attributes, ACLs or an
   SELinux context loses them on that file (RR-102); network file systems have no all-or-nothing guarantee (RR-103).
 
@@ -177,6 +175,11 @@ Equal digests show what the bytes ARE, not who wrote them.
 Why not tier 4 for the discard. Native confirmation is for writes the product cannot undo. A discard is undone byte for
 byte by `restoreBackup`, within section 8's limits, and a compromised renderer cannot remove that undo without a native
 confirmation. A native dialog on every **-** would train click-through.
+
+**Trust over time** (`discard-handler.md` section 2). The gate's ticket is spent as the intent's first statement; T1 and T4
+(the trust record, the revoke registry) are read before the puts, inside the intent's transaction and before each file's
+`replacing` mark, so a revoke stops the next file cleanly. The accepted window is the asynchronous T2, W and T3 only:
+checked once by the gate, so it runs from the gate to the call's last write (at most 200 files).
 
 **Residual (RR-104).** A compromised authorised renderer can discard without a click. This is bounded by the backup it
 cannot erase, the journal, the audit, the undo and the project trust gate. It is accepted under ADR 0011's renderer model.
@@ -245,8 +248,7 @@ what it recognises.
 - Instead, OS-15 offers "discard and delete the undo copy" for a `secretInBackup` operation: the discard, then, after it
   succeeded, `releaseBackup` with its native confirmation (explicit consent). The second copy lives until that release.
   If the release is declined, the UI says the copy still exists. If it fails after its intent was recorded, the UI says
-  the copy MAY NO LONGER EXIST: the deletion may already have happened, and the release is completed at the next
-  settlement.
+  the copy MAY NO LONGER EXIST: the deletion may have happened, and the next settlement completes the release.
 
 ### 9.3 Responsiveness, capacity, failure
 
@@ -256,8 +258,7 @@ what it recognises.
 - **A bounded share of the pool** (4 threads by default, shared by all the daemon's file work): the store runs at most 2
   of its file operations at once, through its own semaphore, so a 200-file backup cannot starve the rest (tested below).
 - **No timeout race.** A call waits for its store operations to settle. Cancellation is honoured before the first blob
-  write. After that, the call finishes or refuses with its accounting, and keeps its mutex and slot until the store has
-  settled.
+  write. After that, the call finishes or refuses with its accounting, keeping its mutex and slot until the store settles.
 - **Daemon-wide admission:** at most 32 MiB of backup bytes in flight or queued, across all workspaces. A call over it
   refuses `E_UNAVAILABLE` at once, nothing written.
 - **Per operation**, at most 16 MiB of before bytes (each file at most 1 MiB, one blob file per file). **Per
@@ -307,10 +308,8 @@ what it recognises.
   - Separately, ALL operations of a workspace (with or without bytes: discards, restores, tombstones) are bounded at
     10,000.
   - History is pruned in units: a discard together with all its restores. A unit is prunable only when the discard is
-    released (no bytes) and all its restores are terminal. The oldest prunable unit goes first, with a `history_pruned`
-    audit row.
-  - So a source referenced by a retained restore is never pruned without that restore, and nothing with bytes is ever
-    pruned.
+    released (no bytes) and all its restores are terminal. The oldest prunable unit goes first, with a `history_pruned` audit row.
+  - So a source referenced by a retained restore is never pruned without that restore, and nothing with bytes is ever pruned.
   - When the bound is reached and no unit is prunable, a new discard or restore refuses `backup_quota` (the UI offers to
     release backups).
 
@@ -372,14 +371,15 @@ challenge; the retry carries `approval`.
     and a fresh request, the same hunks are discarded again as a new operation (tested).
 - **Audit:** NEW actions, with no path, no hunk id and no content:
   - `worktree.discard_hunks` and `worktree.restore_backup`: `workspaceId`, `operationId`, `fileCount`, `hunkCount`, a
-    `phase` (`start`, `done`, `partial` or `reconciled`), the counts per state, `lostChangeCount`, `secretFindingCount`;
+    `phase` (`start`, `done`, `partial` or `reconciled`), the counts per state, `lostChangeCount`, `secretFindingCount`,
+    and on a `reconciled` row `sweptCount` (crash leftovers removed);
   - `worktree.release_backup`: `workspaceId`, `operationId`, `phase` (`start` for the intent, `done` for the outcome);
   - `history_pruned` for pruned tombstones.
 - **Errors:** handler codes only, with a closed reason enum from `@axis/protocol`. Messages are fixed.
 
 | Code | Reasons |
 |---|---|
-| `E_CONFLICT` | `head_moved`, `not_head`, `selection_stale`, `changed`, `not_hunk_discardable`, `unsupported_conversion`, `unsafe_path`, `filtered_path`, `symlink`, `alias`, `hard_link`, `truncated_hunk`, `run_active`, `backup_refused`, `backup_quota`, `backup_missing`, `backup_released`, `already_restored`, `not_applied`, `uncertain_needs_decision`, `operation_busy` |
+| `E_CONFLICT` | `head_moved`, `not_head`, `selection_stale`, `changed`, `not_hunk_discardable`, `unsupported_conversion`, `unsafe_path`, `filtered_path`, `symlink`, `alias`, `hard_link`, `not_owned`, `not_writable`, `truncated_hunk`, `run_active`, `backup_refused`, `backup_quota`, `backup_missing`, `backup_released`, `already_restored`, `not_applied`, `uncertain_needs_decision`, `operation_busy`, `workspace_not_ready`, `untrusted` (user text for each: `discard-handler.md` section 4) |
 | `E_NOT_FOUND` | `file_not_found`, `operation_not_found` |
 | `E_INVALID_ARGUMENT` | `no_hunks`, `bad_cursor` |
 | `E_UNAVAILABLE`, `E_CANCELLED`, `E_INTERNAL` | no reason |

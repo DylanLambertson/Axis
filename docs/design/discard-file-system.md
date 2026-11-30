@@ -20,6 +20,11 @@ read-only `admittedFs`. axis.files never gets the writable one.
 `observe` and `sweepTemps`. The writable file system and the call's descriptors stay inside, so the handler cannot reach
 them.
 
+**The callback's two functions are bound to its call.** `replace` takes only a file object this call's `intake` returned
+(frozen; a forged or copied one is refused). Every `intake` and `replace` the callback starts is tracked: once the
+callback returns, new calls are refused, and `withWorkspace` waits for the running ones before the handles are settled,
+so no write lands after it resolved, outside the caller's mutex.
+
 **A settle mid-call** (carried over from DC-4a): the writable file system registers each rename as a pending lookup, and
 that refuses once the call's settlement has begun. A settle starting between the broker's last check and its rename would
 answer `possibly_written` for a rename that never happened: wrong only in the safe direction. Nothing settles a call
@@ -49,6 +54,12 @@ A read-only FILE (mode 0444) in a writable directory is replaced with its mode k
 **Memory.** Intake reads at most a file's own size plus one byte (one byte more shows a file that grew while it was read)
 and copies the bytes out at their own length, so 200 small files hold their content, never 200 times the per-file
 bound.
+
+**Sizes before bytes.** Intake looks every file up first and hands the caller the sum of their sizes (`reserve`) before
+any byte is read: the caller checks its bounds there (the 16 MiB of one operation, the daemon-wide admission), so a
+refused call never holds the bytes. A file whose size changed between that lookup and its read is `changed`. The object
+intake returns is frozen and its `bytes` hands out a copy each time, so nothing outside can change the backup or the
+compare-and-swap base through it.
 
 **The owner rule.** A rename gives the file the temporary file's owner and group, so a file is replaced only when that
 changes neither:
@@ -107,7 +118,8 @@ DC-4a, then `.tmp`). `sweepTemps` removes them for one settled or ended operatio
 limits:
 - **Where:** only the directories of THAT operation's own journal paths, at most 200, each opened through the anchor with
   no link followed, on the root's own device AND with the root's own mount id (`mnt_id` in `/proc/self/fdinfo`), so
-  neither another file system nor a bind mount of the same one is entered. The paths are spelled through the one
+  neither another file system nor a bind mount of the same one is entered. A mount id that cannot be read (the root's or
+a directory's) sweeps nothing there: the check fails closed. The paths are spelled through the one
   `parentDir` function intake uses.
 - **How much:** at most 4,096 entries examined per directory, so a huge directory never stalls the settle.
 - **What it removes:** a file only when it meets every condition:
@@ -116,7 +128,10 @@ limits:
   - it is owned by the daemon;
   - it is within the per-file bound;
   - it is older than 60 seconds (a grace against a live temporary file of a writer that does not hold the mutex).
-- **What it reports:** the count, for the settle's outcome row (`sweptCount`). No path is recorded.
+- **What it reports:** the count of files it REMOVED, for the closing row (`sweptCount`), or that it could not run
+  (`sweepFailed`). No path is recorded.
+- **The grace** is lowered to 0 only by the discard handler sweeping the operation it has just ended, under the project
+  mutex: every leftover there is its own (`discard-handler.md` section 1, step 10).
 
 Not swept: leftovers outside a discard's directories (a composer write killed mid-write), and a leftover past the first
 4,096 entries of its directory. They stay visible as untracked files (RR-103). Residual: an entry is checked and then

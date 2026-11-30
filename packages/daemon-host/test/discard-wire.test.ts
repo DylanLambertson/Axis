@@ -24,7 +24,7 @@ const METHODS = ["discardHunks", "restoreBackup", "releaseBackup", "discardOpera
 const WIRE = [DISCARD_HUNKS_REASONS, RESTORE_BACKUP_REASONS, RELEASE_BACKUP_REASONS, DISCARD_OPERATIONS_REASONS, DISCARD_OPERATION_REASONS];
 const wireReasons = new Set(WIRE.flatMap((t) => Object.values(t).flat() as string[]));
 /** Wire reasons no core reason produces: DC-4e's and DC-4f's handlers answer them from the review, the path adapter, the scanner and the runs. */
-const HANDLER_ONLY = ["head_moved", "not_head", "selection_stale", "not_hunk_discardable", "unsupported_conversion", "unsafe_path", "filtered_path", "symlink", "alias", "hard_link", "truncated_hunk", "run_active", "backup_refused", "no_hunks"];
+const HANDLER_ONLY = ["head_moved", "not_head", "selection_stale", "not_hunk_discardable", "unsupported_conversion", "unsafe_path", "filtered_path", "symlink", "alias", "hard_link", "not_owned", "not_writable", "truncated_hunk", "run_active", "backup_refused", "no_hunks"];
 
 test("every core reason maps to exactly one wire answer, and every wire reason is the core's or a named handler's", () => {
   for (const r of CORE_REASONS) {

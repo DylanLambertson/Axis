@@ -72,7 +72,12 @@ export type ReplaceOutcome =
 
 /** What the discard handler gets inside one admitted workspace: nothing else. */
 export interface DiscardWorkspace {
-  intake(paths: readonly string[]): Promise<IntakeFile[]>;
+  /**
+   * Reads the files. `reserve`, when given, is called with the sum of their sizes after one lookup each and BEFORE any
+   * byte is read; it may throw (the operation's byte bound, the daemon-wide admission), and then nothing is read. A file
+   * whose size changed between that lookup and its read is `changed`.
+   */
+  intake(paths: readonly string[], reserve?: (totalBytes: number) => void): Promise<IntakeFile[]>;
   replace(file: IntakeFile, data: Uint8Array): Promise<ReplaceOutcome>;
 }
 
@@ -87,8 +92,12 @@ export interface DiscardCall {
 
 const DEFAULT_IDS = (): { uid: number; gid: number } => ({ uid: process.geteuid?.() ?? -1, gid: process.getgid?.() ?? -1 });
 const DEFAULT_WRITABLE = (p: string): Promise<boolean> => access(p, constants.W_OK | constants.X_OK).then(() => true, () => false);
-const DEFAULT_MOUNT_ID = (fd: number): Promise<string | undefined> =>
-  readFile(`/proc/self/fdinfo/${fd}`, "utf8").then((t) => /^mnt_id:\s*(\d+)$/m.exec(t)?.[1], () => undefined);
+/** The `mnt_id` line of a `/proc/self/fdinfo/<n>` text, or undefined for anything else (fail closed). */
+export function parseMountId(text: string): string | undefined {
+  return /^mnt_id:\s*(\d+)$/m.exec(text)?.[1];
+}
+/** The mount id of an open descriptor, read from the kernel; undefined when it cannot be read. */
+export const readMountId = (fd: number): Promise<string | undefined> => readFile(`/proc/self/fdinfo/${fd}`, "utf8").then(parseMountId, () => undefined);
 
 /**
  * The owner rule (section 2 of the note): a file is replaced only when the rename keeps its owner and group. The temporary
@@ -177,7 +186,18 @@ export function createDiscardFs(deps: DiscardFsDeps) {
   }
 
   /** Reads one selected file under every intake rule; never more than its own size plus one byte is read or kept. */
-  async function readOne(call: DiscardCall, path: string): Promise<IntakeFile> {
+  /** One lookup through the anchor, no link followed: the size the file has now (bounded by the per-file limit). */
+  async function sizeOf(call: DiscardCall, path: string): Promise<number> {
+    const t = await resolveTarget(call.deps, ROOT_ID, path, "read");
+    if (t.protected?.gitDir === true) return refuse("unsafe_path");
+    if (t.realSegments.join("/") !== t.segments.join("/")) return refuse("symlink");
+    const size = t.before?.size;
+    if (t.before?.kind !== "file" || size === undefined) return refuse("changed");
+    if (size > max) return refuse("too_large");
+    return size;
+  }
+
+  async function readOne(call: DiscardCall, path: string, planned: number): Promise<IntakeFile> {
     const t = await resolveTarget(call.deps, ROOT_ID, path, "read");
     if (t.protected?.gitDir === true) return refuse("unsafe_path");
     // A link anywhere in the path: the real segments differ from the requested ones.
@@ -187,6 +207,7 @@ export function createDiscardFs(deps: DiscardFsDeps) {
       if (o.stat.kind !== "file") return refuse("changed");
       if (o.stat.nlink !== 1) return refuse("hard_link");
       if (o.stat.size > max) return refuse("too_large");
+      if (o.stat.size !== planned) return refuse("changed"); // not the size the reservation was made for
       const parent = await parentOf(call, path);
       try {
         if (!(await writable(parent.fdPath))) return refuse("not_writable");
@@ -198,19 +219,31 @@ export function createDiscardFs(deps: DiscardFsDeps) {
       const read = await o.file.read(o.stat.size + 1);
       const last = await o.file.stat();
       if (last.id !== o.stat.id || last.size !== o.stat.size || last.mtime !== o.stat.mtime || read.length !== last.size || last.nlink !== 1) return refuse("changed");
-      const bytes = new Uint8Array(read); // a copy of its own length: never a view of a larger buffer
-      return { path, bytes, digest: contentDigest(bytes), id: last.id };
+      // A copy of its own length (never a view of a larger buffer), private to this object: `bytes` hands out a copy, so the
+      // backup, the digest and the compare-and-swap base cannot be changed through the object intake returned.
+      const own = new Uint8Array(read);
+      const digest = contentDigest(own);
+      return Object.freeze({ path, digest, id: last.id, get bytes(): Uint8Array {
+        return own.slice();
+      } });
     } finally {
       await o.file.close().catch(() => undefined);
     }
   }
 
-  async function intake(call: DiscardCall, paths: readonly string[]): Promise<IntakeFile[]> {
-    const out: IntakeFile[] = [];
-    const seen = new Set<string>();
+  async function intake(call: DiscardCall, paths: readonly string[], reserve?: (totalBytes: number) => void): Promise<IntakeFile[]> {
+    // The sizes first, one lookup each, and the caller's reservation of their sum before any byte is read.
+    const sizes: number[] = [];
     for (const path of paths) {
       if (call.signal.aborted) return refuse("unavailable");
-      const f = await readOne(call, path).catch((e: unknown) => refuse(reasonOf(e)));
+      sizes.push(await sizeOf(call, path).catch((e: unknown) => refuse(reasonOf(e))));
+    }
+    reserve?.(sizes.reduce((n, s) => n + s, 0));
+    const out: IntakeFile[] = [];
+    const seen = new Set<string>();
+    for (const [i, path] of paths.entries()) {
+      if (call.signal.aborted) return refuse("unavailable");
+      const f = await readOne(call, path, sizes[i] as number).catch((e: unknown) => refuse(reasonOf(e)));
       if (seen.has(f.id)) return refuse("alias"); // two selections on one dev:ino
       seen.add(f.id);
       out.push(f);
@@ -262,14 +295,49 @@ export function createDiscardFs(deps: DiscardFsDeps) {
     }
   }
 
-  const innerApi: DiscardInner = { withCall, max, ids, now: deps.now ?? Date.now, mountId: deps.mountId ?? DEFAULT_MOUNT_ID };
+  const innerApi: DiscardInner = { withCall, max, ids, now: deps.now ?? Date.now, mountId: deps.mountId ?? readMountId };
   return {
-    /** One admitted workspace: the callback gets `intake` and `replace`, nothing else. */
+    /**
+     * One admitted workspace: the callback gets `intake` and `replace`, nothing else. `replace` takes only a file object
+     * this call's `intake` returned (frozen); anything else is refused. Every `intake` and `replace` the callback starts is
+     * tracked: once the callback returns, new calls are refused, and the call waits for the ones still running before
+     * the workspace's handles are settled, so no write can land after `withWorkspace` resolved (outside the caller's mutex).
+     */
     withWorkspace<T>(workspaceId: string, signal: AbortSignal, work: (w: DiscardWorkspace) => Promise<T>): Promise<T> {
-      return withCall(workspaceId, signal, (call) => work({ intake: (paths) => intake(call, paths), replace: (file, data) => replace(call, file, data) }));
+      return withCall(workspaceId, signal, async (call) => {
+        const produced = new WeakSet<IntakeFile>();
+        const running = new Set<Promise<unknown>>();
+        let open = true;
+        const ended = (): Promise<never> => Promise.reject(new DiscardFsRefusal("unavailable"));
+        const track = <R>(p: Promise<R>): Promise<R> => {
+          running.add(p);
+          void p.then(() => running.delete(p), () => running.delete(p));
+          return p;
+        };
+        const w: DiscardWorkspace = Object.freeze({
+          intake: (paths: readonly string[], reserve?: (totalBytes: number) => void) =>
+            open
+              ? track(intake(call, paths, reserve).then((files) => {
+                  for (const f of files) produced.add(f); // each already frozen, its bytes handed out as copies
+                  return files;
+                }))
+              : ended(),
+          replace: (file: IntakeFile, data: Uint8Array) => (open && produced.has(file) ? track(replace(call, file, data)) : ended()),
+        });
+        try {
+          return await work(w);
+        } finally {
+          open = false;
+          while (running.size > 0) await Promise.allSettled([...running]);
+        }
+      });
     },
     observe: createObserveIn(innerApi),
-    sweepTemps: (workspaceId: string, paths: readonly string[], signal: AbortSignal): Promise<number> => sweepIn(innerApi, workspaceId, paths, signal),
+    /**
+     * The sweep of one ended operation's directories. `graceMs` (default 60 s) is lowered only by the handler that just
+     * ended that operation under the project mutex: the leftovers there are its own.
+     */
+    sweepTemps: (workspaceId: string, paths: readonly string[], signal: AbortSignal, o: { readonly graceMs?: number } = {}): Promise<number> => sweepIn(innerApi, workspaceId, paths, signal, o.graceMs),
   };
 }
 

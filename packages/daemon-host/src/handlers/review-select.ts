@@ -43,7 +43,7 @@ export interface ResolvedSelection {
  * method's reasons (`mapRefusal` with its schema). A request cancelled while the round was read answers `E_CANCELLED`.
  */
 export async function resolveSelection(
-  deps: Pick<ReviewHandlerDeps, "review" | "journal">,
+  deps: { readonly review: ReviewHandlerDeps["review"]; readonly journal: Pick<ReviewHandlerDeps["journal"], "getWorkspace"> },
   context: HandlerContext,
   request: { readonly workspaceId: string; readonly head: string; readonly selection: readonly SelectionItem[] },
   refuse: (e: unknown) => never,
