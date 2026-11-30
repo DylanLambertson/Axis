@@ -71,5 +71,12 @@ const M = [
   ["o", "more than 200 parents visited", ".slice(0, MAX_SWEEP_PARENTS)", ""],
   ["o", "another mount swept", "|| (await inner.mountId(fd)) !== rootMount)", ")"],
   ["o", "a cancelled sweep going on", "if (signal.aborted)\n                break;", ""],
+  ["d", "a forged file replaced", "open && produced.has(file) ? track(replace(call, file, data))", "open ? track(replace(call, file, data))"],
+  ["d", "the calls still running not awaited", "while (running.size > 0)\n                        await Promise.allSettled([...running]);", ""],
+  ["d", "a constant mount id", "export const readMountId = (fd) => readFile(`/proc/self/fdinfo/${fd}`, \"utf8\").then(parseMountId, () => undefined);", "export const readMountId = (fd) => Promise.resolve(\"1\");"],
+  ["d", "a mount id read leniently", "return /^mnt_id:\\s*(\\d+)$/m.exec(text)?.[1];", "return /mnt_id:\\s*(\\S+)/m.exec(text)?.[1];"],
+  ["o", "another device swept", "|| devOf(open.stat.id) !== rootDev ||", "||"],
+  ["o", "an unreadable root mount id read as any", "|| rootMount === undefined)", ")"],
+  ["d", "an intake after the callback returned", "intake: (paths) => open\n", "intake: (paths) => true\n"],
 ];
 runMutants({ root, files: F, tests: T, mutants: M, timeoutMs: 900_000 });

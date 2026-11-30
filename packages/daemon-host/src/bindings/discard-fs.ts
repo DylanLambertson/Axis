@@ -87,8 +87,12 @@ export interface DiscardCall {
 
 const DEFAULT_IDS = (): { uid: number; gid: number } => ({ uid: process.geteuid?.() ?? -1, gid: process.getgid?.() ?? -1 });
 const DEFAULT_WRITABLE = (p: string): Promise<boolean> => access(p, constants.W_OK | constants.X_OK).then(() => true, () => false);
-const DEFAULT_MOUNT_ID = (fd: number): Promise<string | undefined> =>
-  readFile(`/proc/self/fdinfo/${fd}`, "utf8").then((t) => /^mnt_id:\s*(\d+)$/m.exec(t)?.[1], () => undefined);
+/** The `mnt_id` line of a `/proc/self/fdinfo/<n>` text, or undefined for anything else (fail closed). */
+export function parseMountId(text: string): string | undefined {
+  return /^mnt_id:\s*(\d+)$/m.exec(text)?.[1];
+}
+/** The mount id of an open descriptor, read from the kernel; undefined when it cannot be read. */
+export const readMountId = (fd: number): Promise<string | undefined> => readFile(`/proc/self/fdinfo/${fd}`, "utf8").then(parseMountId, () => undefined);
 
 /**
  * The owner rule (section 2 of the note): a file is replaced only when the rename keeps its owner and group. The temporary
@@ -262,11 +266,43 @@ export function createDiscardFs(deps: DiscardFsDeps) {
     }
   }
 
-  const innerApi: DiscardInner = { withCall, max, ids, now: deps.now ?? Date.now, mountId: deps.mountId ?? DEFAULT_MOUNT_ID };
+  const innerApi: DiscardInner = { withCall, max, ids, now: deps.now ?? Date.now, mountId: deps.mountId ?? readMountId };
   return {
-    /** One admitted workspace: the callback gets `intake` and `replace`, nothing else. */
+    /**
+     * One admitted workspace: the callback gets `intake` and `replace`, nothing else. `replace` takes only a file object
+     * this call's `intake` returned (frozen); anything else is refused. Every `intake` and `replace` the callback starts is
+     * tracked: once the callback returns, new calls are refused, and the call waits for the ones still running before
+     * the workspace's handles are settled, so no write can land after `withWorkspace` resolved (outside the caller's mutex).
+     */
     withWorkspace<T>(workspaceId: string, signal: AbortSignal, work: (w: DiscardWorkspace) => Promise<T>): Promise<T> {
-      return withCall(workspaceId, signal, (call) => work({ intake: (paths) => intake(call, paths), replace: (file, data) => replace(call, file, data) }));
+      return withCall(workspaceId, signal, async (call) => {
+        const produced = new WeakSet<IntakeFile>();
+        const running = new Set<Promise<unknown>>();
+        let open = true;
+        const ended = (): Promise<never> => Promise.reject(new DiscardFsRefusal("unavailable"));
+        const track = <R>(p: Promise<R>): Promise<R> => {
+          running.add(p);
+          void p.then(() => running.delete(p), () => running.delete(p));
+          return p;
+        };
+        const w: DiscardWorkspace = Object.freeze({
+          intake: (paths: readonly string[]) =>
+            open
+              ? track(intake(call, paths).then((files) => files.map((f) => {
+                  const frozen = Object.freeze({ ...f });
+                  produced.add(frozen);
+                  return frozen;
+                })))
+              : ended(),
+          replace: (file: IntakeFile, data: Uint8Array) => (open && produced.has(file) ? track(replace(call, file, data)) : ended()),
+        });
+        try {
+          return await work(w);
+        } finally {
+          open = false;
+          while (running.size > 0) await Promise.allSettled([...running]);
+        }
+      });
     },
     observe: createObserveIn(innerApi),
     sweepTemps: (workspaceId: string, paths: readonly string[], signal: AbortSignal): Promise<number> => sweepIn(innerApi, workspaceId, paths, signal),
