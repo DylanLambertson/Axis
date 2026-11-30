@@ -54,8 +54,9 @@ export function runMutants({ root, files, tests, mutants, timeoutMs = 300_000, n
         continue;
       }
       writeFileSync(files[f], froms.reduce((text, a, i) => text.replace(a, tos[i]), orig[f]));
-      // A mutant that does not parse would fail every test by failing to load, and look killed: it is an ERROR.
-      const parses = spawnSync(process.execPath, ["--check", files[f]], { encoding: "utf8" });
+      // A mutant that does not parse would fail every test by failing to load, and look killed: it is an ERROR. Only JavaScript is
+      // checked (`node --check` cannot parse another language; a mutated C text, for one, is read as text by its tests).
+      const parses = /\.(c|m)?js$/.test(files[f]) ? spawnSync(process.execPath, ["--check", files[f]], { encoding: "utf8" }) : { status: 0 };
       if (parses.status !== 0) {
         writeFileSync(files[f], orig[f]);
         console.log(`ERROR   ${name} (the mutant does not parse)`);
