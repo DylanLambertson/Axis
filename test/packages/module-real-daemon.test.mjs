@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+// OS-3.2b: a module's calls on the REAL daemon host, through the product's chain (module-real-daemon-rig.mjs):
+// - per-call cancel: more than 64 cancels, each one cancel frame on the wire, sent before the module's rejection; the slot
+//   is free at once (a full burst right after is served); the daemon's late answers are expected, not dropped strays (the
+//   connection stays the same one and keeps serving);
+// - Busy: a module's 5th call (the core's cap of 4) and the 17th call on the connection (the daemon's 16, across modules)
+//   are the closed Busy text, with no daemon text; nothing is sent for either;
+// - the files module's tree on the daemon: its folder and file, and a new folder cancels the old listing on the wire;
+// - another workspace: the module names any workspace and the daemon decides by its own checks (RR-112: the manifest names
+//   pairs, not workspaces; the renderer is no boundary): another project's workspace is served, an unknown one is the
+//   daemon's E_NOT_FOUND (the closed "gone" text), and the target reaches the wire as the module sent it.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { TestClient } from "../../packages/daemon-host/dist/testing/test-client.js";
+import { createGitFixture, gitSkipReason } from "../../packages/daemon-host/dist/testing/git-fixture.js";
+import { createWorkspace, disposeHosts, registerProject, startHost, trustWindow } from "../../packages/daemon-host/dist/testing/slice-helpers.js";
+import { TEXT, failureText } from "../../packages/module-files/dist/src/text.js";
+import { TreeController } from "../../packages/module-files/dist/src/treeState.js";
+import { answersFor, cancels, chain, requests, until } from "./module-real-daemon-rig.mjs";
+
+const code = (p) => p.then(() => "ok", (e) => e.code);
+
+test("per-call cancel, Busy, the files module and another workspace, on the real daemon host", { skip: gitSkipReason(), timeout: 240_000 }, async (t) => {
+  const fx = createGitFixture();
+  const other = createGitFixture();
+  try {
+    const h = await startHost(fx);
+    await h.ready;
+    trustWindow(h.sup);
+    const projectA = await registerProject(h.sup, fx.repo);
+    const projectB = await registerProject(h.sup, other.repo);
+    const admin = await TestClient.open(h.sup);
+    const wsA = await createWorkspace(admin, projectA, "view");
+    const wsB = await createWorkspace(admin, projectB, "elsewhere");
+    const c = await chain(h.sup, { count: 5 });
+    const w = c.wire();
+    const [ctx] = c.contexts;
+    // The cancel and Busy cases call axis.projects list: the files service has budgets of its own (8 calls a project, held
+    // until a cancelled read ends: E_UNAVAILABLE "budget"), which would hide the connection's 16.
+    const list = (x, signal) => x.daemon.request("axis.projects/1", "list", {}, signal === undefined ? undefined : { signal });
+
+    await t.test("more than 64 cancels: one cancel frame each, sent before the rejection; late answers expected; the slot free at once", async () => {
+      const ids = [];
+      const order = [];
+      for (let batch = 0; batch < 20; batch++) {
+        const calls = c.contexts.slice(0, 4).flatMap((x) => [0, 1, 2, 3].map(() => {
+          const ac = new AbortController();
+          const p = list(x, ac.signal);
+          const id = requests(w).at(-1).id;
+          ids.push(id);
+          return { ac, id, p: p.then(() => "ok", (e) => { order.push(cancels(w).includes(id)); return e.code; }) };
+        }));
+        for (const call of calls) call.ac.abort();
+        // This side's slots are free at once: a full burst of 16 right after the aborts is all sent. The daemon holds its
+        // own slot for a cancelled call until its handler ends, so it may answer some of the burst E_BACKPRESSURE itself.
+        if (batch === 0) {
+          const mark = requests(w).length;
+          const burst = c.contexts.slice(0, 4).flatMap((x) => [0, 1, 2, 3].map(() => code(list(x))));
+          assert.equal(requests(w).length - mark, 16, "16 sent right after 16 cancels: no slot held on this side");
+          const burstIds = requests(w).slice(mark).map((m) => m.id);
+          assert.deepEqual(await Promise.all(calls.map((x) => x.p)), new Array(16).fill("E_CANCELLED"));
+          const got = await Promise.all(burst);
+          got.forEach((g, i) => assert.ok(g === "ok" || (g === "E_BACKPRESSURE" && w.received.some((m) => m?.id === burstIds[i] && m.ok === false && m.error?.code === "E_BACKPRESSURE")), `${g}: ok, or the daemon's own busy answer`));
+        } else {
+          assert.deepEqual(await Promise.all(calls.map((x) => x.p)), new Array(16).fill("E_CANCELLED"));
+        }
+        // Each batch's late answers arrive before the next batch (while 64 are still expected a new call is busy by design;
+        // the port client's unit tests cover a burst that outruns the answers).
+        await until(() => calls.every((x) => answersFor(w, x.id) >= 1), 10_000, "the batch's late answers");
+        // Paced under the daemon's flood guard (100 messages a second, a burst of 200; past 50 violations it closes the
+        // connection): each batch is 32 messages (16 requests, 16 cancels).
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      assert.equal(ids.length, 320);
+      assert.ok(order.every(Boolean), "each cancel frame was on the wire when the module saw E_CANCELLED");
+      const sent = cancels(w);
+      assert.deepEqual(sent.filter((id) => ids.includes(id)).sort(), [...ids].sort(), "exactly one cancel frame per cancelled call");
+      await until(() => ids.every((id) => answersFor(w, id) >= 1), 20_000, "the daemon's late answers");
+      assert.ok(ids.every((id) => answersFor(w, id) === 1), "the daemon answers each cancelled call once");
+      assert.equal(c.wires.length, 1, "the same connection throughout: no late answer counted as a stray");
+      const again = c.contexts.slice(0, 4).flatMap((x) => [0, 1, 2, 3].map(() => code(list(x))));
+      assert.deepEqual(await Promise.all(again), new Array(16).fill("ok"), "once the daemon has ended them, a full burst is served");
+    });
+
+    await t.test("Busy: a module's 5th call and the connection's 17th are the closed Busy text; nothing is sent for them", async () => {
+      const before = requests(w).length;
+      const own = [0, 1, 2, 3, 4].map(() => list(ctx).then(() => "ok", (e) => e));
+      const fifth = await own[4];
+      assert.equal(fifth.code, "E_BACKPRESSURE");
+      assert.equal(failureText(fifth), TEXT.busy);
+      assert.equal(requests(w).length - before, 4, "the 5th was refused by the core, not sent");
+      await Promise.all(own);
+      const mark = requests(w).length;
+      const burst = c.contexts.flatMap((x) => [0, 1, 2, 3].map(() => list(x).then(() => "ok", (e) => e)));
+      const got = await Promise.all(burst);
+      assert.equal(requests(w).length - mark, 16, "16 reach the daemon");
+      assert.deepEqual(got.map((g) => (g === "ok" ? "ok" : g.code)), [...new Array(16).fill("ok"), ...new Array(4).fill("E_BACKPRESSURE")]);
+      for (const g of got.slice(16)) assert.equal(failureText(g), TEXT.busy, "the closed text, no daemon text");
+    });
+
+    await t.test("the files module's tree on the daemon: a folder, a file, and a new folder cancels the old listing on the wire", async () => {
+      const states = [];
+      const tree = new TreeController(ctx, wsA.id, (s) => states.push(s));
+      tree.go("");
+      await until(() => tree.state.listing.kind === "ready", 10_000, "the listing");
+      const readme = tree.state.listing.entries.find((e) => e.name === "README.txt");
+      assert.ok(readme !== undefined);
+      tree.open(readme);
+      await until(() => tree.state.shown.kind !== "loading" && tree.state.shown.kind !== "none", 10_000, "the file");
+      assert.equal(tree.state.shown.kind, "text");
+      const mark = requests(w).length;
+      tree.go("");
+      const first = requests(w).at(-1).id;
+      tree.go("");
+      assert.equal(requests(w).length - mark, 2);
+      assert.deepEqual(cancels(w).filter((id) => id === first), [first], "the old listing's one cancel frame");
+      await until(() => tree.state.listing.kind === "ready", 10_000, "the new listing");
+      tree.dispose();
+    });
+
+    await t.test("another workspace: the daemon decides; another project's is served, an unknown one is gone, the target is sent as is", async () => {
+      const page = await ctx.daemon.request("axis.files/1", "list", { target: { workspaceId: wsB.id }, path: "" });
+      assert.ok(page.entries.some((e) => e.name === "README.txt"), "a workspace of another project is the daemon's to serve");
+      assert.deepEqual(requests(w).at(-1).payload.target, { workspaceId: wsB.id }, "sent as the module named it");
+      const unknown = "ws_00000000000000000000000000000000";
+      const gone = await ctx.daemon.request("axis.files/1", "list", { target: { workspaceId: unknown }, path: "" }).then(() => undefined, (e) => e);
+      assert.equal(gone?.code, "E_NOT_FOUND", "the daemon's own refusal");
+      assert.equal(requests(w).at(-1).payload.target.workspaceId, unknown, "the client did not decide it");
+      assert.equal(failureText(gone), TEXT.gone);
+    });
+    c.dispose();
+  } finally {
+    await disposeHosts();
+    fx.cleanup();
+    other.cleanup();
+  }
+});
