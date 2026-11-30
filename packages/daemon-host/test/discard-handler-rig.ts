@@ -73,6 +73,9 @@ export interface HandlerKnobs {
   onUsage?: () => void;
   /** The handlers' end deadline (sweep and observations). */
   endDeadlineMs?: number;
+  /** Live settlement's sweep, around the file system's own, and its observation timeout. */
+  settlementSweep?: (real: DiscardHandlerDeps["sweepTemps"], ...a: Parameters<DiscardHandlerDeps["sweepTemps"]>) => Promise<number>;
+  settlementTimeoutMs?: number;
   /** The broker file system the discard's file system uses (hooks), and its clock for the sweep's grace. */
   brokerFs?: import("../src/bindings/files-fs.js").BrokerFs;
   fsNow?: () => number;
@@ -97,7 +100,11 @@ export async function openHandlerRig(spec: RigSpec, knobs: HandlerKnobs = {}) {
   const release = createDiscardRelease({ journal, audit: { append: (e) => log.append(e) }, tx: journalTx(db), store });
   const dfs = createDiscardFs({ journal, limit: new FilesCallLimit(), platform: "linux", maxFileBytes: FILE_BYTES, ...(knobs.brokerFs === undefined ? {} : { fs: knobs.brokerFs }), ...(knobs.fsNow === undefined ? {} : { now: knobs.fsNow }) });
   const observe = dfs.observe;
-  const settlement = createDiscardSettlement({ journal, store, core: rawCore, release, observe, sweepTemps: dfs.sweepTemps });
+  const settlement = createDiscardSettlement({
+    journal, store, core: rawCore, release, observe,
+    sweepTemps: knobs.settlementSweep === undefined ? dfs.sweepTemps : (...a) => (knobs.settlementSweep as NonNullable<typeof knobs.settlementSweep>)(dfs.sweepTemps, ...a),
+    ...(knobs.settlementTimeoutMs === undefined ? {} : { observeTimeoutMs: knobs.settlementTimeoutMs }),
+  });
   const running = createRunningRegistry();
   const home = join(spec.root, "home");
   if (!existsSync(home)) mkdirSync(home);

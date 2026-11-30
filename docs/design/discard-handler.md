@@ -110,8 +110,9 @@ point, the ticket spent as `beginRestore`'s first statement and T1/T4 inside its
   was within it).
 - **What it holds, bounded before any read:** the files it reads and the backups it will read and hold while it writes
   (their journal sizes), each within the operation's 16 MiB (`backup_quota`), both admitted against the daemon-wide
-  admission (`E_UNAVAILABLE`), which the restore keeps to the end of the call. The reply's shape is checked before any
-  effect, as the discard's is.
+  admission (`E_UNAVAILABLE`), which the restore keeps to the end of the call. So one restore can take the whole 32 MiB
+  admission (16 MiB of files and 16 MiB of backups), and a discard at most 16 MiB of it: no call holds more than twice
+  the per-operation bound. The reply's shape is checked before any effect, as the discard's is.
 - **A file that already holds its original text** (a discard's `uncertain` consistent with `before`, or a
   `restore_uncertain` consistent with `after`, where the restore landed) can never become `restored`: its bytes are not
   the discarded version, so every retry answers `changed`. That is spec-conformant and safe. OS-15 must read

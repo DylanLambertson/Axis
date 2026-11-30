@@ -132,9 +132,12 @@ a directory's) sweeps nothing there: the check fails closed. The paths are spell
   (`sweepLeft`, when any), for the closing row, or that it could not run (`sweepFailed`). No path is recorded. It checks
   its signal before each directory and each entry; a handler's sweep cut off by its deadline is aborted and awaited
   (bounded once more) before the mutex is released.
-- **The retry:** what a handler's sweep could not remove, or a sweep that could not run, is retried at that workspace's
-  next live settlement (under the mutex, no grace, bounded by the observation timeout; at most 64 workspaces and 200
-  paths each), in this process only. A leftover whose removal fails every time and survives a restart is a documented
+- **The retry:** what a handler's sweep could not remove, or a sweep that could not run (not one the workspace call
+  itself refused), is retried at that workspace's next live settlement, under the mutex, with no grace. It is raced
+  against the observation timeout: past it, aborted and awaited at most that long again, then left for the next
+  settlement, so a hung file system never holds the project mutex. At most 64 workspaces and 200 paths each: an entry
+  for a workspace no longer READY (finalised, removing, unknown) is dropped at its retry and when the cap is reached,
+  and then the oldest entry makes room; a new entry is never refused. In this process only. A leftover whose removal fails every time and survives a restart is a documented
   residual (RR-103 class): a restart does not retry it; it stays visible as an untracked file.
 - **The grace** is lowered to 0 only under the project mutex: by the discard or restore handler sweeping the operation
   it has just ended, and by live settlement's retry. The invariant that makes that safe: every writer of `.axis-swap-*`
