@@ -52,19 +52,40 @@ export interface RendererIpcDeps<P, E extends RendererIpcEvent> {
   readonly parsers?: RendererIpcParsers;
   /** OS-3b: main's project actions; the window id is main's own (from the sender check). */
   readonly projects?: { act(codeWindowId: number, request: unknown): Promise<unknown> };
-  readonly onEvent?: (event: RendererIpcEventName, channel: string, reason?: string) => void;
+  /** `count`: for a coalesced connect refusal, how many refusals the line stands for (OS-3.2b). */
+  readonly onEvent?: (event: RendererIpcEventName, channel: string, reason?: string, count?: number) => void;
+  /** Monotonic milliseconds, for coalescing the refusal log (default `performance.now`). */
+  readonly now?: () => number;
 }
+
+/** A refused connect is logged at most once a second per window and reason, with the count since the last line (OS-3.2b). */
+export const REFUSAL_LOG_INTERVAL_MS = 1000;
 
 /** Refusals that get no answer: the sender learns nothing (as the Code OSS overlay). */
 const SILENT = new Set(["bad_nonce", "destroyed"]);
 
 export function registerRendererIpc<P, E extends RendererIpcEvent>(deps: RendererIpcDeps<P, E>): void {
-  const emit = (event: RendererIpcEventName, channel: string, reason?: string): void => {
+  const emit = (event: RendererIpcEventName, channel: string, reason?: string, count?: number): void => {
     try {
-      deps.onEvent?.(event, channel, reason);
+      deps.onEvent?.(event, channel, reason, count);
     } catch {
       // an observer changes nothing
     }
+  };
+  // The connect refusal log, coalesced: a page that loops (or a hostile one) costs one line a second per window and reason.
+  const now = deps.now ?? (() => performance.now());
+  const refusalLog = new Map<string, { at: number; pending: number }>();
+  const logRefusal = (windowId: number, reason: string): void => {
+    const key = `${windowId}:${reason}`;
+    const t = now();
+    const entry = refusalLog.get(key) ?? { at: -Infinity, pending: 0 };
+    entry.pending++;
+    if (t - entry.at >= REFUSAL_LOG_INTERVAL_MS) {
+      emit("refused", IPC_CHANNELS.connect, reason, entry.pending);
+      entry.at = t;
+      entry.pending = 0;
+    }
+    refusalLog.set(key, entry);
   };
   const parse: RendererIpcParsers = deps.parsers ?? { connect: parseConnect, projectAction: parseProjectAction, terminalPort: parseTerminalPort };
   interface Admitted {
@@ -104,7 +125,10 @@ export function registerRendererIpc<P, E extends RendererIpcEvent>(deps: Rendere
     }
   };
 
-  deps.registry.onClosed((id) => deps.broker.windowClosed(id));
+  deps.registry.onClosed((id) => {
+    deps.broker.windowClosed(id);
+    for (const key of [...refusalLog.keys()]) if (key.startsWith(`${id}:`)) refusalLog.delete(key);
+  });
 
   deps.ipcMain.on(IPC_CHANNELS.connect, (event, ...args) => {
     const admitted = admit(event, IPC_CHANNELS.connect);
@@ -130,7 +154,7 @@ export function registerRendererIpc<P, E extends RendererIpcEvent>(deps: Rendere
       }
       return emit("connected", IPC_CHANNELS.connect);
     }
-    emit("refused", IPC_CHANNELS.connect, out.reason);
+    logRefusal(admitted.id, out.reason);
     if (!SILENT.has(out.reason)) reply(admitted, IPC_REPLY_CHANNELS.connect, { nonce, error: out.reason });
   });
 
