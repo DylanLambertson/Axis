@@ -43,7 +43,9 @@ test("the six rows are served rules with the design's tier and trust mode, and n
   // axis.agents/1 and axis.agent-groups/1 PV-G2's, axis.pages/1 PV-Q1's, axis.integrations/1 and axis.net/1 PV-N1a's,
   // axis.tasks/1 PV-T1's, axis.terminals/1 DC-3a's until DC-3c, axis.files/1 DC-1a's until its PR 5b).
   const planned = ["axis.forge/", "axis.agents/", "axis.agent-groups/", "axis.integrations/", "axis.net/", "axis.pages/", "axis.tasks/", "axis.terminals/"];
-  assert.deepEqual(Object.keys(PLANNED_RULES).filter((k) => !planned.some((p) => k.startsWith(p))), []);
+  // axis.worktrees/1's discard methods are DC-4d's until DC-4f, by exact key: no other worktrees method may be planned.
+  const plannedKeys = ["discardHunks", "restoreBackup", "releaseBackup", "discardOperations", "discardOperation"].map((m) => `axis.worktrees/1.${m}`);
+  assert.deepEqual(Object.keys(PLANNED_RULES).filter((k) => !planned.some((p) => k.startsWith(p)) && !plannedKeys.includes(k)), []);
 });
 
 test("only a user is admitted: agent, daemon, missing and malformed actors are refused on every method (DMN-3)", () => {
