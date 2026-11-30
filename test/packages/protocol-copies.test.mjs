@@ -204,6 +204,7 @@ test("the closed-set refusal reasons of axis.git/1 and axis.review/1 are what th
   const NOT_ON_THE_WIRE = {
     not_a_commit: "diff has no `against` field",
     no_hunks: "no hunk API on the wire",
+    not_hunk_discardable: "a discardHunks reason of axis.worktrees/1 (DC-4e), from ReviewSession.discardPlan; not an axis.git or axis.review answer",
     too_large_to_review: "a SkippedFile reason, not a refusal",
     binary: "a per-file label (fileLevelReason), not a refusal",
     malformed: "a per-file label (fileLevelReason), not a refusal",

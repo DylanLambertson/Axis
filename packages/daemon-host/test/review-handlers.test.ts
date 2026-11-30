@@ -22,6 +22,7 @@ function fake(list: RoundFile[], seen: { hasCut: string[]; accepted: Array<[stri
         head: "a".repeat(40), branch: "axis/feat", files: list, skipped: [], skippedCount: 0,
         async hasCutLines(p) { seen.hasCut.push(p); return cut(p); },
         async readNewBlob() { throw new Error("not read in this test"); },
+        async discardPlan() { throw new Error("not planned in this test"); },
         async hunks() { throw new Error("not read in this test"); },
         acceptHunk() { throw new Error("not used in this test"); },
         accept(p, o) { seen.accepted.push([p, o.acceptTruncated]); },
