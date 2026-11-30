@@ -12,6 +12,7 @@ import { Frame } from "./frame/Frame.js";
 import { Gallery } from "./frame/Gallery.js";
 import { RouteScreen } from "./frame/Screens.js";
 import { useDaemon } from "./data/useDaemon.js";
+import { useRailShowsModules } from "./modules/railRule.js";
 import { MODULES } from "./modules.js";
 import { useModules } from "./modules/useModules.js";
 import type { ModuleEntry } from "@axis/shell-sdk";
@@ -27,8 +28,8 @@ export interface AppProps {
   /** The registry the window's key handler reads (main.tsx); a private one when absent. */
   readonly commands?: CommandRegistry;
   /**
-   * A daemon client: its status and snapshot replace `status` and `snapshot`. The production entry has none until the
-   * connect path (OS-3.2b); the development entry (dev-main.tsx) passes the fake daemon.
+   * A daemon client: its status and snapshot replace `status` and `snapshot`. The production entry passes the reconnecting
+   * client over main's port (OS-3.2b, renderer/data/bridge.ts); the development entry (dev-main.tsx) passes the fake daemon.
    */
   readonly client?: IAxisDaemonClient;
   /** A notice shown above every screen, such as the development entry's "sample data" line. */
@@ -64,6 +65,7 @@ export function App(props: AppProps) {
   const [route, setRoute] = useState<RouteId>(routeOf(props.initialHash, modules.routes));
   const daemon = useDaemon(props.client);
   const status = props.client === undefined ? props.status : daemon.status;
+  const railModules = useRailShowsModules(status?.kind, props.client !== undefined);
   const snapshot = props.client === undefined ? props.snapshot : daemon.snapshot;
   const screen = useMemo(
     () => screenStateOf({ status: status ?? { kind: "down" }, snapshot, secureStorage: props.secureStorage ?? "unknown" }),
@@ -145,7 +147,7 @@ export function App(props: AppProps) {
         notices={[...(props.banner === undefined ? [] : [props.banner]), ...(route === "states" ? [] : screen.notices)]}
         announcement={announcementOf(title, actions)}
         onNavigate={navigate}
-        moduleItems={modules.navItems}
+        moduleItems={railModules ? modules.navItems : []}
         palette={{ keys: chordKeys(PALETTE_CHORD, platform), aria: chordAria(PALETTE_CHORD, platform), onOpen: openPalette }}
         inert={paletteOpen}
       >

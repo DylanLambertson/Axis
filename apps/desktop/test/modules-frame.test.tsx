@@ -41,8 +41,11 @@ test("the router names only registered module routes, in exactly their form; any
 test("the rail item and the route table come from the manifest, titles cleaned and icons from the closed set", () => {
   assert.deepEqual(moduleNavItems(registration), [{ id: "m/sample/view", label: "Sample", icon: "▤" }]);
   assert.deepEqual([...routes.keys()], ["m/sample/view", "m/sample/ws"]);
-  const html = renderToStaticMarkup(<App initialHash="#/m/sample/view" isMac={false} modules={[sampleModule()]} />);
-  assert.match(html, /<span>Sample<\/span>/, "the module's nav item in the rail");
+  const fake = new AxisFakeDaemonClient(DEMO_SCENARIO);
+  const html = renderToStaticMarkup(<App initialHash="#/m/sample/view" isMac={false} modules={[sampleModule()]} client={fake} />);
+  fake.dispose();
+  assert.match(html, /<span>Sample<\/span>/, "the module's nav item in the rail, with a connected client");
+  assert.doesNotMatch(renderToStaticMarkup(<App initialHash="#/m/sample/view" isMac={false} modules={[sampleModule()]} />), /<span>Sample<\/span>/, "no client: no module item (OS-3.2b rail rule)");
   assert.match(html, /Sample view/, "the module route's title");
   assert.doesNotMatch(renderToStaticMarkup(<App initialHash="#/m/sample/view" isMac={false} />), /Sample view/, "without the module the hash is home");
 });

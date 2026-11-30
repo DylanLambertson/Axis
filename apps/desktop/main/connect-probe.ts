@@ -8,14 +8,45 @@
 
 export const CONNECT_MARKER = "AXIS_DESKTOP_CONNECT";
 
-/** Evaluated in the page's main world: one connect and the protocol's hello over the port it brings. */
+/**
+ * Page code shared by the probes that take a raw connect port (this one and tier4-probe.ts): while the probe's own connect
+ * waits, every MessagePort close in the page is held and counted (__axisBridgeClosed); `release(mine)` keeps the probe's port
+ * and lets every other held close happen.
+ */
+export const HOLD_BRIDGE_CLOSE = `if (window.__axisRealClose === undefined) {
+    const real = MessagePort.prototype.close;
+    window.__axisRealClose = real;
+    window.__axisHeld = new Set();
+    window.__axisBridgeClosed = 0;
+    MessagePort.prototype.close = function () {
+      if (window.__axisHold) { window.__axisHeld.add(this); window.__axisBridgeClosed++; return; }
+      return real.call(this);
+    };
+  }
+  window.__axisHold = true;
+  const release = (mine) => {
+    window.__axisHold = false;
+    for (const p of window.__axisHeld) if (p !== mine) window.__axisRealClose.call(p);
+    window.__axisHeld.clear();
+  };`;
+
+/**
+ * Evaluated in the page's main world: one connect and the protocol's hello over the port it brings. The production page
+ * connects by itself (OS-3.2b), and its bridge closes every connect port that is not its own (its listener runs first:
+ * Electron 45 calls a window's listeners in the order they were added, capture or not, measured). The probe is another
+ * script in the page: while its own connect waits it holds every MessagePort close (counting them in __axisBridgeClosed),
+ * keeps its own port open, and lets every other held close happen. So the smoke also shows the bridge closing a port that
+ * is not its own.
+ */
 export const pageConnect = (nonce: string, keep = false): string => `new Promise((res) => {
   const n = ${JSON.stringify(nonce)};
-  const t = setTimeout(() => res({ timeout: true }), 15000);
+  ${HOLD_BRIDGE_CLOSE}
+  const t = setTimeout(() => (release(undefined), res({ timeout: true })), 15000);
   addEventListener("message", (e) => {
     const d = e.data;
     if (!d || d.channel !== "axis:connectResult" || !d.data || d.data.nonce !== n) return;
     const port = e.ports[0];
+    release(port);
     if (!port) { clearTimeout(t); res({ error: d.data.error === undefined ? "no_port" : d.data.error }); return; }
     port.onmessage = (m) => {
       clearTimeout(t);
@@ -84,6 +115,12 @@ export async function runConnectProbe(deps: ConnectProbeDeps): Promise<Record<st
   };
   const loaded = (): Promise<void> => new Promise<void>((resolve) => void contents.once("did-finish-load", () => resolve()));
   r.daemonReady = await until(deps.daemonReady, 60_000);
+  // OS-3.2b: the production page connects by itself (on each load and each epoch end), and the daemon host limits connects per
+  // window (a burst of 5, then 1 every 6 s: daemon-host control/connect-limiter.ts). The page and this probe share the window,
+  // so the probe paces its own connects inside that budget instead of being closed unanswered.
+  const pace = (): Promise<void> => wait(6_500);
+  await until(() => deps.events().some((e) => e["kind"] === "ipc" && e["event"] === "connected"), 30_000);
+  await pace();
   // Review S2: a navigation that starts and is abandoned before it commits. The live document keeps its page, its old-epoch
   // connection must be closed by the daemon (window.gone), and it connects again in the new epoch.
   r.kept = await contents.executeJavaScript(pageConnect("kept", true));
@@ -95,12 +132,15 @@ export async function runConnectProbe(deps: ConnectProbeDeps): Promise<Record<st
   await stopped;
   await wait(300);
   r.keptAfter = await contents.executeJavaScript(PAGE_KEPT_PORT);
+  await pace();
   r.reRecorded = await contents.executeJavaScript(pageConnect("rerecorded"));
+  await pace();
   r.first = await contents.executeJavaScript(pageConnect("first"));
   await contents.executeJavaScript(PAGE_STALE_ON_PAGEHIDE);
   const reloaded = loaded();
   contents.reload();
   await reloaded;
+  await pace();
   r.afterReload = await contents.executeJavaScript(pageConnect("second"));
   r.closedChannels = await contents.executeJavaScript(PAGE_CLOSED_CHANNELS);
   // OS-3.2b: axis:openExternal is an invoke, answered through Electron's own reply. The OLD document asks for a link (main's link
@@ -126,7 +166,9 @@ export async function runConnectProbe(deps: ConnectProbeDeps): Promise<Record<st
   const again = loaded();
   contents.reload();
   await again;
+  await pace();
   r.afterCrash = await contents.executeJavaScript(pageConnect("third"));
+  r.bridgeClosed = await contents.executeJavaScript(`window.__axisBridgeClosed`);
   await wait(300);
   r.events = deps.events();
   return r;

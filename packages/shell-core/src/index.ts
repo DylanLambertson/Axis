@@ -19,6 +19,7 @@ export * from "./changes/axisOrderedChildren.js";
 export * from "./daemon/axisDaemonApi.js";
 export * from "./daemon/axisDaemonClient.js";
 export * from "./daemon/axisDaemonReconnect.js";
+export { AxisRendererPortClient, type IAxisRendererPort } from "./daemon/axisRendererPortClient.js";
 export * from "./daemon/axisDaemonReplies.js";
 export * from "./daemon/axisEventFrames.js";
 export * from "./daemon/axisEventSubscription.js";
