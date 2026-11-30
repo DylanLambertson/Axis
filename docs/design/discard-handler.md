@@ -105,7 +105,21 @@ point, the ticket spent as `beginRestore`'s first statement and T1/T4 inside its
   in its transaction with the same answers.
 - **The compare-and-swap:** the file's bytes, read once, must be the discard's after digest (section 10.2), else
   `changed`; those bytes are the replace's base. With `acceptUncertain`, an uncertain file is restored only when it
-  holds the discarded version.
+  holds the discarded version: the flag widens the STATES a restore accepts, never the bytes, so a user's edit after
+  the discard is never overwritten. A file now over the per-file bound answers `changed` too (the discard's own write
+  was within it).
+- **What it holds, bounded before any read:** the files it reads and the backups it will read and hold while it writes
+  (their journal sizes), each within the operation's 16 MiB (`backup_quota`), both admitted against the daemon-wide
+  admission (`E_UNAVAILABLE`), which the restore keeps to the end of the call. The reply's shape is checked before any
+  effect, as the discard's is.
+- **A file that already holds its original text** (a discard's `uncertain` consistent with `before`, or a
+  `restore_uncertain` consistent with `after`, where the restore landed) can never become `restored`: its bytes are not
+  the discarded version, so every retry answers `changed`. That is spec-conformant and safe. OS-15 must read
+  `consistentWith` and tell the user "this file already holds its original text", and must not offer a restore that
+  can only say `changed`.
+- **The audit rows** are the discard's keys for a restore operation: `operationId`, `workspaceId`, `phase`, `fileCount`,
+  `hunkCount`, `lostChangeCount`, the closing counts (`written`, ...) and the sweep's; no `secretFindingCount`. A
+  restore's `hunkCount` is its file count (the core's convention since DC-4c: a restore puts back whole files).
 - **Every blob before any file:** the backups are read and checked against the journal first. A missing or wrong one
   (`backup_missing`) touches no file, and the restore ends with its files `not_applied`.
 - **The crash matrix** (six points, restarted twice): the file is exactly the discarded or the restored version, the

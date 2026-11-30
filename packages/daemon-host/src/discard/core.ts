@@ -94,11 +94,12 @@ export interface RestoreIntent {
 }
 /**
  * What the sweep of an operation's directories did, for its closing row: the files it removed (a count, never an
- * attempt), or that it could not run. Absent: no sweep was made.
+ * attempt) and those it found but could not remove (`sweepLeft`, when any), or that it could not run. Absent: no sweep.
  */
-export type SweepOutcome = { readonly removed: number } | "failed";
+export type SweepOutcome = { readonly removed: number; readonly left?: number } | "failed";
+const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 const sweepPayload = (s: SweepOutcome | undefined): Record<string, number> =>
-  s === undefined ? {} : s === "failed" ? { sweepFailed: 1 } : Number.isSafeInteger(s.removed) && s.removed >= 0 ? { sweptCount: s.removed } : { sweepFailed: 1 };
+  s === undefined ? {} : s === "failed" || !count(s.removed) ? { sweepFailed: 1 } : { sweptCount: s.removed, ...(count(s.left) && s.left > 0 ? { sweepLeft: s.left } : {}) };
 export type FileStep = "replacing" | "written" | "possibly_written" | "not_applied";
 
 const ACTIONS = { discard: "worktree.discard_hunks", restore: "worktree.restore_backup" } as const;

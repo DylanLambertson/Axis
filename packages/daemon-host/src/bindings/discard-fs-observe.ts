@@ -86,7 +86,7 @@ const fdOf = (base: string | undefined): number | undefined => {
  * check of an entry and its removal (both by name through the directory's handle) a same-user process could put another
  * file at that name, which is then removed instead.
  */
-export async function sweepIn(inner: DiscardInner, workspaceId: string, paths: readonly string[], signal: AbortSignal, graceMs = SWEEP_GRACE_MS): Promise<number> {
+export async function sweepIn(inner: DiscardInner, workspaceId: string, paths: readonly string[], signal: AbortSignal, graceMs = SWEEP_GRACE_MS, report?: (left: number) => void): Promise<number> {
   if (!Number.isSafeInteger(graceMs) || graceMs < 0 || graceMs > SWEEP_GRACE_MS) throw new TypeError("a sweep grace is 0 to 60 s");
   const parents = [...new Set(paths.map(parentDir))].slice(0, MAX_SWEEP_PARENTS);
   return inner.withCall(workspaceId, signal, async (call) => {
@@ -96,6 +96,7 @@ export async function sweepIn(inner: DiscardInner, workspaceId: string, paths: r
     const unlink = call.deps.fs.unlink?.bind(call.deps.fs);
     if (unlink === undefined || rootDev === "" || rootMount === undefined) return 0;
     let removed = 0;
+    let left = 0;
     for (const dir of parents) {
       if (signal.aborted) break;
       try {
@@ -113,11 +114,12 @@ export async function sweepIn(inner: DiscardInner, workspaceId: string, paths: r
             if (TEMP_NAME.test(raw.toString("latin1"))) found.push(raw);
           }
           for (const raw of found) {
+            if (signal.aborted) break; // checked per entry: a sweep cut off stops at the next one
             const st = await open.dir.lstatChild(raw).catch(() => undefined);
             if (st === undefined || st.kind !== "file" || st.nlink !== 1 || st.uid !== inner.ids().uid || st.size > inner.max) continue;
             const ageMs = inner.now() - Number(BigInt(st.mtime) / 1_000_000n);
             if (!(ageMs >= graceMs)) continue;
-            await unlink(`${base}/${raw.toString("latin1")}`).then(() => void removed++, () => undefined);
+            await unlink(`${base}/${raw.toString("latin1")}`).then(() => void removed++, () => void left++);
           }
         } finally {
           await open.dir.close().catch(() => undefined);
@@ -125,6 +127,11 @@ export async function sweepIn(inner: DiscardInner, workspaceId: string, paths: r
       } catch {
         // a directory that cannot be opened safely is skipped, never forced
       }
+    }
+    try {
+      if (left > 0) report?.(left);
+    } catch {
+      // a failing report never changes what was swept
     }
     return removed;
   });

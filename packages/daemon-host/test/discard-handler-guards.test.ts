@@ -221,3 +221,48 @@ test("a cancel noticed while intake reads answers E_CANCELLED, not unavailable",
   assert.equal(await answer(r.discard([a, b], ac.signal)), "E_CANCELLED");
   assert.equal(ops(r).length, 0);
 });
+
+test("a leftover whose removal keeps failing is counted (sweepLeft) and retried at the workspace's next live settlement", { skip }, async () => {
+  const h: { failTemp?: "sync"; failTempRemoval?: boolean } = { failTemp: "sync", failTempRemoval: true };
+  const r = await rig({ brokerFs: hooked(h) });
+  assert.equal(await answer(r.discard([await r.select("a.txt", [0])])), "changed");
+  assert.equal(temps(r).length, 1, "left: its removal fails every time");
+  assert.deepEqual([lastRow(r)["sweptCount"], lastRow(r)["sweepLeft"]], [0, 1]);
+  assert.equal(r.settlement.pendingSweeps(), 1);
+  // Still failing: the retry keeps it.
+  await r.settlement.settleWorkspace(r.workspaceId, () => false);
+  assert.equal(r.settlement.pendingSweeps(), 1);
+  h.failTempRemoval = false;
+  await r.settlement.settleWorkspace(r.workspaceId, () => false);
+  assert.deepEqual(temps(r), [], "removed by the retry");
+  assert.equal(r.settlement.pendingSweeps(), 0);
+  // A success records no sweepLeft.
+  const ok = await rig();
+  await ok.discard([await ok.select("a.txt", [0])]);
+  assert.equal(lastRow(ok)["sweepLeft"], undefined);
+});
+
+test("a sweep cut off by the deadline is aborted and awaited before the call answers; a hung one is cut off, recorded failed and retried", { skip }, async () => {
+  let finished = false;
+  const slow = await rig({ endDeadlineMs: 30, sweepTemps: (_w, _p, signal) => new Promise<number>((res) => signal.addEventListener("abort", () => setTimeout(() => ((finished = true), res(0)), 20), { once: true })) });
+  assert.equal(await answer(slow.discard([await slow.select("a.txt", [0])])), "ok");
+  assert.equal(finished, true, "the aborted sweep finished before the answer");
+  assert.equal(lastRow(slow)["sweepFailed"], 1);
+  assert.equal(slow.settlement.pendingSweeps(), 1, "retried later");
+  const hung = await rig({ endDeadlineMs: 30, sweepTemps: () => new Promise<number>(() => undefined) });
+  const t0 = performance.now();
+  assert.equal(await answer(hung.discard([await hung.select("a.txt", [0])])), "ok");
+  assert.ok(performance.now() - t0 < 20_000, "bounded");
+  assert.equal(lastRow(hung)["sweepFailed"], 1);
+});
+
+test("the admission is held from before the reads to the intent's commit, and given back at the commit, not at the end", { skip }, async () => {
+  const admission = createBackupAdmission();
+  let atUsage = -1;
+  let atRename = -1;
+  const r = await rig({ admission, onUsage: () => void (atUsage = admission.inFlight), brokerFs: hooked({ beforeRename: () => void (atRename = admission.inFlight) }) });
+  assert.equal(await answer(r.discard([await r.select("a.txt", [0])])), "ok");
+  assert.ok(atUsage > 0, "held inside the intent (not given back right after it was acquired)");
+  assert.equal(atRename, 0, "given back at the commit, before the writes");
+  assert.equal(admission.inFlight, 0);
+});

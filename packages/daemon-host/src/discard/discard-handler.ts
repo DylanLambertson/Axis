@@ -50,7 +50,7 @@ export interface DiscardHandlerDeps {
   /** The secret scanner over one file's text: the number of findings; a throw (an incomplete scan) is `backup_refused`. */
   readonly scan: (text: string) => Promise<number>;
   readonly mutex: Pick<ProjectMutex, "exclusive">;
-  readonly settlement: Pick<Settlement, "settleWorkspace" | "ready">;
+  readonly settlement: Pick<Settlement, "settleWorkspace" | "ready" | "retrySweep">;
   readonly running: RunningRegistry;
   /** Section 9.3's daemon-wide backup admission (one per host). */
   readonly admission: BackupAdmission;
@@ -63,6 +63,8 @@ export interface DiscardHandlerDeps {
   /** The sweep of the operation's own directories (one of the file system's four functions). */
   readonly sweepTemps: DiscardFs["sweepTemps"];
   readonly observe: ObservePort;
+  /** The deadline of the end's sweep and observations (handler-common.ts; tests shorten it). */
+  readonly endDeadlineMs?: number;
   readonly onDefect?: (kind: "not_allowed" | "journal_refused" | "internal") => void;
 }
 
@@ -149,16 +151,18 @@ export function createDiscardHunksHandler(deps: DiscardHandlerDeps): Handler {
           admitted = deps.admission.acquire(total);
           if (admitted === undefined) throw new AxisError("E_UNAVAILABLE", "refused");
         }).catch(fsAnswer);
+        // Each file's bytes taken ONCE (each read of `bytes` is a copy): the admission counted one copy of each.
+        const held = files.map((f) => f.bytes);
         // The same bytes, read once: they must be, raw, the object the round showed (no conversion between the two).
-        files.forEach((f, i) => {
+        held.forEach((bytes, i) => {
           const p = planned[i] as PlannedFile;
-          if (rawBlobOid(f.bytes, p.newOid.length) !== p.newOid) throw new AxisError("E_CONFLICT", "refused", { reason: "unsupported_conversion" });
+          if (rawBlobOid(bytes, p.newOid.length) !== p.newOid) throw new AxisError("E_CONFLICT", "refused", { reason: "unsupported_conversion" });
         });
         // 6. The scanner over what the backup will hold.
         let findings = 0;
-        for (const f of files) {
+        for (const bytes of held) {
           try {
-            const n = await deps.scan(Buffer.from(f.bytes).toString("utf8"));
+            const n = await deps.scan(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8"));
             findings += Number.isSafeInteger(n) && n > 0 ? n : 0;
           } catch {
             throw new AxisError("E_CONFLICT", "refused", { reason: "backup_refused" });
@@ -177,7 +181,7 @@ export function createDiscardHunksHandler(deps: DiscardHandlerDeps): Handler {
             ticket, stillTrusted, workspaceId, signal: context.signal,
             hunkCount: planned.reduce((n, f) => n + f.hunkCount, 0),
             secretFindingCount: findings,
-            files: files.map((f, i) => ({ path: f.path, before: f.bytes, afterDigest: contentDigest((planned[i] as PlannedFile).plan) })),
+            files: files.map((f, i) => ({ path: f.path, before: held[i] as Uint8Array, afterDigest: contentDigest((planned[i] as PlannedFile).plan) })),
           });
           // The intent is committed: from here a failure may follow a side effect, so the key is kept outcome-unknown.
           context.effectPossible?.();

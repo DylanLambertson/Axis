@@ -94,3 +94,52 @@ test("an abort during the store's usage read is honoured before the first blob i
   assert.equal(await reason(core.beginDiscard({ ...base(r), ticket: mintTicket(project(r), r.workspace, 0), stillTrusted: () => true, signal: ac.signal })), "E_CANCELLED");
   assert.deepEqual([puts, blobs(r), r.rows()], [0, [], []]);
 });
+
+test("the restore's ticket: every variant is untrusted with no operation, no row, the source untouched; any use spends it", { skip }, async () => {
+  const r = await coreRig();
+  const other = await coreRig(r.dir, { store: r.store });
+  const now = { t: 0 };
+  const { core } = clocked(r, now);
+  const d = await r.core.beginDiscard(base(r));
+  const fileId = d.fileIds[0] as string;
+  r.core.mark(d.operationId, fileId, "replacing");
+  r.core.mark(d.operationId, fileId, "written");
+  r.core.finish(d.operationId);
+  const ok = () => true;
+  const restore = (ticket: unknown, over: Record<string, unknown> = {}) => () =>
+    core.beginRestore({ workspaceId: r.workspace, sourceOperationId: d.operationId, fileIds: [fileId], ticket, stillTrusted: ok, ...over } as never);
+  const restores = (): number => r.journal.discardReads.list(r.workspace).items.filter((o) => o.kind === "restore").length;
+  const sourceState = (): unknown => r.journal.discardReads.detail(d.operationId)?.files[0]?.state;
+  const rows = r.rows().length;
+  const p = project(r);
+  const variants: Array<[string, () => unknown]> = [
+    ["missing", () => undefined],
+    ["not a ticket", () => "a ticket"],
+    ["a forged plain object", () => ({ projectId: p, workspaceId: r.workspace, at: 0, spent: false })],
+    ["another project's", () => mintTicket("another project", r.workspace, 0)],
+    ["another workspace's", () => mintTicket(p, other.workspace, 0)],
+    ["project-only (no workspace)", () => mintTicket(p, undefined, 0)],
+    ["from the future", () => mintTicket(p, r.workspace, 5_000)],
+  ];
+  for (const [name, make] of variants) {
+    assert.equal(await reason(Promise.resolve().then(restore(make()))), "untrusted", name);
+  }
+  const stale = mintTicket(p, r.workspace, 0);
+  now.t = 5_001;
+  assert.equal(await reason(Promise.resolve().then(restore(stale))), "untrusted", "stale (older than the ticket's life)");
+  now.t = 0;
+  assert.deepEqual([restores(), r.rows().length, sourceState()], [0, rows, "written"], "nothing recorded, the source untouched");
+  // Spent by its first use even when that use is then refused (a file not in the source): it never serves a second call.
+  const once = mintTicket(p, r.workspace, 0);
+  assert.equal(await reason(Promise.resolve().then(restore(once, { fileIds: ["A".repeat(22)] }))), "file_not_found");
+  assert.equal(await reason(Promise.resolve().then(restore(once))), "untrusted", "spent by the earlier refusal");
+  // The trust check inside the restore's transaction: a revoke there records nothing, the source not reserved.
+  assert.equal(await reason(Promise.resolve().then(restore(mintTicket(p, r.workspace, 0), { stillTrusted: () => false }))), "untrusted");
+  assert.deepEqual([restores(), sourceState()], [0, "written"]);
+  // Replayed after a success.
+  const good = mintTicket(p, r.workspace, 0);
+  assert.equal(await reason(Promise.resolve().then(restore(good))), "ok");
+  assert.equal(restores(), 1);
+  assert.equal(await reason(Promise.resolve().then(restore(good, { acceptUncertain: true }))), "untrusted", "replayed after success");
+  assert.equal(restores(), 1);
+});

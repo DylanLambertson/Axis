@@ -71,6 +71,8 @@ export interface HandlerKnobs {
   wrapRestoreCore?: (core: ReturnType<typeof createDiscardCore>) => ReturnType<typeof createDiscardCore>;
   /** Runs as the core reads the store's usage (inside the intent, before the puts). */
   onUsage?: () => void;
+  /** The handlers' end deadline (sweep and observations). */
+  endDeadlineMs?: number;
   /** The broker file system the discard's file system uses (hooks), and its clock for the sweep's grace. */
   brokerFs?: import("../src/bindings/files-fs.js").BrokerFs;
   fsNow?: () => number;
@@ -135,6 +137,7 @@ export async function openHandlerRig(spec: RigSpec, knobs: HandlerKnobs = {}) {
     core: knobs.wrapCore?.(rawCore) ?? rawCore,
     fs: knobs.wrapFs?.(dfs) ?? dfs,
     sweepTemps: knobs.sweepTemps ?? dfs.sweepTemps,
+    ...(knobs.endDeadlineMs === undefined ? {} : { endDeadlineMs: knobs.endDeadlineMs }),
     observe: knobs.observe ?? observe,
   };
   const handler = createDiscardHunksHandler(deps);
