@@ -7,11 +7,11 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { AxisError, withTransaction } from "@axis/audit";
-import { STORE_DIR } from "../src/bindings/backup-store.js";
+import { openBackupStore, STORE_DIR } from "../src/bindings/backup-store.js";
 import { createDiscardRelease } from "../src/discard/release.js";
 import { createDiscardSettlement, type ObservePort } from "../src/discard/settle.js";
 import { cleanup, coreRig, D, newDir, type CoreRig } from "./discard-core-rig.js";
-import { releaseLocks } from "./backup-store-lock.js";
+import { lockFor, releaseLocks } from "./backup-store-lock.js";
 
 const skip = process.platform === "linux" ? false : "the backup store needs /proc/self/fd (Linux)";
 after(() => {
@@ -27,6 +27,9 @@ const reason = async (p: Promise<unknown>): Promise<string> => {
     return String(e.detail["reason"] ?? e.code);
   }
 };
+/** The data dir as a fresh start finds it: the store opened, NOT yet swept (settlement sweeps first). */
+const atStart = async (c: { dir: string; workspace: string }): Promise<CoreRig> =>
+  coreRig(c.dir, { workspace: c.workspace, store: await openBackupStore(c.dir, { lock: lockFor(c.dir), uid: process.getuid?.(), platform: "linux" }) });
 const blobs = (dir: string): string[] => readdirSync(join(dir, STORE_DIR)).filter((n) => n.endsWith(".blob"));
 const settlement = (r: CoreRig, observe: ObservePort, o: { observeTimeoutMs?: number } = {}): ReturnType<typeof createDiscardSettlement> => {
   const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store: r.store });
@@ -52,10 +55,11 @@ async function crashed(): Promise<{ dir: string; workspace: string; pending: str
 
 test("startup: the sweep, then the pending release, then the open operation; ready() only after; a second start changes nothing", { skip }, async () => {
   const c = await crashed();
-  const r = await coreRig(c.dir, { workspace: c.workspace });
+  const r = await atStart(c);
   const seen: string[] = [];
   const s = settlement(r, async (_w, path) => (seen.push(path), path === "src/x" ? D("x-after") : D("y-before")));
   assert.equal(s.ready(), false);
+  assert.ok(blobs(c.dir).some((n) => n.startsWith("ORPHAN")), "the orphan is there at the start");
   await s.start();
   assert.equal(s.ready(), true);
   assert.equal(r.store.sweepState(), "done");
@@ -75,12 +79,12 @@ test("startup: the sweep, then the pending release, then the open operation; rea
 
 test("a restart after a restart is a no-op: settled state and audit rows are those of the first", { skip }, async () => {
   const c = await crashed();
-  const first = await coreRig(c.dir, { workspace: c.workspace });
+  const first = await atStart(c);
   await settlement(first, async () => null).start();
   const rows = first.rows().length;
   await first.store.close();
   releaseLocks();
-  const second = await coreRig(c.dir, { workspace: c.workspace });
+  const second = await atStart(c);
   const s2 = settlement(second, async () => {
     throw new Error("not called: nothing is left to observe");
   });
@@ -92,7 +96,7 @@ test("a restart after a restart is a no-op: settled state and audit rows are tho
 test("a failing or slow observation makes the file uncertain as neither, never written", { skip }, async () => {
   for (const port of ["throws", "slow"] as const) {
     const c = await crashed();
-    const r = await coreRig(c.dir, { workspace: c.workspace });
+    const r = await atStart(c);
     const s = settlement(r, port === "throws" ? async () => Promise.reject(new Error("EIO")) : () => new Promise(() => undefined), { observeTimeoutMs: 50 });
     await s.start();
     const files = r.journal.discardReads.detail(c.open)?.files ?? [];
@@ -105,7 +109,7 @@ test("a failing or slow observation makes the file uncertain as neither, never w
 
 test("a sweep that cannot end done leaves the methods unavailable and ready() false", { skip }, async () => {
   const c = await crashed();
-  const r = await coreRig(c.dir, { workspace: c.workspace });
+  const r = await atStart(c);
   const s = createDiscardSettlement({
     journal: r.journal, core: r.core, observe: async () => null,
     release: createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store: r.store }),
@@ -131,7 +135,7 @@ test("live settlement: a running call is busy; an ended one is settled now, as a
 
 test("a sweep that returns without ending done, or a settlement that fails, leaves ready() false and nothing settled first", { skip }, async () => {
   const c = await crashed();
-  const r = await coreRig(c.dir, { workspace: c.workspace });
+  const r = await atStart(c);
   const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), store: r.store });
   const cancelled = createDiscardSettlement({ journal: r.journal, core: r.core, observe: async () => null, release, store: { sweep: async () => ({ removed: 0 }), sweepState: () => "cancelled", live: () => true } });
   assert.equal(await reason(cancelled.start()), "E_UNAVAILABLE");
