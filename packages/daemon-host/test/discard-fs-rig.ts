@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { nodeBrokerFs, type BrokerFile, type BrokerFs } from "@axis/broker";
+import { nodeBrokerFs, type BrokerFile, type BrokerFs } from "../src/bindings/files-fs.js";
 import { createDiscardFs, type DiscardFsDeps } from "../src/bindings/discard-fs.js";
 import { FilesCallLimit } from "../src/bindings/files-admission.js";
 import { git, world } from "./files-admission-rig.js";

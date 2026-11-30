@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, linkSync, mkdirSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { contentDigest } from "@axis/broker";
+import { contentDigest } from "../src/bindings/files-fs.js";
 import { createObserve, MAX_SWEEP_SCAN, SWEEP_GRACE_MS, sweepTemps } from "../src/bindings/discard-fs-observe.js";
 import { discardWorld, hooked, skip } from "./discard-fs-rig.js";
 

@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { contentDigest } from "@axis/broker";
+import { contentDigest } from "../src/bindings/files-fs.js";
 import { createObserve, SWEEP_GRACE_MS, sweepTemps } from "../src/bindings/discard-fs-observe.js";
 import { discardWorld, skip } from "./discard-fs-rig.js";
 

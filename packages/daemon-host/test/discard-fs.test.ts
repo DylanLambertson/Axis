@@ -6,12 +6,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, chmodSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { contentDigest } from "@axis/broker";
+import { contentDigest } from "../src/bindings/files-fs.js";
 import { DiscardFsRefusal, ownedAsNew, type DiscardFs } from "../src/bindings/discard-fs.js";
 import { discardWorld, hooked, skip } from "./discard-fs-rig.js";
 
 const enc = (s: string): Uint8Array => Buffer.from(s);
-const me = { uid: process.geteuid?.() ?? -1, gid: process.getegid?.() ?? -1 };
+const me = { uid: process.geteuid?.() ?? -1, gid: process.getgid?.() ?? -1 };
 async function why(p: Promise<unknown>): Promise<string> {
   try {
     await p;

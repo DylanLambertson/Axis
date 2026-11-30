@@ -143,4 +143,4 @@ export function admittedWritableFs(adm: Admission, inner: BrokerFs = nodeBrokerF
 }
 
 // The broker's file system names the files tests need: only `src/bindings` may import the broker itself.
-export { MAX_LINK_HOPS, nodeBrokerFs, type BrokerDir, type BrokerFile, type BrokerFs, type FileStat } from "@axis/broker";
+export { contentDigest, MAX_LINK_HOPS, nodeBrokerFs, type BrokerDir, type BrokerFile, type BrokerFs, type FileStat } from "@axis/broker";

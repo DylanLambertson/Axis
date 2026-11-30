@@ -67,7 +67,8 @@ export interface DiscardCall {
 }
 
 export const ROOT_ID = "discard-root";
-const DEFAULT_IDS = (): { uid: number; gid: number } => ({ uid: process.geteuid?.() ?? -1, gid: process.getegid?.() ?? -1 });
+// The daemon is never a setgid program, so its real gid is the effective one a new file gets.
+const DEFAULT_IDS = (): { uid: number; gid: number } => ({ uid: process.geteuid?.() ?? -1, gid: process.getgid?.() ?? -1 });
 const DEFAULT_WRITABLE = (p: string): Promise<boolean> => access(p, constants.W_OK | constants.X_OK).then(() => true, () => false);
 
 /**
