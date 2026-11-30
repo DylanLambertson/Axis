@@ -83,6 +83,10 @@ export interface DiscardIntent {
   readonly files: readonly DiscardFile[];
 }
 export interface RestoreIntent {
+  /** As a discard's: spent as the first statement of `beginRestore`, before anything else. */
+  readonly ticket: unknown;
+  /** As a discard's: T1 and T4 read again inside the restore's intent transaction. */
+  readonly stillTrusted: () => boolean;
   readonly workspaceId: string;
   readonly sourceOperationId: string;
   readonly fileIds: readonly string[];
@@ -90,11 +94,12 @@ export interface RestoreIntent {
 }
 /**
  * What the sweep of an operation's directories did, for its closing row: the files it removed (a count, never an
- * attempt), or that it could not run. Absent: no sweep was made.
+ * attempt) and those it found but could not remove (`sweepLeft`, when any), or that it could not run. Absent: no sweep.
  */
-export type SweepOutcome = { readonly removed: number } | "failed";
+export type SweepOutcome = { readonly removed: number; readonly left?: number } | "failed";
+const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 const sweepPayload = (s: SweepOutcome | undefined): Record<string, number> =>
-  s === undefined ? {} : s === "failed" ? { sweepFailed: 1 } : Number.isSafeInteger(s.removed) && s.removed >= 0 ? { sweptCount: s.removed } : { sweepFailed: 1 };
+  s === undefined ? {} : s === "failed" || !count(s.removed) ? { sweepFailed: 1 } : { sweptCount: s.removed, ...(count(s.left) && s.left > 0 ? { sweepLeft: s.left } : {}) };
 export type FileStep = "replacing" | "written" | "possibly_written" | "not_applied";
 
 const ACTIONS = { discard: "worktree.discard_hunks", restore: "worktree.restore_backup" } as const;
@@ -197,27 +202,37 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
     if (kept.operations + 1 > WORKSPACE_OPERATIONS || kept.bytes + orphans + adding > WORKSPACE_BYTES) throw discardError("backup_quota");
   };
 
+  /**
+   * An intent's trust, first: the ticket, the workspace and the trust check read ONCE from the request, the ticket spent
+   * for the workspace's project before anything else is done (a spent, stale or foreign one is `untrusted`), and the
+   * synchronous re-check (T1, T4) returned for the intent's transaction: anything but `true`, or a throw, is `untrusted`.
+   */
+  const spendTicket = (req: unknown): { readonly ws: unknown; readonly trusted: () => void; readonly signal: unknown } => {
+    const { ticket, stillTrusted, workspaceId: ws, signal } = (req ?? {}) as { ticket?: unknown; stillTrusted?: unknown; workspaceId?: unknown; signal?: unknown };
+    try {
+      const projectId = typeof ws === "string" ? journal.getWorkspace(ws)?.projectId : undefined;
+      consumeTicket(ticket, { projectId: projectId ?? "", ...(typeof ws === "string" ? { workspaceId: ws } : {}) }, deps.now);
+    } catch {
+      throw discardError("untrusted");
+    }
+    if (typeof stillTrusted !== "function") throw discardError("untrusted");
+    const trusted = (): void => {
+      let ok: unknown = false;
+      try {
+        ok = (stillTrusted as () => unknown)();
+      } catch {
+        ok = false;
+      }
+      if (ok !== true) throw discardError("untrusted");
+    };
+    return { ws, trusted, signal };
+  };
+
   return {
     /** A discard's intent: checks and quotas, the blobs, then one transaction (operation, files, start audit). */
     async beginDiscard(req: DiscardIntent): Promise<{ readonly operationId: string; readonly fileIds: readonly string[] }> {
       // The ticket first: read once with the workspace and the trust check, and spent before anything else is done.
-      const { ticket, stillTrusted, workspaceId: ws, signal } = (req ?? {}) as { ticket?: unknown; stillTrusted?: unknown; workspaceId?: unknown; signal?: unknown };
-      try {
-        const projectId = typeof ws === "string" ? journal.getWorkspace(ws)?.projectId : undefined;
-        consumeTicket(ticket, { projectId: projectId ?? "", ...(typeof ws === "string" ? { workspaceId: ws } : {}) }, deps.now);
-      } catch {
-        throw discardError("untrusted");
-      }
-      if (typeof stillTrusted !== "function") throw discardError("untrusted");
-      const trusted = (): void => {
-        let ok: unknown = false;
-        try {
-          ok = (stillTrusted as () => unknown)();
-        } catch {
-          ok = false;
-        }
-        if (ok !== true) throw discardError("untrusted");
-      };
+      const { ws, trusted, signal } = spendTicket(req);
       const aborted = (): boolean => signal instanceof AbortSignal && signal.aborted;
       const operationId = newId();
       const put: string[] = [];
@@ -267,10 +282,12 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
      * `acceptUncertain: true`.
      */
     beginRestore(req: RestoreIntent): { readonly operationId: string } {
+      // The ticket first, as a discard's: spent before anything else is done.
+      const { ws: workspaceId, trusted } = spendTicket(req);
       try {
         swept();
         if (req === null || typeof req !== "object") throw discardError("not_allowed");
-        const { workspaceId, sourceOperationId, fileIds, acceptUncertain } = req as { workspaceId: unknown; sourceOperationId: unknown; fileIds: unknown; acceptUncertain: unknown };
+        const { sourceOperationId, fileIds, acceptUncertain } = req as { sourceOperationId: unknown; fileIds: unknown; acceptUncertain: unknown };
         if (typeof workspaceId !== "string") throw discardError("workspace_not_ready");
         ready(workspaceId);
         const sourceOpId = id(sourceOperationId);
@@ -297,6 +314,7 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
         }
         const operationId = newId();
         transact(() => {
+          trusted(); // T1 and T4 again, inside the restore's intent
           ready(workspaceId);
           journal.discards.begin({ id: operationId, workspaceId, kind: "restore", sourceOperationId: sourceOpId, secretInBackup: false, hunkCount: picked.length, files: picked });
           journal.discards.reserve(operationId, picked.map((f) => f.fileId));

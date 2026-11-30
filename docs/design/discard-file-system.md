@@ -128,12 +128,27 @@ a directory's) sweeps nothing there: the check fails closed. The paths are spell
   - it is owned by the daemon;
   - it is within the per-file bound;
   - it is older than 60 seconds (a grace against a live temporary file of a writer that does not hold the mutex).
-- **What it reports:** the count of files it REMOVED, for the closing row (`sweptCount`), or that it could not run
-  (`sweepFailed`). No path is recorded.
-- **The grace** is lowered to 0 only by the discard handler sweeping the operation it has just ended, under the project
-  mutex: every leftover there is its own (`discard-handler.md` section 1, step 10).
+- **What it reports:** the count of files it REMOVED (`sweptCount`) and of those it matched but could not remove
+  (`sweepLeft`, when any), for the closing row, or that it could not run (`sweepFailed`). No path is recorded. It checks
+  its signal before each directory and each entry; a handler's sweep cut off by its deadline is aborted and awaited
+  (bounded once more) before the mutex is released.
+- **The retry:** what a handler's sweep could not remove, or a sweep that could not run (not one the workspace call
+  itself refused), is retried at that workspace's next live settlement, under the mutex, with no grace. It is raced
+  against the observation timeout: past it, aborted and awaited at most that long again, then left for the next
+  settlement, so a hung file system never holds the project mutex. At most 64 workspaces and 200 paths each: an entry
+  for a workspace no longer READY (finalised, removing, unknown) is dropped at its retry and when the cap is reached,
+  and then the oldest entry makes room; a new entry is never refused. In this process only. A leftover whose removal fails every time and survives a restart is a documented
+  residual (RR-103 class): a restart does not retry it; it stays visible as an untracked file.
+- **The grace** is lowered to 0 only under the project mutex: by the discard or restore handler sweeping the operation
+  it has just ended, and by live settlement's retry. The invariant that makes that safe: every writer of `.axis-swap-*`
+  temporary files inside a worktree holds the project mutex while it writes: the composer's `write_file` (through
+  `worktrees.mutex`, `compose.ts` and `compose-parts.ts`), the discard and the restore. So no live temporary file exists
+  in those directories while the sweep runs. DC-4f must give the discard and restore handlers the SAME mutex instance
+  as the composer's write lock (two instances would quietly break it; PR 4 pins it with an identity test).
+- **What it may remove besides the call's own:** a leftover of an earlier crashed write in the same directory (a
+  composer write killed mid-write, say) matches too, and is removed and counted like the call's own.
 
-Not swept: leftovers outside a discard's directories (a composer write killed mid-write), and a leftover past the first
+Not swept: leftovers outside a discard's directories (a composer write killed mid-write elsewhere), and a leftover past the first
 4,096 entries of its directory. They stay visible as untracked files (RR-103). Residual: an entry is checked and then
 removed by name through the directory's handle; a same-user process that puts another file at that exact name in
 between has it removed instead (RR-103).

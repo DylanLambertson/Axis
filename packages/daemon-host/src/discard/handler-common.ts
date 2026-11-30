@@ -5,7 +5,7 @@
 import { AxisError } from "@axis/audit";
 import { DaemonError, type HandlerContext } from "@axis/daemon";
 import type { Journal } from "@axis/journal";
-import { DiscardFsRefusal } from "../bindings/discard-fs.js";
+import { DiscardFsRefusal, type SweepOptions } from "../bindings/discard-fs.js";
 import type { createDiscardCore, SweepOutcome } from "./core.js";
 import type { ObservePort } from "./settle.js";
 
@@ -66,14 +66,19 @@ export async function finishOrSettle(
     readonly core: Pick<ReturnType<typeof createDiscardCore>, "finish" | "settle">;
     readonly journal: Pick<Journal, "discardReads">;
     readonly observe: ObservePort;
-    readonly sweepTemps: (workspaceId: string, paths: readonly string[], signal: AbortSignal, o?: { readonly graceMs?: number }) => Promise<number>;
+    readonly sweepTemps: (workspaceId: string, paths: readonly string[], signal: AbortSignal, o?: SweepOptions) => Promise<number>;
+    /** Live settlement, for its in-process retry of a sweep that could not remove everything. */
+    readonly settlement?: { readonly retrySweep?: (workspaceId: string, paths: readonly string[]) => void };
+    /** The end's deadline (default OBSERVE_OPERATION_MS; 1 to that): the sweep and the observations together. */
+    readonly endDeadlineMs?: number;
   },
   operationId: string,
   workspaceId: string,
   unsettled: boolean,
   paths: readonly string[],
 ): Promise<void> {
-  const ends = performance.now() + OBSERVE_OPERATION_MS;
+  const budget = deps.endDeadlineMs;
+  const ends = performance.now() + (typeof budget === "number" && Number.isSafeInteger(budget) && budget >= 1 && budget <= OBSERVE_OPERATION_MS ? budget : OBSERVE_OPERATION_MS);
   const bounded = async <T>(work: (signal: AbortSignal) => Promise<T>, ms: number, late: T): Promise<T> => {
     const ac = new AbortController();
     let timer: NodeJS.Timeout | undefined;
@@ -83,13 +88,30 @@ export async function finishOrSettle(
       if (timer !== undefined) clearTimeout(timer);
     }
   };
+  // The sweep, cut off at the deadline: then aborted (it stops at its next entry) and awaited, bounded once more, so no
+  // sweep of this call still runs once the mutex is released.
   let sweep: SweepOutcome;
+  let left = 0;
+  let refused = false;
   try {
-    const n = await bounded((signal) => deps.sweepTemps(workspaceId, paths, signal, { graceMs: 0 }), ends - performance.now(), -1);
-    sweep = Number.isSafeInteger(n) && n >= 0 ? { removed: n } : "failed";
-  } catch {
+    const ac = new AbortController();
+    const work = deps.sweepTemps(workspaceId, paths, ac.signal, { graceMs: 0, report: (n) => void (left = n) });
+    work.catch(() => undefined);
+    let timer: NodeJS.Timeout | undefined;
+    const n = await Promise.race([work, new Promise<"late">((r) => (timer = setTimeout(() => r("late"), Math.max(1, ends - performance.now())) as unknown as NodeJS.Timeout))]).finally(() => clearTimeout(timer));
+    if (n === "late") {
+      ac.abort();
+      await bounded(() => work.then(() => undefined, () => undefined), OBSERVE_FILE_MS, undefined);
+      sweep = "failed";
+    } else {
+      sweep = Number.isSafeInteger(n) && n >= 0 ? { removed: n, left } : "failed";
+    }
+  } catch (e) {
     sweep = "failed";
+    refused = e instanceof DiscardFsRefusal; // the workspace call itself refused: nothing a retry could do now
   }
+  // What it found and could not remove is retried at this workspace's next live settlement (in this process only).
+  if ((sweep === "failed" && !refused) || left > 0) deps.settlement?.retrySweep?.(workspaceId, paths);
   if (!unsettled) {
     deps.core.finish(operationId, sweep);
     return;
