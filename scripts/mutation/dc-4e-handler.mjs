@@ -17,7 +17,7 @@ const T = {
   m: HANDLER,
   c: [`${D}/test/discard-core-trust.test.js`, `${D}/test/discard-core.test.js`],
   r: [`${D}/test/discard-reads.test.js`],
-  s: [`${D}/test/discard-settle.test.js`],
+  s: [`${D}/test/discard-settle.test.js`, `${D}/test/discard-handler-guards.test.js`],
 };
 const M = [
   ["h", "a non-user served", "if (context.identity.actor !== \"user\")\n            throw notAvailable();\n        const req", "const req"],
@@ -65,5 +65,11 @@ const M = [
   ["r", "an observation dropped from a detail", "...(f.consistentWith === null ? {} : { consistentWith: f.consistentWith, observedAt: f.observedAt })", "...{}"],
   ["s", "a non-count sweep answer recorded", "swept = typeof n === \"number\" && Number.isSafeInteger(n) && n >= 0 ? { removed: n } : \"failed\";", "swept = { removed: n };", "equivalent: the core's closing row keeps sweptCount only for a non-negative integer and records sweepFailed otherwise, so a non-count answer is recorded as failed either way"],
   ["s", "a hung sweep never cut off", "const timer = setTimeout(() => ac.abort(), Math.max(1, Math.min(timeout, ends - performance.now())));", "const timer = setTimeout(() => undefined, 1);"],
+  ["m", "a sweep left behind never retried", "if (sweep === \"failed\" || left > 0)\n        deps.settlement?.retrySweep?.(workspaceId, paths);", ""],
+  ["m", "a cut-off sweep not awaited", "await bounded(() => work.then(() => undefined, () => undefined), OBSERVE_FILE_MS, undefined);", ""],
+  ["m", "a cut-off sweep not aborted", "            ac.abort();\n            await bounded(", "            await bounded("],
+  ["c", "what the sweep left not recorded", "...(count(s.left) && s.left > 0 ? { sweepLeft: s.left } : {})", ""],
+  ["s", "the retry never run", "await retryOnce(workspaceId);", ""],
+  ["s", "a retry that removed everything kept", "if (left === 0 && !ac.signal.aborted)\n                retries.delete(workspaceId);", ""],
 ];
 runMutants({ root, files: F, tests: T, mutants: M, timeoutMs: 900_000 });

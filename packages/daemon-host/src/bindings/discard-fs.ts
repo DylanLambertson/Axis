@@ -136,6 +136,12 @@ const reasonOf = (e: unknown): DiscardFsReason => {
   }
 };
 
+/** A sweep's options: its grace (0 to 60 s), and who is told the count of leftovers it found but could not remove. */
+export interface SweepOptions {
+  readonly graceMs?: number;
+  readonly report?: (left: number) => void;
+}
+
 export function createDiscardFs(deps: DiscardFsDeps) {
   const inner = deps.fs ?? nodeBrokerFs;
   const ids = deps.ids ?? DEFAULT_IDS;
@@ -206,8 +212,9 @@ export function createDiscardFs(deps: DiscardFsDeps) {
     try {
       if (o.stat.kind !== "file") return refuse("changed");
       if (o.stat.nlink !== 1) return refuse("hard_link");
-      if (o.stat.size > max) return refuse("too_large");
-      if (o.stat.size !== planned) return refuse("changed"); // not the size the reservation was made for
+      // Not the size the reservation was made for: the file changed since its lookup (grown past the bound included).
+      if (o.stat.size !== planned) return refuse("changed");
+      if (o.stat.size > max) return refuse("too_large"); // unreachable while the lookup's own bound holds
       const parent = await parentOf(call, path);
       try {
         if (!(await writable(parent.fdPath))) return refuse("not_writable");
@@ -334,10 +341,11 @@ export function createDiscardFs(deps: DiscardFsDeps) {
     },
     observe: createObserveIn(innerApi),
     /**
-     * The sweep of one ended operation's directories. `graceMs` (default 60 s) is lowered only by the handler that just
-     * ended that operation under the project mutex: the leftovers there are its own.
+     * The sweep of one ended operation's directories. `graceMs` (default 60 s) is lowered only under the project mutex
+     * (the handler that just ended the operation, or live settlement's retry), where no write that makes such a file can
+     * run (docs/design/discard-file-system.md section 5). `report` is told how many matching leftovers it could not remove.
      */
-    sweepTemps: (workspaceId: string, paths: readonly string[], signal: AbortSignal, o: { readonly graceMs?: number } = {}): Promise<number> => sweepIn(innerApi, workspaceId, paths, signal, o.graceMs),
+    sweepTemps: (workspaceId: string, paths: readonly string[], signal: AbortSignal, o: SweepOptions = {}): Promise<number> => sweepIn(innerApi, workspaceId, paths, signal, o.graceMs, o.report),
   };
 }
 

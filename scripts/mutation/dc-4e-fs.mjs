@@ -26,10 +26,10 @@ const M = [
   ["d", "another user's file accepted", "return file.uid === ids.uid && file.gid === newGid;", "return file.gid === newGid;"],
   ["d", "another group accepted", "return file.uid === ids.uid && file.gid === newGid;", "return file.uid === ids.uid;"],
   ["d", "an unreported owner accepted", "if (file.uid === undefined || file.gid === undefined || parent.gid === undefined || parent.mode === undefined)", "if (false)"],
-  ["d", "the git directory read", "if (t.protected?.gitDir === true)\n            return refuse(\"unsafe_path\");\n        if (t.realSegments.join(\"/\") !== t.segments.join(\"/\"))\n            return refuse(\"symlink\");\n        const size", "if (t.realSegments.join(\"/\") !== t.segments.join(\"/\"))\n            return refuse(\"symlink\");\n        const size", "equivalent: the read that follows the size lookup refuses the git directory with the same unsafe_path, before any byte is read"],
+  ["d", "the git directory read", "if (t.protected?.gitDir === true)\n            return refuse(\"unsafe_path\");\n        if (t.realSegments.join(\"/\") !== t.segments.join(\"/\"))\n            return refuse(\"symlink\");\n        const size", "if (t.realSegments.join(\"/\") !== t.segments.join(\"/\"))\n            return refuse(\"symlink\");\n        const size", "equivalent at the answer's level only where the reservation accepts: without the size lookup's refusal, the reserve callback runs first and may answer backup_quota or E_UNAVAILABLE; when it accepts, the read refuses the git directory with the same unsafe_path before any byte"],
   ["d", "a link in the path followed", "if (t.realSegments.join(\"/\") !== t.segments.join(\"/\"))\n            return refuse(\"symlink\");\n        const o = await openContained(call.deps, t, \"read\");\n        try {\n            if (o.stat.kind !== \"file\")", "const o = await openContained(call.deps, t, \"read\");\n        try {\n            if (o.stat.kind !== \"file\")"],
   ["d", "a second link accepted", "if (o.stat.nlink !== 1)\n                return refuse(\"hard_link\");", ""],
-  ["d", "an oversize file read", "if (o.stat.size > max)\n                return refuse(\"too_large\");", "", "equivalent: the size lookup before the read already refuses a file over the bound, and the read refuses any size other than the one looked up (changed), so no oversize file is ever read"],
+  ["d", "an oversize file read", "if (o.stat.size > max)\n                return refuse(\"too_large\");", "", "equivalent: the size was reserved from the lookup, and a read whose size differs from it answers changed (a file that grew between the lookup and the read) before this bound is reached"],
   ["d", "a read-only directory accepted", "if (!(await writable(parent.fdPath)))\n                    return refuse(\"not_writable\");", ""],
   ["d", "the owner rule skipped at intake", "if (!ownedAsNew(o.stat, parent.stat, ids()))\n                    return refuse(\"not_owned\");", ""],
   ["d", "a change while it was read accepted", "if (last.id !== o.stat.id || last.size !== o.stat.size || last.mtime !== o.stat.mtime || read.length !== last.size || last.nlink !== 1)\n                return refuse(\"changed\");", ""],
@@ -81,5 +81,9 @@ const M = [
   ["d", "no reservation before the reads", "reserve?.(sizes.reduce((n, s) => n + s, 0));", ""],
   ["d", "a size changed since the lookup accepted", "if (o.stat.size !== planned)\n                return refuse(\"changed\");", ""],
   ["d", "the bytes lent by reference", "return own.slice();", "return own;"],
+  ["o", "a cancel checked per directory only", "if (signal.aborted)\n                            break; // checked per entry", ""],
+  ["o", "a failed removal not counted as left", "() => void left++);", "() => undefined);"],
+  ["o", "what is left never reported", "report?.(left);", ""],
+  ["d", "a file grown past the bound answered as too large", "if (o.stat.size !== planned)\n                return refuse(\"changed\");", ""],
 ];
 runMutants({ root, files: F, tests: T, mutants: M, timeoutMs: 900_000 });

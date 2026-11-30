@@ -42,7 +42,7 @@ export interface RestoreHandlerDeps {
   readonly journal: Pick<Journal, "getWorkspace" | "getProject" | "discardReads">;
   readonly runs: { hasActiveRun(workspaceId: string): boolean };
   readonly mutex: Pick<ProjectMutex, "exclusive">;
-  readonly settlement: Pick<ReturnType<typeof createDiscardSettlement>, "settleWorkspace" | "ready">;
+  readonly settlement: Pick<ReturnType<typeof createDiscardSettlement>, "settleWorkspace" | "ready" | "retrySweep">;
   readonly running: RunningRegistry;
   readonly gate: ProjectTrustGate;
   readonly revoked: { isRevoked(subject: { readonly windowId: string; readonly workspaceId?: string }): boolean };
@@ -54,6 +54,8 @@ export interface RestoreHandlerDeps {
   /** Section 9.3's daemon-wide admission: the bytes a restore holds while it runs are bounded as a discard's are. */
   readonly admission: BackupAdmission;
   readonly observe: ObservePort;
+  /** The deadline of the end's sweep and observations (handler-common.ts; tests shorten it). */
+  readonly endDeadlineMs?: number;
   readonly onDefect?: (kind: "not_allowed" | "journal_refused" | "internal") => void;
 }
 
