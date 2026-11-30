@@ -43,8 +43,8 @@ export interface ApprovalStep {
   readonly tier: number;
   /** The parsed payload without its `approval` field. */
   readonly data: JsonValue;
-  /** Policy, replay and handler: runs only inside a spent approval. */
-  readonly action: (confirmed: ConfirmedAction) => Promise<Outcome>;
+  /** Policy, replay and handler: runs only inside a spent approval, or with the deferred spend (`approvalSpend`). */
+  readonly action: (confirmed: ConfirmedAction | undefined, spend?: () => ConfirmedAction) => Promise<Outcome>;
 }
 
 /** Does the method's request schema accept an `approval` reference next to this payload? */
@@ -157,17 +157,32 @@ export async function runApproval(a: ApprovalStep): Promise<Outcome> {
     return fail("E_APPROVAL_REQUIRED", "Confirmation required", { challenge: shown as unknown as JsonValue });
   }
 
+  // An `approvalSpend: "in-handler"` method (tier 4 only, and only through a gate that can defer): the handler spends.
+  const deferred = p.spec.approvalSpend === "in-handler";
+  if (deferred && (tier !== 4 || typeof gate.executeDeferred !== "function")) {
+    await auditor.soft("error", { decision: "allow", reason: "approval_gate_error" });
+    d.onInternalError?.(correlationId, new Error("a deferred approval spend needs tier 4 and a gate that can defer it"));
+    return fail("E_INTERNAL", "Internal error");
+  }
+  let spendCalled = false;
+
   // Spend the approval and run the action inside it, under the content lock. The action runs at most once.
   let started = false;
   let completedAtReturn = false;
   let captured: Outcome | undefined;
   let pending: Promise<unknown> | undefined;
-  const wrapped = (confirmed: ConfirmedAction): Promise<Outcome> => {
+  const wrapped = (confirmed: ConfirmedAction | undefined, spend?: () => ConfirmedAction): Promise<Outcome> => {
     if (started) return Promise.reject(new Error("the approval action may run only once"));
     started = true;
-    state.spent = true;
+    // The deferred path is spent only when the handler spends it: until then a cancel still withdraws the approval.
+    if (spend === undefined) state.spent = true;
+    const spendNow = spend === undefined ? undefined : (): ConfirmedAction => {
+      spendCalled = true;
+      state.spent = true;
+      return spend();
+    };
     pending = (async () => {
-      const outcome = await action(confirmed);
+      const outcome = await action(confirmed, spendNow);
       captured = outcome;
       // A failed handler fails the action, so the approval manager audits it as failed; the pipeline unwraps this below.
       if (!outcome.ok) throw new HandlerFailed();
@@ -189,7 +204,13 @@ export async function runApproval(a: ApprovalStep): Promise<Outcome> {
         throw new ShuttingDown(); // shutdown began: refuse before the approval is spent
       }
       gateEntered = true;
-      return gate.execute(input, approval, { target: lock.target, contentDigest }, wrapped);
+      const content = { target: lock.target, contentDigest };
+      return deferred && gate.executeDeferred !== undefined
+        ? gate.executeDeferred(input, approval, content, (granted) => {
+            if (typeof granted?.spend !== "function") return Promise.reject(new Error("the approval gate returned no deferred spend"));
+            return wrapped(undefined, () => granted.spend());
+          })
+        : gate.execute(input, approval, content, (confirmed) => wrapped(confirmed));
     });
     completedAtReturn = captured !== undefined;
   } catch (e) {
@@ -218,6 +239,12 @@ export async function runApproval(a: ApprovalStep): Promise<Outcome> {
     if (signal.aborted) throw new Aborted();
     await auditor.soft("error", { decision: "allow", reason: "approval_not_executed" });
     d.onInternalError?.(correlationId, new Error("the approval gate returned without running the action"));
+    return fail("E_INTERNAL", "Internal error");
+  }
+  if (deferred && outcome.ok && !spendCalled) {
+    // A handler that answered success without spending its approval: fail closed (the approval was never spent).
+    await auditor.soft("error", { decision: "allow", reason: "approval_not_spent" });
+    d.onInternalError?.(correlationId, new Error("an in-handler approval spend was never called"));
     return fail("E_INTERNAL", "Internal error");
   }
   if (!completedAtReturn) {

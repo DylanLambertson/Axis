@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { ChallengeAuditEvent } from "@axis/challenge";
 import {
   Daemon,
+  DaemonError,
   MemoryIdempotencyStore,
   memoryPair,
   protocolRegistry,
@@ -41,8 +42,14 @@ const tier3: MethodSpec = {
   idempotency: "required",
   timeoutMs: 2000,
 };
+/** Two tier-4 methods, the same but for where the approval is spent: by the gate (`spend4`), or by the handler (`defer4`). */
+const spend4: MethodSpec = { ...tier3, tier: 4 };
+const defer4: MethodSpec = { ...tier3, tier: 4, approvalSpend: "in-handler" };
+/** A misdeclared spec: the flag below tier 4 (the pipeline refuses it). */
+const defer3: MethodSpec = { ...tier3, approvalSpend: "in-handler" };
+const TEST_METHODS: Readonly<Record<string, MethodSpec>> = { wipe: tier3, spend4, defer4, defer3 };
 const registry: ContractRegistry = {
-  lookup: (c, v, m) => (c === "axis.test" && v === 1 && m === "wipe" ? tier3 : protocolRegistry.lookup(c, v, m)),
+  lookup: (c, v, m) => (c === "axis.test" && v === 1 && Object.hasOwn(TEST_METHODS, m) ? TEST_METHODS[m] : protocolRegistry.lookup(c, v, m)),
   versions: (c) => (c === "axis.test" ? [1] : protocolRegistry.versions(c)),
 };
 
@@ -112,6 +119,13 @@ export interface RigOptions {
   /** The native dialog's words for a target (`createApprovals` `describe`). */
   describe?: ApprovalsDescribe;
 }
+
+/**
+ * What `axis.test/1.defer4`'s handler does with its deferred spend, per call: refuse before it (as a journal refusal
+ * would), spend and succeed, spend and then fail (as a failed commit would), succeed without spending (a handler bug),
+ * or spend twice.
+ */
+export type DeferMode = "refuse" | "spend" | "spend-then-fail" | "no-spend" | "spend-twice" | "refuse-keep";
 type ApprovalsDescribe = NonNullable<Parameters<typeof createApprovals>[0]["describe"]>;
 
 /** The attestation is "<actor>#<connection>#<window>" or "<actor>#<connection>#<window>#<window epoch>". */
@@ -167,7 +181,7 @@ export async function rig(options: RigOptions = {}) {
     audit: { append: (e) => void rpcEvents.push(e) },
     registry,
     idempotency: new MemoryIdempotencyStore(),
-    policy: options.policy ?? new RuleTablePolicy(trust, { ...RULES, "axis.test/1.wipe": userRule(3) }),
+    policy: options.policy ?? new RuleTablePolicy(trust, { ...RULES, "axis.test/1.wipe": userRule(3), "axis.test/1.spend4": userRule(4), "axis.test/1.defer4": userRule(4), "axis.test/1.defer3": userRule(3) }),
     approvals: approvals.gate,
   });
   const run: Handler = async (c, p) => {
@@ -177,7 +191,41 @@ export async function rig(options: RigOptions = {}) {
   };
   daemon.register("axis.approvals", 1, createApprovalsHandlers({ approvals: approvals.port }));
   daemon.register("axis.worktrees", 1, { remove: run });
-  daemon.register("axis.test", 1, { wipe: (async (c, p) => (await run(c, p), { done: true })) as Handler });
+  const deferModes: DeferMode[] = [];
+  const spends: Array<{ spent: boolean; error?: string; kind?: string }> = [];
+  const kept: Array<() => unknown> = [];
+  const deferred: Handler = async (c, p) => {
+    const mode = deferModes.shift() ?? "spend";
+    runs.push({ id: (p as { id: string }).id, approved: c.approved === undefined ? undefined : { ...c.approved }, payload: p });
+    for (const g of gates.splice(0)) await g();
+    if (mode === "refuse-keep" && typeof c.spendApproval === "function") kept.push(c.spendApproval);
+    if (mode === "refuse" || mode === "refuse-keep") throw new DaemonError("E_CONFLICT", "refused", { reason: "busy" });
+    if (mode === "no-spend") return { done: true };
+    if (typeof c.spendApproval !== "function") throw new Error("no deferred spend");
+    try {
+      const covered = c.spendApproval();
+      spends.push({ spent: covered.method === "defer4" });
+    } catch (e) {
+      spends.push({ spent: false, error: String((e as { code?: unknown }).code) });
+      throw e;
+    }
+    if (mode === "spend-twice") {
+      try {
+        c.spendApproval();
+        spends.push({ spent: true });
+      } catch (e) {
+        spends.push({ spent: false, error: String((e as { code?: unknown }).code), kind: (e as Error).constructor.name });
+      }
+    }
+    if (mode === "spend-then-fail") throw new Error("the commit failed");
+    return { done: true };
+  };
+  daemon.register("axis.test", 1, {
+    wipe: (async (c, p) => (await run(c, p), { done: true })) as Handler,
+    spend4: (async (c, p) => (await run(c, p), { done: true })) as Handler,
+    defer4: deferred,
+    defer3: deferred,
+  });
   const ports: MessagePort[] = [];
   const clients: Client[] = [];
   return {
@@ -188,6 +236,12 @@ export async function rig(options: RigOptions = {}) {
     rpcEvents,
     supervisor,
     runs,
+    /** Queue what the next `defer4` calls do (default: spend and succeed). */
+    deferNext: (...m: DeferMode[]) => void deferModes.push(...m),
+    /** What each deferred spend answered. */
+    spends,
+    /** The spends that `refuse-keep` handlers kept past their call. */
+    kept,
     /** The next handler call waits for `g` before it answers (to overlap two calls). */
     holdNextRun: (g: () => Promise<void>) => void gates.push(g),
     peer: b as MemoryEnd,

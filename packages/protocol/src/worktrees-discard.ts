@@ -172,7 +172,7 @@ export const discardOperationResponse = guarded(discardOperationResponseSchema);
 export const worktreesDiscardMethods = {
   discardHunks: { request: discardHunksRequest, response: discardHunksResponse, sideEffect: "write", tier: 2, idempotency: "required", timeoutMs: 30_000 },
   restoreBackup: { request: restoreBackupRequest, response: restoreBackupResponse, sideEffect: "write", tier: 2, idempotency: "required", timeoutMs: 30_000 },
-  releaseBackup: { request: releaseBackupRequest, response: releaseBackupResponse, sideEffect: "destructive", tier: 4, idempotency: "required", timeoutMs: 30_000 },
+  releaseBackup: { request: releaseBackupRequest, response: releaseBackupResponse, sideEffect: "destructive", tier: 4, idempotency: "required", timeoutMs: 30_000, approvalSpend: "in-handler" },
   discardOperations: { request: discardOperationsRequest, response: discardOperationsResponse, sideEffect: "read", tier: 0, idempotency: "none", timeoutMs: 10_000 },
   discardOperation: { request: discardOperationRequest, response: discardOperationResponse, sideEffect: "read", tier: 0, idempotency: "none", timeoutMs: 10_000 },
 } as const satisfies Record<string, MethodSpec>;

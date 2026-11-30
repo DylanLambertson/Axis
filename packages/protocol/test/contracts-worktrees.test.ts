@@ -30,3 +30,24 @@ test("ids start with a letter or a digit", () => {
   rejects(list, { projectId: "a".repeat(65) }, "65 characters");
   rejects(list, { projectId: "" }, "empty");
 });
+
+test("the deferred approval spend: only releaseBackup has it, served or planned, and a spec with it below tier 4 cannot be served", async () => {
+  const { contracts, plannedContracts, specProblem, worktreesDiscardMethods } = await import("../src/index.js");
+  const flagged: string[] = [];
+  for (const table of [contracts, plannedContracts]) {
+    for (const [key, methods] of Object.entries(table)) {
+      for (const [name, spec] of Object.entries(methods as Record<string, object>)) {
+        if (Object.hasOwn(spec, "approvalSpend")) flagged.push(`${key}.${name}=${String((spec as { approvalSpend?: unknown }).approvalSpend)}`);
+      }
+    }
+  }
+  assert.deepEqual(flagged, ["axis.worktrees/1.releaseBackup=in-handler"]);
+  const release = worktreesDiscardMethods.releaseBackup;
+  assert.equal(specProblem(release), null);
+  assert.match(String(specProblem({ ...release, tier: 3 })), /only for a tier 4/);
+  assert.match(String(specProblem({ ...release, tier: 5 })), /only for a tier 4/);
+  assert.match(String(specProblem({ ...release, approvalSpend: "gate" })), /only for a tier 4/);
+  assert.match(String(specProblem(Object.defineProperty({ ...release }, "approvalSpend", { get: () => "in-handler", enumerable: true }))), /only for a tier 4/);
+  const { approvalSpend: _flag, ...unflagged } = release;
+  assert.equal(specProblem(unflagged), null, "absent: the gate's own spend");
+});

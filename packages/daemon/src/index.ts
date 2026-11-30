@@ -13,6 +13,7 @@ export {
   ApprovalError,
   type ActorId,
   type ApprovalGate,
+  type DeferredApproval,
   type ApprovalInput,
   type ApprovalContent,
   type ApprovalContentHook,

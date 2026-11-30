@@ -111,9 +111,37 @@ point, the ticket spent as `beginRestore`'s first statement and T1/T4 inside its
 - **The crash matrix** (six points, restarted twice): the file is exactly the discarded or the restored version, the
   restore is reconciled, the source's file is never left reserved, and each row exists once.
 
-## 7. How DC-4f attaches
+## 7. The release (DC-4f, `discard/release-handler.ts`) and its deferred spend
 
-- **The release** keeps its workspace check and the tier-4 synchronous in-transaction spend.
+`releaseBackup` is tier 4 with `approvalSpend: "in-handler"` (the only method with it, pinned by a test; `specProblem`
+refuses it on any other tier). The approval is spent by the handler, inside the release's intent transaction, after
+every refusal the journal can make, so a release that cannot proceed costs the user nothing.
+- **The handler:** the bare non-user answer; the project mutex from live settlement on (a pending release is completed
+  there); the operation a discard of THIS workspace (`operation_not_found`) before anything is spent; the registry; then
+  the ONE shared release, whose intent makes the journal's refusals (`operation_busy`), writes the start row, and only
+  then calls the hook. The hook spends, then calls `effectPossible()`. A spend the gate refuses (the approval withdrawn,
+  expired or used meanwhile) answers `E_CONFLICT`: confirm again. A backup already released is a new tier-4 decision
+  that answers `released: true` with no second intent (spec 10.3).
+- **The pipeline** (`daemon/src/approval.ts`): for the flagged method it calls the gate's `executeDeferred` instead of
+  `execute`. The handler gets `ctx.spendApproval` (no `ctx.approved`), which marks the request spent only when called,
+  so a cancel before it still withdraws the approval. A handler that answers success without spending is `E_INTERNAL`.
+  A replay from another connection spends its own approval at once and returns the stored reply, as on the gate's own
+  path; the handler never runs again.
+- **The gate** (`gate/approvals-deferred.ts`): `execute`'s own checks before any spend, tier 4 only, then the manager's
+  `prepare`. Afterwards: spent, the completion row as `execute` writes it; never spent, nothing (the challenge stays
+  CONFIRMED for a retry, and expires as usual); the handle is closed either way.
+- **The manager** (`challenge/src/spend.ts`): `prepare` runs exactly `consume`'s checks (and `consume` is now `prepare`,
+  `spend`, the action, the completion: the state-machine table test pins the same answers and audit rows). A deferred
+  `spend` re-reads the record: the same object, its generation unchanged since `prepare` (bumped on every change of
+  state, token or presence), CONFIRMED, for the same caller, request and challenge digests, its token unexpired.
+- **The audit, atomically:** the challenge's audit sink writes to the journal's own database, so the `authorised` row is
+  part of the release's intent transaction. A commit that fails after the spend rolls both back (nothing happened); the
+  challenge stays CONSUMED (burned, the fail-safe side), and the gate writes the completion row with outcome `error`,
+  which names the consumed challenge by its `ref`. A daemon killed between the spend and the commit leaves no release, no
+  row, and its intact backup (a challenge never survives a restart).
+
+## 8. How DC-4f attaches
+
 - **Serving:** the five rows move from `plannedContracts` to the served table in one change, and the handlers are
   registered in compose with `ready()` checked on every call. ONE core, release, settlement, running registry and backup
   admission per host.

@@ -104,8 +104,9 @@ function declaresApproval(spec: MethodSpec): boolean {
  * is not an integer from 0 to 5 (NaN, a string, a float, undefined); a side
  * effect or idempotency mode outside the closed sets; a timeout outside
  * 1..MAX_TIMEOUT_MS; request or response without `safeParse`; a read above
- * tier 1; a destructive, network or credential method below tier 3; and a
- * tier 3 or above method that cannot take an optional `approval`.
+ * tier 1; a destructive, network or credential method below tier 3; a
+ * tier 3 or above method that cannot take an optional `approval`; and an
+ * `approvalSpend` that is not absent or `"in-handler"` on a tier 4 method.
  */
 export function specProblem(spec: unknown): string | null {
   const f = dataFields(spec);
@@ -126,6 +127,14 @@ export function specProblem(spec: unknown): string | null {
     return "a destructive, network or credential method is below tier 3";
   }
   if (t >= 3 && !declaresApproval(f as unknown as MethodSpec)) return "tier 3 or above without an optional approval field";
+  // The deferred spend: read as an own data property like the rest (absent is the gate's own spend).
+  let spend: PropertyDescriptor | undefined;
+  try {
+    spend = Object.getOwnPropertyDescriptor(spec, "approvalSpend");
+  } catch {
+    return "spec is not an object whose fields are plain data properties";
+  }
+  if (spend !== undefined && (!("value" in spend) || spend.value !== "in-handler" || t !== 4)) return "an in-handler approval spend is only for a tier 4 method";
   return null;
 }
 

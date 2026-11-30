@@ -23,6 +23,8 @@ export interface ActionInput {
   readonly tier: number;
   /** Set exactly when the approval gate ran this inside a spent approval (tier >= 3). */
   readonly confirmed: ConfirmedAction | undefined;
+  /** Instead of `confirmed`, for an `approvalSpend: "in-handler"` method: the gate's deferred spend, not yet called. */
+  readonly spend?: () => ConfirmedAction;
   /** A stored result to return instead of running the handler (a gated replay). */
   readonly replayed: JsonValue | undefined;
   /** The parsed payload without its `approval` field: handlers never see an approval reference. */
@@ -36,19 +38,23 @@ export interface ActionInput {
  * approval; the check below is an invariant, not the enforcement.
  */
 export async function runAction(a: ActionInput): Promise<Outcome> {
-  const { p, auditor, tier, confirmed, replayed, data } = a;
+  const { p, auditor, tier, confirmed, replayed, data, spend } = a;
   const { deps: d, identity, req, spec, correlationId, signal } = p;
   const fail = (code: ErrorCode, message: string): Outcome => ({ ok: false, error: makeError(code, message, correlationId) });
-  if (tier >= 3 && confirmed === undefined) {
+  if (tier >= 3 && confirmed === undefined && spend === undefined) {
     d.onInternalError?.(correlationId, new Error("invariant: a tier >= 3 action ran without a spent approval"));
     return fail("E_INTERNAL", "Internal error");
   }
   await auditor.strict("success", replayed === undefined ? { decision: "allow" } : { decision: "allow", replay: true });
   if (signal.aborted) throw new Aborted();
-  if (replayed !== undefined) return { ok: true, result: replayed };
+  if (replayed !== undefined) {
+    // A gated replay costs the approval exactly as on the spending path: spent now, then the stored reply.
+    if (spend !== undefined) spend();
+    return { ok: true, result: replayed };
+  }
   // Shutdown began while this request waited (policy, idempotency, audit): do not start a handler now.
   // At tier >= 3 the approval is already spent, so the check ran before the spend (approval.ts) and cannot refuse here.
-  if (confirmed === undefined && d.draining?.()) {
+  if (confirmed === undefined && spend === undefined && d.draining?.()) {
     await auditor.soft("denied", { decision: "allow", reason: "shutting_down" }); // closes the "allow" row above
     return fail("E_UNAVAILABLE", "The daemon is shutting down");
   }
@@ -67,6 +73,7 @@ export async function runAction(a: ActionInput): Promise<Outcome> {
         ...(req.idempotencyKey !== undefined ? { idempotencyKey: req.idempotencyKey } : {}),
         signal,
         ...(confirmed !== undefined ? { approved: readOnly(confirmed) } : {}),
+        ...(spend !== undefined ? { spendApproval: () => readOnly(spend()) } : {}),
         // This request's own flag (types.ts): a handler that failed after its effect may have happened keeps the key unknown.
         effectPossible: () => {
           if (sideEffecting) a.state.effectPossible = true;

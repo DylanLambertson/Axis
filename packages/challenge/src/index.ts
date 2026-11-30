@@ -8,6 +8,7 @@ export {
   type ChallengeAuditSink,
   type ChallengeManagerOptions,
   type ConfirmedAction,
+  type PreparedSpend,
   type ResolveResult,
   type WithdrawResult,
 } from "./manager.js";
