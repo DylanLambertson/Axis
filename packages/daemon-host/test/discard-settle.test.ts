@@ -163,9 +163,9 @@ test("live settlement finds an OLDER operation's pending release, not the newest
 
 test("a settled open operation's own directories are swept once, before its transaction; the count is in its reconciled row", { skip }, async () => {
   for (const [label, sweep, expected] of [
-    ["two removed", async () => 2, 2],
-    ["a sweep that throws", async () => Promise.reject(new Error("EIO")), 0],
-    ["a sweep that answers no count", async () => "2" as unknown as number, 0],
+    ["two removed", async () => 2, { sweptCount: 2 }],
+    ["a sweep that throws", async () => Promise.reject(new Error("EIO")), { sweepFailed: 1 }],
+    ["a sweep that answers no count", async () => "2" as unknown as number, { sweepFailed: 1 }],
   ] as const) {
     const c = await crashed();
     const r = await atStart(c);
@@ -174,8 +174,17 @@ test("a settled open operation's own directories are swept once, before its tran
     assert.deepEqual([calls.length, calls[0]?.w], [1, c.workspace], `${label}: once, for the open operation only`);
     assert.deepEqual([...(calls[0]?.paths ?? [])].sort(), ["src/x", "src/y", "src/z"], `${label}: its own paths`);
     const row = r.rows().find((x) => x.payload["phase"] === "reconciled" && x.payload["operationId"] === c.open);
-    assert.equal(row?.payload["sweptCount"], expected, label);
+    assert.deepEqual({ ...(row?.payload["sweptCount"] === undefined ? {} : { sweptCount: row?.payload["sweptCount"] }), ...(row?.payload["sweepFailed"] === undefined ? {} : { sweepFailed: row?.payload["sweepFailed"] }) }, expected, label);
     await r.store.close();
     releaseLocks();
   }
+});
+
+test("a sweep that never answers is cut off by its own deadline, and recorded as failed", { skip }, async () => {
+  const c = await crashed();
+  const r = await atStart(c);
+  const s = settlement(r, async () => null, { observeTimeoutMs: 50, sweepTemps: (_w, _p, signal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")))) });
+  await s.start();
+  const row = r.rows().find((x) => x.payload["phase"] === "reconciled" && x.payload["operationId"] === c.open);
+  assert.equal(row?.payload["sweepFailed"], 1);
 });

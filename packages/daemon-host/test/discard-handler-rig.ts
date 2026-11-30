@@ -62,7 +62,13 @@ export interface HandlerKnobs {
   wrapFs?: (fs: DiscardHandlerDeps["fs"]) => DiscardHandlerDeps["fs"];
   wrapCore?: (core: DiscardHandlerDeps["core"]) => DiscardHandlerDeps["core"];
   onAdmit?: () => void;
+  sweepTemps?: DiscardHandlerDeps["sweepTemps"];
+  /** The window the registry reports revoked, read at each check (undefined: none). */
+  revokedWindow?: () => string | undefined;
+  observe?: DiscardHandlerDeps["observe"];
   admission?: import("../src/discard/running.js").BackupAdmission;
+  /** Runs as the core reads the store's usage (inside the intent, before the puts). */
+  onUsage?: () => void;
   /** The broker file system the discard's file system uses (hooks), and its clock for the sweep's grace. */
   brokerFs?: import("../src/bindings/files-fs.js").BrokerFs;
   fsNow?: () => number;
@@ -82,7 +88,8 @@ export async function openHandlerRig(spec: RigSpec, knobs: HandlerKnobs = {}) {
   }
   const clock = { t: 0 };
   const store: BackupStore = await openBackupStore(spec.dir, { lock: lockFor(spec.dir), uid: process.getuid?.(), platform: "linux" });
-  const rawCore = createDiscardCore({ journal, audit: { append: (e) => log.append(e) }, transact: (fn) => withTransaction(db, fn), store, now: () => clock.t });
+  const coreStore = knobs.onUsage === undefined ? store : { ...store, usage: async () => ((knobs.onUsage as () => void)(), store.usage()) };
+  const rawCore = createDiscardCore({ journal, audit: { append: (e) => log.append(e) }, transact: (fn) => withTransaction(db, fn), store: coreStore, now: () => clock.t });
   const release = createDiscardRelease({ journal, audit: { append: (e) => log.append(e) }, tx: journalTx(db), store });
   const dfs = createDiscardFs({ journal, limit: new FilesCallLimit(), platform: "linux", maxFileBytes: FILE_BYTES, ...(knobs.brokerFs === undefined ? {} : { fs: knobs.brokerFs }), ...(knobs.fsNow === undefined ? {} : { now: knobs.fsNow }) });
   const observe = dfs.observe;
@@ -104,10 +111,14 @@ export async function openHandlerRig(spec: RigSpec, knobs: HandlerKnobs = {}) {
     fileExists: async (p) => existsSync(p),
   });
   let revokeChecks = 0;
+  /** Review rounds opened, by any caller. */
+  const rounds = { count: 0 };
+  const counted = { open: (...a: Parameters<typeof review.open>) => (rounds.count++, review.open(...a)) };
   const deps: DiscardHandlerDeps = {
-    review,
+    review: counted,
     journal,
-    runs: { hasActiveRun: () => knobs.runActive === true },
+    // A run of THIS workspace only: any other id is not running.
+    runs: { hasActiveRun: (id: string) => knobs.runActive === true && id === ws },
     scan: knobs.scan ?? (async () => 0),
     mutex: new ProjectMutex(),
     settlement,
@@ -118,15 +129,18 @@ export async function openHandlerRig(spec: RigSpec, knobs: HandlerKnobs = {}) {
       if (knobs.untrusted === true) throw untrusted();
       return mintTicket(projectId, w, clock.t);
     } },
-    revoked: { isRevoked: () => knobs.revokedAfter !== undefined && ++revokeChecks > knobs.revokedAfter },
+    revoked: { isRevoked: (subject: { readonly windowId: string }) => (knobs.revokedWindow !== undefined ? subject.windowId === knobs.revokedWindow() : knobs.revokedAfter !== undefined && ++revokeChecks > knobs.revokedAfter) },
     core: knobs.wrapCore?.(rawCore) ?? rawCore,
     fs: knobs.wrapFs?.(dfs) ?? dfs,
-    observe,
+    sweepTemps: knobs.sweepTemps ?? dfs.sweepTemps,
+    observe: knobs.observe ?? observe,
   };
   const handler = createDiscardHunksHandler(deps);
   const reads = createDiscardReads({ journal });
-  const context = (signal: AbortSignal = new AbortController().signal, actor = "user"): HandlerContext =>
-    ({ identity: { actor, windowId: "w1", connectionId: "c".repeat(22), clientKind: "desktop" }, signal }) as unknown as HandlerContext;
+  /** How many times a handler said its side effect may have happened (`effectPossible`). */
+  const effects = { count: 0 };
+  const context = (signal: AbortSignal = new AbortController().signal, actor = "user", o: { readonly hostWindowId?: string } = {}): HandlerContext =>
+    ({ identity: { actor, windowId: "w1", connectionId: "c".repeat(22), clientKind: "desktop", ...o }, signal, effectPossible: () => void effects.count++ }) as unknown as HandlerContext;
   /** The selection of `hunks` (by index) of `path`, as `axis.review/1.hunks` would have shown them. */
   const select = async (path: string, hunks: readonly number[], ack = false) => {
     const round = await review.open(ws, { caller: { actor: "user", connectionId: "c".repeat(22), windowId: "w1" }, signal: new AbortController().signal });
@@ -138,12 +152,12 @@ export async function openHandlerRig(spec: RigSpec, knobs: HandlerKnobs = {}) {
   };
   const discard = async (items: Array<{ head: string; item: unknown }>, signal?: AbortSignal, actor?: string) =>
     handler(context(signal, actor), { id: ws, head: (items[0] as { head: string }).head, selection: items.map((i) => i.item) } as never);
-  const rows = (): Array<{ action: string; payload: Record<string, unknown> }> =>
-    (db.prepare("SELECT action, payload FROM audit_events WHERE action LIKE 'worktree.%' ORDER BY seq").all() as Array<{ action: string; payload: string }>).map((r) => ({ action: r.action, payload: JSON.parse(r.payload) as Record<string, unknown> }));
+  const rows = (): Array<{ action: string; actor: string; payload: Record<string, unknown> }> =>
+    (db.prepare("SELECT action, actor, payload FROM audit_events WHERE action LIKE 'worktree.%' ORDER BY seq").all() as Array<{ action: string; actor: string; payload: string }>).map((r) => ({ action: r.action, actor: r.actor, payload: JSON.parse(r.payload) as Record<string, unknown> }));
   const close = async (): Promise<void> => {
     await store.close();
     db.close();
   };
-  return { close, spec: { ...spec, workspaceId: ws }, db, log, journal, store, core: rawCore, release, settlement, running, dfs, observe, review, handler, reads, deps, clock, context, select, discard, rows, workspaceId: ws };
+  return { close, effects, rounds, spec: { ...spec, workspaceId: ws }, db, log, journal, store, core: rawCore, release, settlement, running, dfs, observe, review, handler, reads, deps, clock, context, select, discard, rows, workspaceId: ws };
 }
 export type HandlerRig = Awaited<ReturnType<typeof openHandlerRig>>;

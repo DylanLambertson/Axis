@@ -13,7 +13,7 @@
 // by the next start's sweep. A journal row never exists without its blob. The workspace state and the journal's side of the quota are checked again inside the transaction;
 // the orphan side is read before the blobs (DC-4f's project mutex keeps one discard per workspace at a time).
 import { randomBytes } from "node:crypto";
-import type { AuditEventInput } from "@axis/audit";
+import { AxisError, type AuditEventInput } from "@axis/audit";
 import { OPERATION_ID, type FileState, type Journal } from "@axis/journal";
 import { contentDigest, type BackupStore } from "../bindings/backup-store.js";
 import { consumeTicket } from "../gate/project-trust.js";
@@ -74,6 +74,8 @@ export interface DiscardIntent {
    * removed. The asynchronous ones (T2, W, T3) are the accepted window from the gate's admission to the commit.
    */
   readonly stillTrusted: () => boolean;
+  /** The call's signal: checked once more after the quota reads, the last point before the first blob. */
+  readonly signal?: AbortSignal;
   readonly workspaceId: string;
   readonly hunkCount: number;
   /** The scanner's findings: only the count, in the audit row; the journal keeps a flag. */
@@ -86,6 +88,13 @@ export interface RestoreIntent {
   readonly fileIds: readonly string[];
   readonly acceptUncertain?: boolean;
 }
+/**
+ * What the sweep of an operation's directories did, for its closing row: the files it removed (a count, never an
+ * attempt), or that it could not run. Absent: no sweep was made.
+ */
+export type SweepOutcome = { readonly removed: number } | "failed";
+const sweepPayload = (s: SweepOutcome | undefined): Record<string, number> =>
+  s === undefined ? {} : s === "failed" ? { sweepFailed: 1 } : Number.isSafeInteger(s.removed) && s.removed >= 0 ? { sweptCount: s.removed } : { sweepFailed: 1 };
 export type FileStep = "replacing" | "written" | "possibly_written" | "not_applied";
 
 const ACTIONS = { discard: "worktree.discard_hunks", restore: "worktree.restore_backup" } as const;
@@ -110,7 +119,7 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
   };
 
   /** The `phase` audit row of one operation: ids and counts only (section 10.4); the finding count on the start row only. */
-  const auditRow = (opId: string, phase: "start" | "done" | "partial" | "reconciled", actor: "user" | "daemon", secretFindingCount?: number, sweptCount?: number): void => {
+  const auditRow = (opId: string, phase: "start" | "done" | "partial" | "reconciled", actor: "user" | "daemon", secretFindingCount?: number, sweep?: SweepOutcome): void => {
     const d = journal.discardReads.detail(opId);
     if (d === undefined) throw discardError("operation_not_found");
     const counts: Record<string, number> = {};
@@ -125,7 +134,7 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
       outcome: phase === "start" || phase === "done" ? "success" : "failure",
       payload: {
         workspaceId: d.operation.workspaceId, operationId: opId, fileCount: d.operation.fileCount, hunkCount: d.operation.hunkCount, phase, ...counts,
-        lostChangeCount: d.operation.lostChangeCount, ...(secretFindingCount === undefined ? {} : { secretFindingCount }), ...(sweptCount === undefined ? {} : { sweptCount }),
+        lostChangeCount: d.operation.lostChangeCount, ...(secretFindingCount === undefined ? {} : { secretFindingCount }), ...sweepPayload(sweep),
       },
     });
   };
@@ -192,7 +201,7 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
     /** A discard's intent: checks and quotas, the blobs, then one transaction (operation, files, start audit). */
     async beginDiscard(req: DiscardIntent): Promise<{ readonly operationId: string; readonly fileIds: readonly string[] }> {
       // The ticket first: read once with the workspace and the trust check, and spent before anything else is done.
-      const { ticket, stillTrusted, workspaceId: ws } = (req ?? {}) as { ticket?: unknown; stillTrusted?: unknown; workspaceId?: unknown };
+      const { ticket, stillTrusted, workspaceId: ws, signal } = (req ?? {}) as { ticket?: unknown; stillTrusted?: unknown; workspaceId?: unknown; signal?: unknown };
       try {
         const projectId = typeof ws === "string" ? journal.getWorkspace(ws)?.projectId : undefined;
         consumeTicket(ticket, { projectId: projectId ?? "", ...(typeof ws === "string" ? { workspaceId: ws } : {}) }, deps.now);
@@ -209,9 +218,11 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
         }
         if (ok !== true) throw discardError("untrusted");
       };
+      const aborted = (): boolean => signal instanceof AbortSignal && signal.aborted;
       const operationId = newId();
       const put: string[] = [];
       try {
+        trusted(); // a revoke already recorded refuses before any put, not after them
         swept();
         const r = snapshot(req, ws);
         ready(r.workspaceId);
@@ -219,6 +230,8 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
         const bytes = files.reduce((n, f) => n + f.before.length, 0);
         if (bytes > OPERATION_BYTES) throw discardError("backup_quota");
         await quotas(r.workspaceId, bytes);
+        // The last cancellation point: after the store's usage read, before the first blob.
+        if (aborted()) throw new AxisError("E_CANCELLED", "The discard was cancelled");
         inFlight.add(operationId);
         for (const f of files) {
           const stored = await deps.store.put(operationId, f.fileId, f.before);
@@ -307,12 +320,12 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
     },
 
     /** The final transaction of a call that ran to its end, with its `done` or `partial` audit row, by the user. */
-    finish(opId: string): "done" | "partial" | "reconciled" | "open" {
+    finish(opId: string, sweep?: SweepOutcome): "done" | "partial" | "reconciled" | "open" {
       try {
         const op = id(opId);
         return transact(() => {
           const to = journal.discards.finish(op);
-          auditRow(op, to === "done" ? "done" : "partial", "user");
+          auditRow(op, to === "done" ? "done" : "partial", "user", undefined, sweep);
           return to;
         });
       } catch (e) {
@@ -324,12 +337,12 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
      * Settlement of one operation with its `reconciled` audit row, by the daemon (startup and live settlement are its own
      * acts); a terminal operation is a no-op (false). `sweptCount`: the crash leftovers removed in its directories, a count.
      */
-    settle(opId: string, observe: (fileId: string) => "after" | "before" | "neither", sweptCount?: number): boolean {
+    settle(opId: string, observe: (fileId: string) => "after" | "before" | "neither", sweep?: SweepOutcome, actor: "user" | "daemon" = "daemon"): boolean {
       try {
         const op = id(opId);
         return transact(() => {
           const changed = journal.discards.settle(op, observe);
-          if (changed) auditRow(op, "reconciled", "daemon", undefined, typeof sweptCount === "number" && Number.isSafeInteger(sweptCount) && sweptCount >= 0 ? sweptCount : undefined);
+          if (changed) auditRow(op, "reconciled", actor === "user" ? "user" : "daemon", undefined, sweep);
           return changed;
         });
       } catch (e) {

@@ -74,8 +74,25 @@ test("the reads: a page and a detail of this workspace; another workspace's oper
   assert.equal(await answer(r.reads.discardOperation(r.context(), { id: other, operationId } as never)), "operation_not_found", "another workspace's operation");
   assert.equal(await answer(r.reads.discardOperations(r.context(), { id: "nope" } as never)), "workspace_not_ready");
   assert.equal(await answer(r.reads.discardOperations(r.context(), { id: other, cursor: "AAAA" } as never)), "bad_cursor");
-  assert.equal(await answer(r.reads.discardOperations(r.context(undefined, "agent"), { id: r.workspaceId } as never)), "E_NOT_FOUND");
+  assert.equal(await answer(r.reads.discardOperations(r.context(undefined, "plugin"), { id: r.workspaceId } as never)), "E_NOT_FOUND");
   // A finalised workspace's history stays readable.
   r.journal.transitionWorkspace(r.workspaceId, "FINALISED", { outcome: "merged" });
   assert.equal(await answer(r.reads.discardOperation(r.context(), { id: r.workspaceId, operationId } as never)), "ok");
+});
+
+test("the reads report what the journal holds: secretInBackup in a summary, an observation in a detail; an unknown workspace's detail is not ready", { skip }, async () => {
+  const spec = newHandlerWorld({ "a.txt": TEN });
+  writeFileSync(join(spec.wt, "a.txt"), EDITED);
+  const r = await openHandlerRig(spec, {
+    scan: async () => 1,
+    wrapFs: (fs) => ({ withWorkspace: (ws, s, work) => fs.withWorkspace(ws, s, (w) => work({ intake: w.intake, replace: async () => ({ kind: "not_placed", tempLeft: false }) })) }),
+  });
+  await r.settlement.start();
+  await answer(r.discard([await r.select("a.txt", [0])]));
+  const op = r.journal.discardReads.list(r.workspaceId).items[0]?.operationId as string;
+  const page = (await r.reads.discardOperations(r.context(), { id: r.workspaceId } as never)) as { operations: Array<{ secretInBackup: boolean }> };
+  assert.equal(page.operations[0]?.secretInBackup, true);
+  const detail = (await r.reads.discardOperation(r.context(), { id: r.workspaceId, operationId: op } as never)) as { files: Array<{ state: string; consistentWith?: string; observedAt?: number }> };
+  assert.deepEqual([detail.files[0]?.state, detail.files[0]?.consistentWith, typeof detail.files[0]?.observedAt], ["uncertain", "before", "number"]);
+  assert.equal(await answer(r.reads.discardOperation(r.context(), { id: "nope", operationId: op } as never)), "workspace_not_ready");
 });

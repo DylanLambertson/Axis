@@ -26,6 +26,8 @@ export interface Hooks {
   readonly failTemp?: "write" | "sync";
   /** Removing a temporary file fails. */
   readonly failTempRemoval?: boolean;
+  /** Removing a temporary file fails the first time only (the write's own cleanup), then succeeds (a later sweep). */
+  readonly failTempRemovalOnce?: boolean;
   /** Runs right before a rename, with the target's descriptor path (a writer acting in the residual window). */
   readonly beforeRename?: (to: string) => void;
   /** The rename itself fails (the broker answers possibly-written). */
@@ -59,6 +61,7 @@ const isTemp = (p: string): boolean => /\.axis-swap-[0-9a-f]{32}\.tmp$/.test(p);
 /** nodeBrokerFs with failures and interleavings injected at named points. */
 export function hooked(h: Hooks): BrokerFs {
   const base = nodeBrokerFs;
+  let removalFailed = false;
   return {
     ...base,
     async open(p, mode) {
@@ -122,6 +125,10 @@ export function hooked(h: Hooks): BrokerFs {
     },
     async unlink(p) {
       if (isTemp(p) && h.failTempRemoval === true) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      if (isTemp(p) && h.failTempRemovalOnce === true && !removalFailed) {
+        removalFailed = true;
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
       return (base.unlink as NonNullable<BrokerFs["unlink"]>)(p);
     },
   };

@@ -177,9 +177,9 @@ byte by `restoreBackup`, within section 8's limits, and a compromised renderer c
 confirmation. A native dialog on every **-** would train click-through.
 
 **Trust over time** (`discard-handler.md` section 2). The gate's ticket is spent as the intent's first statement; T1 and T4
-(the trust record, the revoke registry) are read again inside the intent's transaction and before each file's
-`replacing` mark, so a revoke stops the next file cleanly. The accepted window is the asynchronous T2, W and T3 only,
-from the gate to the intent's commit: at most 200 puts, inside the call's 30 s.
+(the trust record, the revoke registry) are read before the puts, inside the intent's transaction and before each file's
+`replacing` mark, so a revoke stops the next file cleanly. The accepted window is the asynchronous T2, W and T3 only:
+checked once by the gate, so it runs from the gate to the call's last write (at most 200 files).
 
 **Residual (RR-104).** A compromised authorised renderer can discard without a click. This is bounded by the backup it
 cannot erase, the journal, the audit, the undo and the project trust gate. It is accepted under ADR 0011's renderer model.

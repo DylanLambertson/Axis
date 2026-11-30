@@ -32,8 +32,9 @@ import { resolveSelection } from "../handlers/review-select.js";
 import { fileIdOf } from "../handlers/review-wire.js";
 import type { ReviewService } from "../ports/review.js";
 import type { ProjectMutex } from "../worktrees/project-mutex.js";
-import type { createDiscardCore } from "./core.js";
+import { OPERATION_BYTES, type createDiscardCore } from "./core.js";
 import { discardError } from "./errors.js";
+import { cancelled, finishOrSettle, fsAnswer, trustReader } from "./handler-common.js";
 import { notAvailable } from "./reads.js";
 import type { BackupAdmission, RunningRegistry } from "./running.js";
 import type { createDiscardSettlement, ObservePort } from "./settle.js";
@@ -59,6 +60,8 @@ export interface DiscardHandlerDeps {
   readonly core: Pick<Core, "beginDiscard" | "mark" | "finish" | "settle">;
   /** The discard's file system: only `withWorkspace` (its callback gets `intake` and `replace`), never its internals. */
   readonly fs: Pick<DiscardFs, "withWorkspace">;
+  /** The sweep of the operation's own directories (one of the file system's four functions). */
+  readonly sweepTemps: DiscardFs["sweepTemps"];
   readonly observe: ObservePort;
   readonly onDefect?: (kind: "not_allowed" | "journal_refused" | "internal") => void;
 }
@@ -80,19 +83,6 @@ const reviewAnswer = (e: unknown): never => {
   }
   throw new AxisError("E_UNAVAILABLE", "refused");
 };
-/** The discard file system's refusal by its wire reason. */
-const FS_REASONS: Readonly<Record<DiscardFsRefusal["reason"], [string, string | undefined]>> = {
-  symlink: ["E_CONFLICT", "symlink"], alias: ["E_CONFLICT", "alias"], hard_link: ["E_CONFLICT", "hard_link"], not_owned: ["E_CONFLICT", "not_owned"],
-  not_writable: ["E_CONFLICT", "not_writable"], too_large: ["E_CONFLICT", "backup_quota"], changed: ["E_CONFLICT", "changed"],
-  not_found: ["E_NOT_FOUND", "file_not_found"], unsafe_path: ["E_CONFLICT", "unsafe_path"], unavailable: ["E_UNAVAILABLE", undefined], unsupported: ["E_UNAVAILABLE", undefined],
-};
-const fsAnswer = (e: unknown): never => {
-  if (e instanceof DiscardFsRefusal) {
-    const [code, reason] = FS_REASONS[e.reason];
-    throw new AxisError(code as "E_CONFLICT", "refused", reason === undefined ? {} : { reason });
-  }
-  throw e;
-};
 /** The id git gives these exact bytes as a blob, raw (no filter): SHA-1 or SHA-256 by the round's id length. */
 export function rawBlobOid(bytes: Uint8Array, idLength: number): string {
   const h = createHash(idLength === 64 ? "sha256" : "sha1");
@@ -100,7 +90,6 @@ export function rawBlobOid(bytes: Uint8Array, idLength: number): string {
   h.update(bytes);
   return h.digest("hex");
 }
-const cancelled = (): DaemonError => new DaemonError("E_CANCELLED", "The discard was cancelled");
 
 interface PlannedFile {
   readonly path: string;
@@ -128,7 +117,8 @@ export function createDiscardHunksHandler(deps: DiscardHandlerDeps): Handler {
       return await deps.mutex.exclusive(projectId, () => underMutex(context, workspaceId, projectId, head, selection), context.signal);
     } catch (e) {
       if (e instanceof DaemonError) throw e;
-      if (context.signal.aborted && !(e instanceof AxisError && e.code !== "E_CANCELLED")) throw cancelled();
+      // Cancelled: the abort answers as itself, whatever step noticed it (a refusal that only reports the abort included).
+      if (context.signal.aborted && !(e instanceof AxisError && e.code !== "E_CANCELLED" && e.code !== "E_UNAVAILABLE")) throw cancelled();
       throw toWire("discardHunks", e, deps.onDefect);
     }
   });
@@ -151,55 +141,64 @@ export function createDiscardHunksHandler(deps: DiscardHandlerDeps): Handler {
     // 3. No run of the workspace.
     if (deps.runs.hasActiveRun(workspaceId)) throw new AxisError("E_CONFLICT", "refused", { reason: "run_active" });
     return deps.fs.withWorkspace(workspaceId, context.signal, async (call) => {
-      const files = await call.intake(planned.map((f) => f.path)).catch(fsAnswer);
-      // The same bytes, read once: they must be, raw, the object the round showed (no conversion between the two).
-      files.forEach((f, i) => {
-        const p = planned[i] as PlannedFile;
-        if (rawBlobOid(f.bytes, p.newOid.length) !== p.newOid) throw new AxisError("E_CONFLICT", "refused", { reason: "unsupported_conversion" });
-      });
-      // 5. The scanner over what the backup will hold.
-      let findings = 0;
-      for (const f of files) {
-        try {
-          const n = await deps.scan(Buffer.from(f.bytes).toString("utf8"));
-          findings += Number.isSafeInteger(n) && n > 0 ? n : 0;
-        } catch {
-          throw new AxisError("E_CONFLICT", "refused", { reason: "backup_refused" });
-        }
-      }
-      // 6. Registered before the core's first effect; left in the finally whatever happens.
-      const leave = deps.running.enter(workspaceId);
+      // 5. The sizes first: the operation's 16 MiB and the daemon-wide admission are decided before any byte is read.
+      let admitted: (() => void) | undefined;
       try {
-        const ticket = await deps.gate.admit({ projectId, caller: trustCallOf(context.identity as never), workspaceId, signal: context.signal }).catch((e: unknown) => {
-          if (e instanceof AxisError && e.code === "E_POLICY_DENIED") throw discardError("untrusted");
-          throw e;
+        const files = await call.intake(planned.map((f) => f.path), (total) => {
+          if (total > OPERATION_BYTES) throw discardError("backup_quota");
+          admitted = deps.admission.acquire(total);
+          if (admitted === undefined) throw new AxisError("E_UNAVAILABLE", "refused");
+        }).catch(fsAnswer);
+        // The same bytes, read once: they must be, raw, the object the round showed (no conversion between the two).
+        files.forEach((f, i) => {
+          const p = planned[i] as PlannedFile;
+          if (rawBlobOid(f.bytes, p.newOid.length) !== p.newOid) throw new AxisError("E_CONFLICT", "refused", { reason: "unsupported_conversion" });
         });
-        if (context.signal.aborted) throw cancelled(); // the last point at which nothing has been put
-        const stillTrusted = trustReader(context, projectId, workspaceId);
-        // The daemon-wide admission, held while the backup is put: a call over it refuses at once, nothing written.
-        const admitted = deps.admission.acquire(files.reduce((n, f) => n + f.bytes.length, 0));
-        if (admitted === undefined) throw new AxisError("E_UNAVAILABLE", "refused");
-        const begun = await deps.core.beginDiscard({
-          ticket, stillTrusted, workspaceId,
-          hunkCount: planned.reduce((n, f) => n + f.hunkCount, 0),
-          secretFindingCount: findings,
-          files: files.map((f, i) => ({ path: f.path, before: f.bytes, afterDigest: contentDigest((planned[i] as PlannedFile).plan) })),
-        }).finally(admitted);
-        return await writeAll(call, begun, files, planned, stillTrusted, workspaceId, findings > 0);
+        // 6. The scanner over what the backup will hold.
+        let findings = 0;
+        for (const f of files) {
+          try {
+            const n = await deps.scan(Buffer.from(f.bytes).toString("utf8"));
+            findings += Number.isSafeInteger(n) && n > 0 ? n : 0;
+          } catch {
+            throw new AxisError("E_CONFLICT", "refused", { reason: "backup_refused" });
+          }
+        }
+        // 7. Registered before the core's first effect; left in the finally whatever happens.
+        const leave = deps.running.enter(workspaceId);
+        try {
+          const ticket = await deps.gate.admit({ projectId, caller: trustCallOf(context.identity as never), workspaceId, signal: context.signal }).catch((e: unknown) => {
+            if (e instanceof AxisError && e.code === "E_POLICY_DENIED") throw discardError("untrusted");
+            throw e;
+          });
+          if (context.signal.aborted) throw cancelled(); // the last point at which nothing has been put
+          const stillTrusted = trustReader(journal, deps.revoked, context, projectId, workspaceId);
+          const begun = await deps.core.beginDiscard({
+            ticket, stillTrusted, workspaceId, signal: context.signal,
+            hunkCount: planned.reduce((n, f) => n + f.hunkCount, 0),
+            secretFindingCount: findings,
+            files: files.map((f, i) => ({ path: f.path, before: f.bytes, afterDigest: contentDigest((planned[i] as PlannedFile).plan) })),
+          });
+          // The intent is committed: from here a failure may follow a side effect, so the key is kept outcome-unknown.
+          context.effectPossible?.();
+          admitted?.();
+          admitted = undefined;
+          return await writeAll(context, call, begun, files, planned, stillTrusted, workspaceId, findings > 0);
+        } finally {
+          leave();
+        }
       } finally {
-        leave();
+        admitted?.(); // every exit before the intent's commit gives the admission back
       }
+    }).catch((e: unknown) => {
+      // A refusal of the workspace call itself: an unadmitted workspace, a full file-call limit, another platform.
+      if (e instanceof DiscardFsRefusal) throw e.reason === "not_found" ? discardError("workspace_not_ready") : new AxisError("E_UNAVAILABLE", "refused");
+      throw e;
     });
   }
 
-  /** T1 and T4, synchronously: the project still trusted, and no revoke of the caller's window(s) for this workspace. */
-  function trustReader(context: HandlerContext, projectId: string, workspaceId: string): () => boolean {
-    const identity = context.identity as { readonly windowId: string; readonly hostWindowId?: string };
-    const windows = identity.hostWindowId === undefined ? [identity.windowId] : [identity.windowId, identity.hostWindowId];
-    return () => journal.getProject(projectId)?.trusted === true && windows.every((w) => !deps.revoked.isRevoked({ windowId: w, workspaceId }));
-  }
-
   async function writeAll(
+    context: HandlerContext,
     call: DiscardWorkspace,
     begun: { readonly operationId: string; readonly fileIds: readonly string[] },
     files: readonly IntakeFile[],
@@ -212,10 +211,12 @@ export function createDiscardHunksHandler(deps: DiscardHandlerDeps): Handler {
     const lost = new Set<number>();
     const placed = new Set<number>();
     let unsettled = false;
+    let stopped: "untrusted" | "cancelled" | undefined;
     for (let i = 0; i < files.length; i++) {
-      // 7. A revoke between files stops before the next one: it stays pending, so not_applied.
-      if (!stillTrusted()) {
-        // Every file not yet begun is not applied: it was never marked, so nothing of it was touched.
+      // 8. A cancel or a revoke between files stops before the next one's replacing mark: the files not begun are
+      // marked not_applied, never touched (a file already marked replacing completes or is settled).
+      if (context.signal.aborted || !stillTrusted()) {
+        stopped = context.signal.aborted ? "cancelled" : "untrusted";
         for (let k = i; k < files.length; k++) deps.core.mark(op, begun.fileIds[k] as string, "not_applied");
         break;
       }
@@ -232,21 +233,11 @@ export function createDiscardHunksHandler(deps: DiscardHandlerDeps): Handler {
         unsettled = true; // refused before the rename: unchanged, observed by the settle below
       }
     }
-    // 8. The final transaction, or the settle of what is still replacing.
-    if (unsettled) {
-      const priv = new Map(journal.discardReads.privateFiles(op).map((f) => [f.fileId, f] as const));
-      const seen = new Map<string, "after" | "before" | "neither">();
-      for (const fileId of begun.fileIds) {
-        const f = priv.get(fileId);
-        if (f === undefined || f.state !== "replacing") continue;
-        const got = await deps.observe(workspaceId, f.path, new AbortController().signal).catch(() => null);
-        seen.set(fileId, got === f.afterDigest ? "after" : got === f.beforeDigest ? "before" : "neither");
-      }
-      deps.core.settle(op, (fileId) => seen.get(fileId) ?? "neither");
-    } else {
-      deps.core.finish(op);
-    }
-    if (placed.size === 0) throw discardError("changed");
+    // 9. This call's own crash leftovers (a temporary file it could not remove), swept at once in its operation's own
+    // directories under the project mutex; then the final transaction, or the settle of what is still replacing.
+    await finishOrSettle(deps, op, workspaceId, unsettled, planned.map((f) => f.path));
+    if (placed.size === 0) throw stopped === "cancelled" ? cancelled() : discardError(stopped === "untrusted" ? "untrusted" : "changed");
+    // The reply from this call's own record of each write, which the journal's marks above match file for file.
     const reply = {
       operationId: op,
       discarded: [...placed].map((i) => ({ fileId: fileIdOf((planned[i] as PlannedFile).path), hunkIds: [...(planned[i] as PlannedFile).hunkIds] })),

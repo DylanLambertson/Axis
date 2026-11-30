@@ -35,6 +35,12 @@ test("intake keeps each file's bytes at their own length: 200 tiny files hold by
   assert.equal(files.length, 200);
   for (const f of files) assert.equal(f.bytes.buffer.byteLength, f.bytes.length, `${f.path}: a buffer of its own length`);
   assert.equal(files.reduce((n, f) => n + f.bytes.buffer.byteLength, 0), 400);
+  // What intake itself keeps (its private copies, not the ones `bytes` lends): measured while all 200 are held.
+  const before = process.memoryUsage().arrayBuffers;
+  const held = await intake(w.make(), w.signal, paths);
+  const grown = process.memoryUsage().arrayBuffers - before;
+  assert.equal(held.length, 200);
+  assert.ok(grown < 32 * 1024 * 1024, `200 tiny files hold ${grown} bytes of buffers`);
 });
 
 test("intake: a file changed while it is read is changed; a cancel between files stops; the git directory and a lexical refusal are unsafe_path", { skip }, async () => {
@@ -283,4 +289,51 @@ test("the mount id: the kernel's reader distinguishes two mounts, garbage reads 
   const otherDevice = w.make({ now: () => OLD, fs: hooked({ dirId: other, lstatId: other }) });
   assert.equal(await otherDevice.sweepTemps("w", ["a/f.txt"], w.signal), 0, "a directory on another device is skipped");
   assert.equal(await w.make({ now: () => OLD }).sweepTemps("w", ["a/f.txt"], w.signal), 1, "the same directory on the root's own mount is swept");
+});
+
+test("a replace started after the callback returned is refused; the sweep counts what it removed, not what it tried", { skip }, async () => {
+  const w = discardWorld();
+  writeFileSync(join(w.wt, "a.txt"), "a\n");
+  const d = w.make();
+  let raced: Promise<string> | undefined;
+  await d.withWorkspace("w", w.signal, async (c) => {
+    const [f] = await c.intake(["a.txt"]);
+    const late = c.replace(f as never, enc("plan\n")); // not awaited
+    raced = late.then(() => why(c.replace(f as never, enc("again\n"))));
+  });
+  assert.equal(await raced, "unavailable");
+  assert.equal(readFileSync(join(w.wt, "a.txt"), "utf8"), "plan\n", "only the first write");
+  mkdirSync(join(w.wt, "s"));
+  writeFileSync(join(w.wt, `s/${T(7)}`), "x");
+  assert.equal(await w.make({ now: () => OLD, fs: hooked({ failTempRemoval: true }) }).sweepTemps("w", ["s/f.txt"], w.signal), 0, "a failing removal is not counted");
+});
+
+test("intake hands the caller the sizes before any byte is read, refuses a size that changed by the read, and lends only copies", { skip }, async () => {
+  const w = discardWorld();
+  writeFileSync(join(w.wt, "a.txt"), "aaaa\n");
+  writeFileSync(join(w.wt, "b.txt"), "bb\n");
+  let reads = 0;
+  const d = w.make({ fs: hooked({ afterRead: (p) => void ((p.endsWith("/a.txt") || p.endsWith("/b.txt")) && reads++) }) });
+  let total = -1;
+  const refused = await why(d.withWorkspace("w", w.signal, (c) => c.intake(["a.txt", "b.txt"], (n) => {
+    total = n;
+    throw new DiscardFsRefusal("too_large");
+  })));
+  assert.deepEqual([refused, total, reads], ["too_large", 8, 0], "the sum of the sizes, and nothing read");
+  // A link put in place of the file between the lookup and its read: the read refuses it.
+  writeFileSync(join(w.wt, "same.txt"), "aaaa\n");
+  const { rmSync: rm, symlinkSync: link } = await import("node:fs");
+  assert.equal(await why(w.make().withWorkspace("w", w.signal, (c) => c.intake(["a.txt"], () => {
+    rm(join(w.wt, "a.txt"));
+    link("same.txt", join(w.wt, "a.txt"));
+  }))), "symlink");
+  rm(join(w.wt, "a.txt"));
+  writeFileSync(join(w.wt, "a.txt"), "aaaa\n");
+  // The file grows between the lookup and its read: changed.
+  assert.equal(await why(w.make().withWorkspace("w", w.signal, (c) => c.intake(["a.txt"], () => writeFileSync(join(w.wt, "a.txt"), "aaaa-grown\n")))), "changed");
+  writeFileSync(join(w.wt, "a.txt"), "aaaa\n");
+  const [f] = await w.make().withWorkspace("w", w.signal, (c) => c.intake(["a.txt"]));
+  assert.ok(f !== undefined);
+  f.bytes[0] = 0x7a; // changing a copy
+  assert.equal(Buffer.from(f.bytes).toString(), "aaaa\n", "the bytes the backup and the digest keep cannot be changed through the object");
 });
