@@ -6,9 +6,9 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import { join } from "node:path";
-import { AxisError, withTransaction } from "@axis/audit";
+import { AxisError } from "@axis/audit";
 import { STORE_DIR } from "../src/bindings/backup-store.js";
-import { createDiscardRelease, type ReleaseApproval } from "../src/discard/release.js";
+import { createDiscardRelease, journalTx, type ReleaseApproval } from "../src/discard/release.js";
 import { cleanup, coreRig, D, type CoreRig } from "./discard-core-rig.js";
 import { releaseLocks } from "./backup-store-lock.js";
 
@@ -31,7 +31,7 @@ const blobs = (dir: string): number => readdirSync(join(dir, STORE_DIR)).filter(
 async function released(r: CoreRig): Promise<{ id: string; release: ReturnType<typeof createDiscardRelease> }> {
   const { operationId } = await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("aa"), afterDigest: D("a") }, { path: "b", before: Buffer.from("bb"), afterDigest: D("b") }] });
   r.core.settle(operationId, () => "after");
-  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), inTransaction: () => r.db.isTransaction, store: r.store });
+  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, tx: journalTx(r.db), store: r.store });
   return { id: operationId, release };
 }
 const counting = (answer: () => boolean): ReleaseApproval & { calls: string[] } => {
@@ -75,7 +75,7 @@ test("no approval, a refused approval or a throwing one records nothing and dele
 test("only a terminal discard is released: an open one is busy, a restore or an unknown id not found, and the approval is not asked", { skip }, async () => {
   const r = await coreRig();
   const { operationId } = await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("aa"), afterDigest: D("a") }] });
-  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), inTransaction: () => r.db.isTransaction, store: r.store });
+  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, tx: journalTx(r.db), store: r.store });
   const open = counting(() => true);
   assert.equal(await reason(release.releaseBackup(operationId, open)), "operation_busy");
   assert.equal(r.journal.discardReads.detail(operationId)?.operation.release, "none", "the refused intent rolled back");
@@ -90,7 +90,7 @@ test("a deletion that fails leaves release pending with its intent; completing i
   const { id } = await released(r);
   let fail = true;
   const store = { remove: async (op: string, f: string) => (fail ? Promise.reject(Object.assign(new Error("EIO"), { name: "StoreRefusal" })) : r.store.remove(op, f)) };
-  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), inTransaction: () => r.db.isTransaction, store });
+  const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, tx: journalTx(r.db), store });
   assert.equal(await reason(release.releaseBackup(id, counting(() => true))), "E_UNAVAILABLE");
   assert.equal(r.journal.discardReads.detail(id)?.operation.release, "pending");
   assert.equal(blobs(r.dir), 2, "the intent committed first; nothing was deleted");
@@ -116,7 +116,7 @@ test("an audit that fails at the intent consumes no approval: the hook comes aft
   const r = await coreRig();
   const { id } = await released(r);
   const failing = createDiscardRelease({
-    journal: r.journal, transact: (fn) => withTransaction(r.db, fn), inTransaction: () => r.db.isTransaction, store: r.store,
+    journal: r.journal, tx: journalTx(r.db), store: r.store,
     audit: {
       append: (e) => {
         if (e.action === "worktree.release_backup") throw new Error("the audit write failed");

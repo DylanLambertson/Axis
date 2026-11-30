@@ -42,7 +42,7 @@ export interface DiscardSettlementDeps {
 }
 
 const bounded = (v: number | undefined, fallback: number, max: number): number => {
-  const n = v ?? fallback;
+  const n = v === undefined ? fallback : v; // null is not "use the default"
   if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || n > max) throw new TypeError("a settlement time bound is not valid");
   return n;
 };
@@ -105,7 +105,11 @@ export function createDiscardSettlement(deps: DiscardSettlementDeps) {
     if (deps.store.sweepState() !== "done") throw unavailable();
     await each((u) => u.release === "pending", (id) =>
       deps.release.completePending(id).catch((e: unknown) => {
-        deps.onDiagnostic?.("release_stuck"); // fail closed, and say why, in a closed word
+        try {
+          deps.onDiagnostic?.("release_stuck"); // fail closed, and say why, in a closed word
+        } catch {
+          // a failing diagnostic never changes the answer
+        }
         throw e;
       }),
     );

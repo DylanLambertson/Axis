@@ -8,7 +8,7 @@ import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { AxisError, withTransaction } from "@axis/audit";
 import { STORE_DIR } from "../src/bindings/backup-store.js";
-import { createDiscardRelease, type DiscardReleaseDeps, type ReleaseApproval } from "../src/discard/release.js";
+import { createDiscardRelease, journalTx, type DiscardReleaseDeps, type ReleaseApproval } from "../src/discard/release.js";
 import { createDiscardSettlement } from "../src/discard/settle.js";
 import { cleanup, coreRig, D, type CoreRig } from "./discard-core-rig.js";
 import { lockFor, releaseLocks } from "./backup-store-lock.js";
@@ -29,7 +29,7 @@ const reason = async (p: Promise<unknown> | (() => unknown)): Promise<string> =>
 };
 const blobs = (dir: string): number => readdirSync(join(dir, STORE_DIR)).filter((n) => n.endsWith(".blob")).length;
 const releaseOf = (r: CoreRig, o: Partial<DiscardReleaseDeps> = {}) =>
-  createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, transact: (fn) => withTransaction(r.db, fn), inTransaction: () => r.db.isTransaction, store: r.store, ...o });
+  createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, tx: journalTx(r.db), store: r.store, ...o });
 /** A finished discard of two files (settled with nothing written, or finished with both written). */
 async function settled(r: CoreRig, written = false): Promise<string> {
   const { operationId, fileIds } = await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a", before: Buffer.from("aa"), afterDigest: D("a") }, { path: "b", before: Buffer.from("bb"), afterDigest: D("b") }] });
@@ -180,17 +180,79 @@ test("each transaction guard on its own: no approval consumed inside an open tra
   r.db.exec("ROLLBACK");
   assert.deepEqual(consumed, [], "refused at entry: the approval was never asked");
   r.journal.discards.releaseIntent(id);
-  let calls = 0;
   let removals = 0;
+  // A transaction opened on the journal's handle during the first removal: the read before the second one sees it.
   const midway = releaseOf(r, {
-    // False at entry and for the two reads before the loop, then as if a transaction had opened under the completion:
-    // only the read before the first removal sees it.
-    inTransaction: () => ++calls > 3,
-    store: { remove: async (...a: Parameters<typeof r.store.remove>) => (removals++, r.store.remove(...a)) },
+    store: { remove: async (...a: Parameters<typeof r.store.remove>) => {
+      if (++removals === 1) r.db.exec("BEGIN");
+      return r.store.remove(...a);
+    } },
   });
   assert.equal(await reason(midway.completePending(id)), "not_allowed");
-  assert.equal(removals, 0, "no blob removed on a state read inside a transaction");
-  assert.equal(blobs(r.dir), 2);
+  r.db.exec("ROLLBACK");
+  assert.equal(removals, 1, "no blob removed on a state read inside a transaction");
+  assert.equal(blobs(r.dir), 1);
+  // And the finalisation: a transaction opened after the last removal refuses it, so no done row can be rolled back.
+  let n = 0;
+  const late = releaseOf(r, { store: { remove: async (...a: Parameters<typeof r.store.remove>) => {
+    const p = await r.store.remove(...a);
+    if (++n === 2) r.db.exec("BEGIN");
+    return p;
+  } } });
+  assert.equal(await reason(late.completePending(id)), "not_allowed");
+  r.db.exec("ROLLBACK");
+  assert.deepEqual(rows(r), [], "no done row");
+  await releaseOf(r).completePending(id);
+  assert.deepEqual(rows(r), ["done"], "a later completion finishes it");
+});
+
+test("the release takes only journalTx(db)'s pair: a hand-built pair is refused, so transact and inTransaction cannot diverge", { skip }, async () => {
+  const r = await coreRig();
+  assert.throws(() => releaseOf(r, { tx: { transact: (fn) => withTransaction(r.db, fn), inTransaction: () => false } }), TypeError);
+  const tx = journalTx(r.db);
+  assert.ok(Object.isFrozen(tx));
+  r.db.exec("BEGIN");
+  assert.equal(tx.inTransaction(), true, "the same handle the transactions run on");
+  r.db.exec("ROLLBACK");
+});
+
+test("a release stalled mid-deletion while another instance finishes it answers released, not not_allowed", { skip }, async () => {
+  const r = await coreRig();
+  const id = await settled(r);
+  let gate = (): void => undefined;
+  const held = new Promise<void>((res) => (gate = res));
+  let first = true;
+  const stalled = releaseOf(r, { store: { remove: async (...a: Parameters<typeof r.store.remove>) => {
+    if (first) {
+      first = false;
+      await held; // the other instance finishes the whole release meanwhile
+    }
+    return r.store.remove(...a).catch(() => undefined);
+  } } });
+  const call = stalled.releaseBackup(id, { consume: () => true });
+  await new Promise((res) => setTimeout(res, 20));
+  await releaseOf(r).completePending(id);
+  gate();
+  assert.deepEqual(await call, { released: true });
+  assert.deepEqual(rows(r), ["start", "done"]);
+});
+
+test("a String object observed for a file is neither (deterministic: one file)", { skip }, async () => {
+  const r = await coreRig();
+  const { operationId, fileIds } = await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: [{ path: "only", before: Buffer.from("o"), afterDigest: D("after") }] });
+  r.core.mark(operationId, fileIds[0] as string, "replacing");
+  const s = createDiscardSettlement({ journal: r.journal, store: r.store, core: r.core, release: releaseOf(r), observe: async () => new String(D("after")) as never });
+  await s.start();
+  assert.equal(r.journal.discardReads.detail(operationId)?.files[0]?.consistentWith, "neither");
+});
+
+test("a failing diagnostic never changes the answer; null is not a time bound", { skip }, async () => {
+  const r = await coreRig();
+  const id = await settled(r);
+  r.journal.discards.releaseIntent(id);
+  const s = createDiscardSettlement({ journal: r.journal, store: r.store, core: r.core, observe: async () => null, onDiagnostic: () => { throw new Error("the log failed"); }, release: releaseOf(r, { store: { remove: () => Promise.reject(Object.assign(new Error("EIO"), { name: "StoreRefusal" })) } }) });
+  assert.equal(await reason(s.start()), "E_UNAVAILABLE");
+  for (const k of ["observeTimeoutMs", "observeDeadlineMs"] as const) assert.throws(() => createDiscardSettlement({ journal: r.journal, store: r.store, core: r.core, release: releaseOf(r), observe: async () => null, [k]: null as never }), TypeError, k);
 });
 
 test("concurrent starts are one settlement: a pending release is completed once", { skip }, async () => {

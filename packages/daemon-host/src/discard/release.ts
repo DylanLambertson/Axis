@@ -8,7 +8,7 @@
 //      written exactly once (the journal refuses a second finalisation).
 // The intent commits before the first removal, so a crash in between leaves `release: pending` with the blobs intact, and
 // settlement repeats steps 2 and 3 from the recorded intent without a new approval.
-import type { AuditEventInput } from "@axis/audit";
+import { withTransaction, type AuditEventInput, type DatabaseSync } from "@axis/audit";
 import { OPERATION_ID, type Journal } from "@axis/journal";
 import type { BackupStore } from "../bindings/backup-store.js";
 import { closed, discardError } from "./errors.js";
@@ -26,29 +26,43 @@ export interface DiscardReleaseDeps {
   readonly journal: Pick<Journal, "discards" | "discardReads">;
   /** The sealed writer, sharing the journal's database (as for the core). */
   readonly audit: { append(e: AuditEventInput): unknown };
-  readonly transact: <T>(fn: () => T) => T;
-  /**
-   * True while a transaction is open on the journal's database handle (`() => db.isTransaction`). A release must start at
-   * the top level: inside an open transaction its intent would not be committed when the blobs are removed, and a later
-   * rollback would leave the blobs gone with no release recorded.
-   */
-  readonly inTransaction: () => boolean;
+  /** The journal handle's transaction pair, from `journalTx(db)` only. */
+  readonly tx: JournalTx;
   readonly store: Pick<BackupStore, "remove">;
 }
 
+/**
+ * One database handle's transactions: `transact` (nested calls join it) and `inTransaction` (true while one is open).
+ * A release must start at the top level: inside an open transaction its intent would not be committed when the blobs are
+ * removed, and a rollback would leave the blobs gone with no release recorded. Both are built from ONE handle here, so a
+ * miswiring cannot check one handle and write through another; the release takes only a pair this factory made.
+ */
+export interface JournalTx {
+  readonly transact: <T>(fn: () => T) => T;
+  readonly inTransaction: () => boolean;
+}
+const minted = new WeakSet<object>();
+export function journalTx(db: DatabaseSync): JournalTx {
+  const pair: JournalTx = Object.freeze({ transact: <T>(fn: () => T): T => withTransaction(db, fn), inTransaction: () => db.isTransaction });
+  minted.add(pair);
+  return pair;
+}
+
 export function createDiscardRelease(deps: DiscardReleaseDeps) {
-  const { journal, transact } = deps;
+  if (!minted.has(deps.tx)) throw new TypeError("the release takes the transaction pair of journalTx(db) only");
+  const { journal } = deps;
+  const { transact, inTransaction } = deps.tx;
   const row = (workspaceId: string, operationId: string, phase: "start" | "done", actor: "user" | "daemon"): void =>
     void deps.audit.append({ actor, action: "worktree.release_backup", target: `workspace:${workspaceId}`, outcome: "success", payload: { workspaceId, operationId, phase } });
   /** At the top level only, with a well-formed id: anything else is refused before any effect. */
   const entry = (operationId: unknown): string => {
     if (typeof operationId !== "string" || !OPERATION_ID.test(operationId)) throw discardError("not_allowed");
-    if (deps.inTransaction()) throw discardError("not_allowed");
+    if (inTransaction()) throw discardError("not_allowed");
     return operationId;
   };
   /** The release state as COMMITTED: read only at the top level, so an uncommitted intent is never taken for one. */
   const committedRelease = (operationId: string): string | undefined => {
-    if (deps.inTransaction()) throw discardError("not_allowed");
+    if (inTransaction()) throw discardError("not_allowed");
     return journal.discardReads.detail(operationId)?.operation.release;
   };
 
@@ -72,9 +86,14 @@ export function createDiscardRelease(deps: DiscardReleaseDeps) {
     if (committedRelease(operationId) === "done") return;
     if (committedRelease(operationId) !== "pending") throw discardError("not_allowed");
     for (const f of journal.discardReads.privateFiles(operationId)) {
-      if (committedRelease(operationId) !== "pending") throw discardError("not_allowed");
+      const now = committedRelease(operationId);
+      if (now === "done") return; // another release instance finished it: released, as this call asked
+      if (now !== "pending") throw discardError("not_allowed");
       await deps.store.remove(operationId, f.fileId);
     }
+    // The finalisation at the top level too: inside a caller's transaction a rollback could undo the done row after the
+    // call answered released.
+    if (inTransaction()) throw discardError("not_allowed");
     transact(() => {
       const now = journal.discardReads.detail(operationId)?.operation.release;
       if (now === "done") return; // another settlement finished first: its row is the one
