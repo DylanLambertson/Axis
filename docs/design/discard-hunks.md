@@ -268,7 +268,7 @@ what it recognises.
   audit database is unaffected.
 - **Tests:**
   - an interval heartbeat and an unrelated cancellation request during a maximum (16 MiB, 200-file) backup: main-thread
-    lag under 50 ms, and the cancellation answered. The host and the margin are stated with the result;
+    lag bounded by the host's idle lag (disk-backed), no sync file call in a put, the cancellation answered; host stated;
   - the 2-operation bound, by counting concurrent calls;
   - a slow store, a full store, an I/O-failing store and a refused directory (a symlink, another owner, a wrong mode);
   - the 32 MiB admission boundary, and bounded, cancellable startup work.

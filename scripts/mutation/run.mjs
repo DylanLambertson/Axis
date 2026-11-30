@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 //
 // The mutation runner shared by scripts/mutation/*.mjs (N1f review 1 nit 3). A mutant is
-// [fileKey, name, from, to] or [fileKey, name, from, to, equivalentReason]:
+// [fileKey, name, from, to] or [fileKey, name, from, to, equivalentReason]; `from` and `to` may be arrays of equal
+// length, for one mutant made of several edits in the same file:
 //
 // - it replaces the ONE occurrence of `from` with `to` in the compiled file, runs the tests listed for that file, and
 //   restores the file;
@@ -41,13 +42,16 @@ export function runMutants({ root, files, tests, mutants, timeoutMs = 300_000, n
   const tally = { killed: 0, equivalent: 0, survived: 0, stale: 0, error: 0, misclassified: 0 };
   try {
     for (const [f, name, from, to, equivalent] of mutants) {
-      const n = orig[f].split(from).length - 1;
-      if (n !== 1) {
-        console.log(`STALE(${n}) ${name} [${f}: ${files[f]}]`);
+      // One edit, or several in the same file (`from` and `to` as arrays of equal length, each anchor found once).
+      const froms = Array.isArray(from) ? from : [from];
+      const tos = Array.isArray(to) ? to : [to];
+      const counts = froms.map((a) => orig[f].split(a).length - 1);
+      if (froms.length !== tos.length || counts.some((n) => n !== 1)) {
+        console.log(`STALE(${counts.join(",")}) ${name} [${f}: ${files[f]}]`);
         tally.stale++;
         continue;
       }
-      writeFileSync(files[f], orig[f].replace(from, to));
+      writeFileSync(files[f], froms.reduce((text, a, i) => text.replace(a, tos[i]), orig[f]));
       const r = runTests(tests[f]);
       writeFileSync(files[f], orig[f]);
       if (r.error !== undefined || r.signal !== null || r.status === null) {

@@ -1,11 +1,13 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // DC-4b (docs/design/discard-hunks.md sections 9.1 and 9.3): a daemon killed after each step of a blob write leaves either
 // no blob or the whole blob, never part of one, and the next start's sweep leaves nothing behind; and a 16 MiB, 200-file
-// backup leaves the event loop responsive. Linux only.
+// backup leaves the event loop responsive, measured against the same host's idle lag. Linux only.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statfsSync } from "node:fs";
+import fsModule from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { cpus, loadavg, release, tmpdir } from "node:os";
 import { join } from "node:path";
 import { lockFor, releaseLocks } from "./backup-store-lock.js";
@@ -45,9 +47,22 @@ test("a kill after each step of a write: no blob or the whole blob, and the next
   }
 });
 
-test("a 16 MiB, 200-file backup keeps the event loop responsive: lag within 50 ms of the same host's idle lag", { skip }, async (t) => {
+/** statfs(2)'s f_type for tmpfs. */
+const TMPFS_MAGIC = 0x01021994;
+/** The bound for one attempt: relative to the same host's idle lag, with an absolute floor (a store on the event loop
+ * blocks it for about a second here: 200 synchronous writes and syncs of the 16 MiB, run in one tick). */
+const lagBound = (idle: number): number => Math.max(8 * idle, 150);
+
+test("a 16 MiB, 200-file backup keeps the event loop responsive: within max(8x idle, 150 ms) in at least 2 of up to 5 attempts", { skip }, async (t) => {
   const d = fresh();
+  // On tmpfs an fsync costs nothing, so a store doing its I/O on the event loop blocks only tens of ms, inside the healthy
+  // range: no timing bound separates the two there. The deterministic test below covers every file system.
+  if (statfsSync(d).type === TMPFS_MAGIC) {
+    t.skip("the data directory is on tmpfs: the timing bound is meaningful only on a disk-backed directory");
+    return;
+  }
   const s = await openBackupStore(d, { lock: lockFor(d), uid: process.getuid?.(), platform: "linux" });
+  /** The longest gap past a 5 ms heartbeat while `work` runs. */
   const lagDuring = async (work: () => Promise<unknown>): Promise<number> => {
     let max = 0;
     let last = performance.now();
@@ -63,20 +78,44 @@ test("a 16 MiB, 200-file backup keeps the event loop responsive: lag within 50 m
     }
     return max;
   };
+  const idleLag = (): Promise<number> => lagDuring(() => new Promise((r) => setTimeout(r, 1000)));
   const blob = Buffer.alloc(16 * 1024 * 1024 / 200, 0x62);
-  // Up to three attempts, each its own idle baseline and its own operation: another suite competing for the CPU can
-  // spoil one measurement, while a store that did its I/O on the event loop would block well over 50 ms every time.
+  // Each attempt is measured against the host's idle lag taken just BEFORE and just AFTER it (the larger of the two), so a
+  // load spike that spans the attempt raises its own baseline. Two attempts must pass: one lucky run is not enough, while
+  // a store doing its I/O on the event loop fails every attempt (scripts/mutation/backup-store-lag.mjs keeps that mutant).
   const tries: string[] = [];
-  let ok = false;
-  for (let attempt = 0; attempt < 3 && !ok; attempt++) {
-    const idle = await lagDuring(() => new Promise((r) => setTimeout(r, 1500)));
+  let passed = 0;
+  for (let attempt = 0; attempt < 5 && passed < 2; attempt++) {
+    const before = await idleLag();
     const op = `${"O".repeat(20)}${attempt}${attempt}`;
     const ids = Array.from({ length: 200 }, (_, i) => `F${String(i).padStart(21, "0")}`);
     const busy = await lagDuring(() => Promise.all(ids.map((f) => s.put(op, f, blob))));
-    tries.push(`idle ${idle.toFixed(1)} ms, during ${busy.toFixed(1)} ms`);
-    ok = busy < idle + 50;
+    const idle = Math.max(before, await idleLag());
+    const ok = busy <= lagBound(idle);
+    if (ok) passed++;
+    tries.push(`idle ${idle.toFixed(1)} ms, during ${busy.toFixed(1)} ms (bound ${lagBound(idle).toFixed(0)}) ${ok ? "pass" : "over"}`);
   }
   t.diagnostic(`host: Linux ${release()}, ${cpus().length} cores, load ${loadavg().map((x) => x.toFixed(1)).join("/")}; ${tries.join("; ")}`);
   await s.close();
-  assert.ok(ok, `lag over the idle baseline by 50 ms or more in every attempt: ${tries.join("; ")}`);
+  assert.ok(passed >= 2, `fewer than 2 attempts within max(8x idle, 150 ms): ${tries.join("; ")}`);
+});
+
+test("a backup does no synchronous file I/O: no node:fs *Sync call runs while 20 blobs are put (any file system)", { skip }, async () => {
+  const d = fresh();
+  const s = await openBackupStore(d, { lock: lockFor(d), uid: process.getuid?.(), platform: "linux" });
+  // node:fs's default export is its one mutable module object, the one every importer of node:fs calls through.
+  const fs = fsModule as unknown as Record<string, unknown>;
+  const names = Object.keys(fs).filter((k) => k.endsWith("Sync") && typeof fs[k] === "function");
+  const saved = new Map(names.map((k) => [k, fs[k]]));
+  const calls: string[] = [];
+  for (const k of names) fs[k] = (...a: unknown[]) => (calls.push(k), (saved.get(k) as (...a: unknown[]) => unknown)(...a));
+  syncBuiltinESMExports(); // the named and namespace ES imports of node:fs now see the wrappers too
+  try {
+    await Promise.all(Array.from({ length: 20 }, (_, i) => s.put(`${"S".repeat(20)}00`, `F${String(i).padStart(21, "0")}`, Buffer.alloc(4096, 0x63))));
+  } finally {
+    for (const [k, v] of saved) fs[k] = v;
+    syncBuiltinESMExports();
+  }
+  await s.close();
+  assert.deepEqual(calls, [], "every store call goes through node:fs/promises");
 });
