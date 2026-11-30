@@ -11,7 +11,7 @@
 //   files for the target platform, each a regular file with no symlink in any path component, compared by sha256; an unlisted
 //   top-level lib/*.js refuses (it is not staged either way: the refusal is a tripwire for a changed install). The
 //   verified bytes themselves are written, then hashed again. A platform the manifest does not list, or lists as "unpromoted"
-//   (linux-x64 until its first build is promoted, §5), refuses. It stages into a fresh private sibling directory and renames it
+//   (linux-x64 was, until its promotion, §5), refuses. It stages into a fresh private sibling directory and renames it
 //   into place only when every file passed, so a refusal leaves nothing, and an existing output (or a dangling link) refuses.
 // - lib/shared and lib/worker are Windows-only and not staged (Windows is refused in v1, §8). lib/utils.js is REPLACED (P4): the
 //   staged file is ours (apps/desktop/native/node-pty-utils.js, one approved path, no search, §6), checked against the entry's

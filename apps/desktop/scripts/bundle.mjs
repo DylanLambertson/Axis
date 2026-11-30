@@ -21,7 +21,7 @@ export const TEST_BUNDLE_MARKER = "AXIS-TEST-BUNDLE";
 
 /**
  * Refuses a bundle that must never ship: one stamped as a test bundle. Every packaging step calls this on the tree it packs
- * (OS-21's packaging included); the conformance's scratch-manifest bundle carries the marker.
+ * (OS-21's packaging included); every native-terminal or other-manifest bundle (the conformance's included) carries the marker.
  */
 export function assertShippable(dir) {
   let marked = true;
@@ -110,7 +110,7 @@ function filesUnder(dir, base = dir) {
  * (never the attestations). `native`: a directory holding the promoted build's files at the manifest's paths, staged with the
  * package's runtime files into native/node-pty beside the pty entry (refused unless the platform is promoted).
  * `manifestPath` (a function parameter only: no CLI flag and no environment variable sets it): another manifest, for the native
- * conformance's scratch promotion (OS-3p P5). With it, or with `nativeTerminal`, the output is stamped as a TEST bundle, which
+ * conformance's tests (OS-3p P5: an unpromoted fixture's scratch promotion; the CI run uses the committed manifest). With it, or with `nativeTerminal`, the output is stamped as a TEST bundle, which
  * assertShippable refuses: so a conformance bundle cannot ship, before or after the promotion.
  */
 export async function bundle(out = join(appDir, "dist", "app"), { smoke = false, dev = false, rendererEntry = undefined, nativeTerminal = false, native = undefined, platform = process.platform, arch = process.arch, manifestPath = MANIFEST } = {}) {

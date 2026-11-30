@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // OS-3p P5: the native conformance's own parsers and guards (conformance/checks.mjs, expected.mjs, stage.mjs's refusals), and
-// the scratch-manifest bundle's TEST stamp (scripts/bundle.mjs). No native code runs here: the job in CI is the real run. The
+// the conformance bundles' TEST stamp (scripts/bundle.mjs). No native code runs here: the job in CI is the real run. The
 // readelf and objdump fixtures are those tools' output for the first build e333c757…, whose pinned facts the promoted
 // patched build b4f8ef67… shares (the conformance runs check them on it). Mutants: scripts/mutation/os-3p-conform.mjs.
 import { test } from "node:test";
