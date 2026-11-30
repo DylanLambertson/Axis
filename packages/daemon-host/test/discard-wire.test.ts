@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { AxisError } from "@axis/audit";
 import { DISCARD_HUNKS_REASONS, DISCARD_OPERATION_REASONS, DISCARD_OPERATIONS_REASONS, RELEASE_BACKUP_REASONS, RESTORE_BACKUP_REASONS } from "@axis/protocol";
 import { discardError } from "../src/discard/errors.js";
-import { CORE_REASONS, CORE_TO_WIRE, toWire } from "../src/discard/wire.js";
+import { CORE_REASONS, CORE_TO_WIRE, failureDetail, toWire } from "../src/discard/wire.js";
 import { PLUGIN_DENY_METHODS } from "../src/policy/plugin-rules.js";
 import { WEB_ALLOWED } from "../src/policy/rule-table-policy.js";
 import { PLANNED_RULES } from "../src/policy/index.js";
@@ -64,4 +64,22 @@ test("none of the methods is served yet: each answers E_METHOD_NOT_FOUND through
   const user = await s.connect("user#conn-1#desktop", ["axis.worktrees", FILES]);
   for (const m of METHODS) assert.equal((await user.call("axis.worktrees", m, { id: "w1" })).error?.code, "E_METHOD_NOT_FOUND", m);
   assert.notEqual((await user.call("axis.worktrees", "list", {})).error?.code, "E_METHOD_NOT_FOUND", "the served methods still answer");
+});
+
+test("a handler's own reason passes with its code; a cancel stays bare; a throwing counter counts once; a failure detail is checked", () => {
+  for (const [code, reason] of [["E_CONFLICT", "head_moved"], ["E_CONFLICT", "truncated_hunk"], ["E_INVALID_ARGUMENT", "no_hunks"]] as const) {
+    const w = toWire(new AxisError(code, "x", { reason }));
+    assert.deepEqual([w.code, { ...w.detail }], [code, { reason }], reason);
+  }
+  assert.equal(toWire(new AxisError("E_NOT_FOUND", "x", { reason: "head_moved" })).code, "E_INTERNAL", "a reason under the wrong code is a defect");
+  assert.deepEqual([toWire(new AxisError("E_CANCELLED", "x")).code, { ...toWire(new AxisError("E_CANCELLED", "x")).detail }], ["E_CANCELLED", {}]);
+  let calls = 0;
+  const w = toWire(new Error("x"), () => {
+    calls++;
+    throw new Error("the counter failed");
+  });
+  assert.deepEqual([w.code, calls], ["E_INTERNAL", 1]);
+  const ok = { operationId: "A".repeat(22), written: ["a".repeat(64)], possiblyWritten: [], notApplied: [], lostChange: [] };
+  assert.deepEqual(failureDetail(ok), ok);
+  assert.equal(failureDetail({ ...ok, extra: 1 }), undefined);
 });

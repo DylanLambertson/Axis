@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  DISCARD_HUNKS_REASONS, DISCARD_OPERATION_REASONS, DISCARD_OPERATIONS_REASONS, lookupMethod, lookupMethodIn, plannedContracts, RELEASE_BACKUP_REASONS, RESTORE_BACKUP_REASONS,
+  discardFailureDetailSchema, DISCARD_HUNKS_REASONS, DISCARD_OPERATION_REASONS, DISCARD_OPERATIONS_REASONS, lookupMethod, lookupMethodIn, plannedContracts, RELEASE_BACKUP_REASONS, RESTORE_BACKUP_REASONS,
   responseEnvelopeSchema,
 } from "../src/index.js";
 
@@ -62,7 +62,7 @@ test("restoreBackup, releaseBackup and the reads: ids of their exact form, accep
 });
 
 const summary = (n: number) => ({
-  operationId: `${"B".repeat(20)}${String(n).padStart(2, "0")}`, kind: "discard" as const, state: "partial" as const, sourceOperationId: OP, fileCount: 200,
+  operationId: `${"B".repeat(20)}${String(n).padStart(2, "0")}`, kind: "discard" as const, state: "partial" as const, fileCount: 200,
   counts: { written: 100, possibly_written: 50, not_applied: 25, uncertain: 25 }, secretInBackup: true, release: "pending" as const,
 });
 
@@ -95,9 +95,9 @@ test("the closed reasons are pinned: a pending release is backup_released, works
     E_CONFLICT: ["changed", "unsafe_path", "symlink", "alias", "hard_link", "run_active", "backup_missing", "backup_released", "already_restored", "not_applied", "uncertain_needs_decision", "operation_busy", "workspace_not_ready"],
     E_NOT_FOUND: ["file_not_found", "operation_not_found"],
   });
-  assert.deepEqual(RELEASE_BACKUP_REASONS, { E_CONFLICT: ["operation_busy"], E_NOT_FOUND: ["operation_not_found"] });
-  assert.deepEqual(DISCARD_OPERATIONS_REASONS, { E_INVALID_ARGUMENT: ["bad_cursor"] });
-  assert.deepEqual(DISCARD_OPERATION_REASONS, { E_NOT_FOUND: ["operation_not_found"] });
+  assert.deepEqual(RELEASE_BACKUP_REASONS, { E_CONFLICT: ["operation_busy", "workspace_not_ready"], E_NOT_FOUND: ["operation_not_found"] });
+  assert.deepEqual(DISCARD_OPERATIONS_REASONS, { E_CONFLICT: ["workspace_not_ready"], E_INVALID_ARGUMENT: ["bad_cursor"] });
+  assert.deepEqual(DISCARD_OPERATION_REASONS, { E_CONFLICT: ["workspace_not_ready"], E_NOT_FOUND: ["operation_not_found"] });
   const all = [DISCARD_HUNKS_REASONS, RESTORE_BACKUP_REASONS, RELEASE_BACKUP_REASONS, DISCARD_OPERATIONS_REASONS, DISCARD_OPERATION_REASONS].flatMap((t) => Object.values(t).flat());
   for (const coreOnly of ["journal_refused", "not_allowed", "release_pending"]) assert.equal(all.includes(coreOnly as never), false, coreOnly);
 });
@@ -117,4 +117,27 @@ test("planned, not served: no client can call them, and their rows are pinned (l
   ]);
   assert.equal(typeof (spec("releaseBackup").request as { shape?: Record<string, unknown> }).shape?.["approval"], "object", "the release declares its approval reference");
   assert.notEqual(lookupMethod("axis.worktrees", 1, "finalise"), undefined, "the served methods stay served");
+});
+
+test("a reply is consistent: unique ids, counts that are the files, a restore naming its source, an observation only of an uncertain file", () => {
+  const detail = (over: Record<string, unknown> = {}, files: unknown[] = [{ fileId: FILE(1), state: "written" }]) => ({ summary: { ...summary(1), fileCount: 1, counts: { written: 1 }, ...over }, files });
+  assert.equal(answers("discardOperation", detail()), true);
+  for (const [label, d] of [
+    ["counts that are not the files", detail({ counts: { written: 2 } })],
+    ["no file", detail({ fileCount: 0, counts: {} })],
+    ["a discard naming a source", detail({ sourceOperationId: OP })],
+    ["a restore naming none", detail({ kind: "restore" })],
+    ["a restore's own file restored", detail({ kind: "restore", sourceOperationId: OP, counts: { restored: 1 } })],
+    ["an observation of a written file", detail({}, [{ fileId: FILE(1), state: "written", consistentWith: "after", observedAt: 3 }])],
+    ["half an observation", detail({}, [{ fileId: FILE(1), state: "uncertain", consistentWith: "after" }])],
+    ["a file twice", detail({ fileCount: 2, counts: { written: 2 } }, [{ fileId: FILE(1), state: "written" }, { fileId: FILE(1), state: "written" }])],
+  ] as const) {
+    assert.equal(answers("discardOperation", d), false, label);
+  }
+  assert.equal(answers("discardHunks", { operationId: OP, discarded: [], lostChange: [FILE(1), FILE(1)], secretInBackup: false }), false, "a lost change twice");
+  assert.equal(answers("restoreBackup", { operationId: OP, restored: [FILE(1), FILE(1)], lostChange: [] }), false, "a file restored twice");
+  const fail = { operationId: OP, written: [FILE(1)], possiblyWritten: [], notApplied: [FILE(2)], lostChange: [] };
+  assert.equal(discardFailureDetailSchema.safeParse(fail).success, true);
+  assert.equal(discardFailureDetailSchema.safeParse({ ...fail, path: "src/a.ts" }).success, false, "no path in a failure detail");
+  assert.equal(discardFailureDetailSchema.safeParse({ ...fail, written: Array.from({ length: 201 }, (_, i) => FILE(i)) }).success, false);
 });

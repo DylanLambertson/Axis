@@ -5,7 +5,9 @@
 //
 // No path is on the wire: a selection names `axis.review/1`'s file, version and hunk ids, and a restore or release names a
 // journalled operation. `fileId` is review's identity of a file (the SHA-256 of its repository path; see review-ids.ts:
-// "an identity, not a secret"), so a history read carries it, as review's own replies do, and nothing else of the file.
+// "an identity, not a secret"), so a history read carries it, as review's own replies do, and nothing else of the file:
+// no path, though an unsalted hash of a path can be confirmed by guessing the path, and the history outlives the review
+// round (the reads are user-only, never plugin or web).
 import { z } from "zod";
 import { challengeReferenceSchema } from "./challenge.js";
 import { countSchema, guarded } from "./guard.js";
@@ -24,6 +26,7 @@ export const DISCARD_PAGE_MAX = 50;
 const unique = (ids: readonly string[]): boolean => new Set(ids).size === ids.length;
 const fileIds = z.array(fileIdSchema).min(1).max(DISCARD_FILES_MAX).refine(unique, "duplicate file id");
 const hunkIds = z.array(hunkIdSchema).max(200).refine(unique, "duplicate hunk id");
+const fileIdList = z.array(fileIdSchema).max(DISCARD_FILES_MAX).refine(unique, "duplicate file id");
 
 /**
  * One file of a discard: the hunks to discard, and among them the cut (`truncated`) ones the user acknowledged (section 6:
@@ -48,8 +51,8 @@ export const discardHunksRequestSchema = z.strictObject({
 });
 export const discardHunksResponseSchema = z.strictObject({
   operationId: discardOperationIdSchema,
-  discarded: z.array(z.strictObject({ fileId: fileIdSchema, hunkIds: hunkIds.min(1) })).max(DISCARD_FILES_MAX),
-  lostChange: z.array(fileIdSchema).max(DISCARD_FILES_MAX),
+  discarded: z.array(z.strictObject({ fileId: fileIdSchema, hunkIds: hunkIds.min(1) })).max(DISCARD_FILES_MAX).refine((d) => unique(d.map((x) => x.fileId)), "duplicate file id"),
+  lostChange: fileIdList,
   secretInBackup: z.boolean(),
 });
 
@@ -57,8 +60,8 @@ export const discardHunksResponseSchema = z.strictObject({
 export const restoreBackupRequestSchema = z.strictObject({ id: workspaceIdSchema, operationId: discardOperationIdSchema, fileIds, acceptUncertain: z.literal(true).optional() });
 export const restoreBackupResponseSchema = z.strictObject({
   operationId: discardOperationIdSchema,
-  restored: z.array(fileIdSchema).max(DISCARD_FILES_MAX),
-  lostChange: z.array(fileIdSchema).max(DISCARD_FILES_MAX),
+  restored: fileIdList,
+  lostChange: fileIdList,
 });
 
 // releaseBackup (destructive, tier 4: challenge plus native confirmation, idempotency required), as finalise and remove.
@@ -72,16 +75,23 @@ export const releaseBackupResponseSchema = z.strictObject({ released: z.literal(
 
 const FILE_STATES = ["pending", "replacing", "written", "possibly_written", "not_applied", "uncertain", "reserved", "restored", "restore_uncertain"] as const;
 export const discardFileStateSchema = z.enum(FILE_STATES);
-export const discardOperationSummarySchema = z.strictObject({
-  operationId: discardOperationIdSchema,
-  kind: z.enum(["discard", "restore"]),
-  state: z.enum(["open", "done", "partial", "reconciled"]),
-  sourceOperationId: discardOperationIdSchema.optional(),
-  fileCount: countSchema.max(DISCARD_FILES_MAX),
-  counts: z.strictObject(Object.fromEntries(FILE_STATES.map((s) => [s, countSchema.max(DISCARD_FILES_MAX).optional()])) as Record<(typeof FILE_STATES)[number], z.ZodOptional<z.ZodNumber>>),
-  secretInBackup: z.boolean(),
-  release: z.enum(["none", "pending", "done"]),
-});
+/** States only a discard's file holds (a restore's own files never are reserved or restored). */
+const DISCARD_ONLY_STATES = ["reserved", "restored", "restore_uncertain"] as const;
+export const discardOperationSummarySchema = z
+  .strictObject({
+    operationId: discardOperationIdSchema,
+    kind: z.enum(["discard", "restore"]),
+    state: z.enum(["open", "done", "partial", "reconciled"]),
+    sourceOperationId: discardOperationIdSchema.optional(),
+    fileCount: countSchema.min(1).max(DISCARD_FILES_MAX),
+    counts: z.strictObject(Object.fromEntries(FILE_STATES.map((s) => [s, countSchema.max(DISCARD_FILES_MAX).optional()])) as Record<(typeof FILE_STATES)[number], z.ZodOptional<z.ZodNumber>>),
+    secretInBackup: z.boolean(),
+    release: z.enum(["none", "pending", "done"]),
+  })
+  // Every file holds exactly one state; a restore names its source and holds no discard-only state; a discard names none.
+  .refine((s) => Object.values(s.counts).reduce<number>((n, c) => n + (c ?? 0), 0) === s.fileCount, "the counts are not the files")
+  .refine((s) => (s.kind === "restore") === (s.sourceOperationId !== undefined), "a restore names its source, a discard none")
+  .refine((s) => s.kind === "discard" || DISCARD_ONLY_STATES.every((k) => (s.counts[k] ?? 0) === 0), "a restore's own file is never reserved or restored");
 
 // discardOperations (read, tier 0): newest first, at most 50 a page.
 export const discardOperationsRequestSchema = z.strictObject({ id: workspaceIdSchema, cursor: discardCursorSchema.optional() });
@@ -92,8 +102,15 @@ export const discardOperationRequestSchema = z.strictObject({ id: workspaceIdSch
 export const discardOperationResponseSchema = z.strictObject({
   summary: discardOperationSummarySchema,
   files: z
-    .array(z.strictObject({ fileId: fileIdSchema, state: discardFileStateSchema, consistentWith: z.enum(["after", "before", "neither"]).optional(), observedAt: countSchema.optional() }))
-    .max(DISCARD_FILES_MAX),
+    .array(
+      z
+        .strictObject({ fileId: fileIdSchema, state: discardFileStateSchema, consistentWith: z.enum(["after", "before", "neither"]).optional(), observedAt: countSchema.optional() })
+        // An observation is of an uncertain file, both its parts together (section 5).
+        .refine((f) => (f.consistentWith === undefined) === (f.observedAt === undefined), "an observation is both parts")
+        .refine((f) => f.consistentWith === undefined || f.state === "uncertain" || f.state === "restore_uncertain", "only an uncertain file is observed"),
+    )
+    .max(DISCARD_FILES_MAX)
+    .refine((fs) => unique(fs.map((f) => f.fileId)), "duplicate file id"),
 });
 
 /**
@@ -111,9 +128,19 @@ export const RESTORE_BACKUP_REASONS = {
   E_CONFLICT: ["changed", "unsafe_path", "symlink", "alias", "hard_link", "run_active", "backup_missing", "backup_released", "already_restored", "not_applied", "uncertain_needs_decision", "operation_busy", "workspace_not_ready"],
   E_NOT_FOUND: ["file_not_found", "operation_not_found"],
 } as const;
-export const RELEASE_BACKUP_REASONS = { E_CONFLICT: ["operation_busy"], E_NOT_FOUND: ["operation_not_found"] } as const;
-export const DISCARD_OPERATIONS_REASONS = { E_INVALID_ARGUMENT: ["bad_cursor"] } as const;
-export const DISCARD_OPERATION_REASONS = { E_NOT_FOUND: ["operation_not_found"] } as const;
+export const RELEASE_BACKUP_REASONS = { E_CONFLICT: ["operation_busy", "workspace_not_ready"], E_NOT_FOUND: ["operation_not_found"] } as const;
+/** The reads answer for any workspace the journal knows (a finalised or removing one's history stays readable until removal prunes it); an unknown one is `workspace_not_ready`. */
+export const DISCARD_OPERATIONS_REASONS = { E_CONFLICT: ["workspace_not_ready"], E_INVALID_ARGUMENT: ["bad_cursor"] } as const;
+export const DISCARD_OPERATION_REASONS = { E_CONFLICT: ["workspace_not_ready"], E_NOT_FOUND: ["operation_not_found"] } as const;
+
+/**
+ * The detail of a discard or restore that failed after its first `replacing` mark (section 5): the operation and its files
+ * by outcome, at most 200 each. The only ids a discard error carries.
+ */
+export const discardFailureDetailSchema = guarded(
+  z.strictObject({ operationId: discardOperationIdSchema, written: fileIdList, possiblyWritten: fileIdList, notApplied: fileIdList, lostChange: fileIdList }),
+);
+export type DiscardFailureDetail = z.infer<typeof discardFailureDetailSchema>;
 
 export const discardHunksRequest = guarded(discardHunksRequestSchema);
 export const discardHunksResponse = guarded(discardHunksResponseSchema);
