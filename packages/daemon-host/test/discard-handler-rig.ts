@@ -16,6 +16,7 @@ import { FilesCallLimit } from "../src/bindings/files-admission.js";
 import { createDiscardCore, FILE_BYTES } from "../src/discard/core.js";
 import { createDiscardHunksHandler, type DiscardHandlerDeps } from "../src/discard/discard-handler.js";
 import { createDiscardReads } from "../src/discard/reads.js";
+import { createRestoreHandler } from "../src/discard/restore-handler.js";
 import { createDiscardRelease, journalTx } from "../src/discard/release.js";
 import { createBackupAdmission, createRunningRegistry } from "../src/discard/running.js";
 import { createDiscardSettlement } from "../src/discard/settle.js";
@@ -63,6 +64,7 @@ export interface HandlerKnobs {
   wrapCore?: (core: DiscardHandlerDeps["core"]) => DiscardHandlerDeps["core"];
   onAdmit?: () => void;
   admission?: import("../src/discard/running.js").BackupAdmission;
+  wrapRestoreCore?: (core: ReturnType<typeof createDiscardCore>) => ReturnType<typeof createDiscardCore>;
   /** The broker file system the discard's file system uses (hooks), and its clock for the sweep's grace. */
   brokerFs?: import("../src/bindings/files-fs.js").BrokerFs;
   fsNow?: () => number;
@@ -124,6 +126,8 @@ export async function openHandlerRig(spec: RigSpec, knobs: HandlerKnobs = {}) {
     observe,
   };
   const handler = createDiscardHunksHandler(deps);
+  // The restore over the same pieces; its core is the whole one (it also begins restores and reads blobs).
+  const restoreHandler = createRestoreHandler({ ...deps, core: knobs.wrapRestoreCore?.(rawCore) ?? rawCore });
   const reads = createDiscardReads({ journal });
   const context = (signal: AbortSignal = new AbortController().signal, actor = "user"): HandlerContext =>
     ({ identity: { actor, windowId: "w1", connectionId: "c".repeat(22), clientKind: "desktop" }, signal }) as unknown as HandlerContext;
@@ -138,12 +142,15 @@ export async function openHandlerRig(spec: RigSpec, knobs: HandlerKnobs = {}) {
   };
   const discard = async (items: Array<{ head: string; item: unknown }>, signal?: AbortSignal, actor?: string) =>
     handler(context(signal, actor), { id: ws, head: (items[0] as { head: string }).head, selection: items.map((i) => i.item) } as never);
+  /** A restore of `paths` (by review fileId) from the discard `operationId`. */
+  const restore = async (operationId: string, paths: readonly string[], o: { acceptUncertain?: true; signal?: AbortSignal; actor?: string } = {}) =>
+    restoreHandler(context(o.signal, o.actor), { id: ws, operationId, fileIds: paths.map(fileIdOf), ...(o.acceptUncertain ? { acceptUncertain: true } : {}) } as never);
   const rows = (): Array<{ action: string; payload: Record<string, unknown> }> =>
     (db.prepare("SELECT action, payload FROM audit_events WHERE action LIKE 'worktree.%' ORDER BY seq").all() as Array<{ action: string; payload: string }>).map((r) => ({ action: r.action, payload: JSON.parse(r.payload) as Record<string, unknown> }));
   const close = async (): Promise<void> => {
     await store.close();
     db.close();
   };
-  return { close, spec: { ...spec, workspaceId: ws }, db, log, journal, store, core: rawCore, release, settlement, running, dfs, observe, review, handler, reads, deps, clock, context, select, discard, rows, workspaceId: ws };
+  return { close, restore, restoreHandler, spec: { ...spec, workspaceId: ws }, db, log, journal, store, core: rawCore, release, settlement, running, dfs, observe, review, handler, reads, deps, clock, context, select, discard, rows, workspaceId: ws };
 }
 export type HandlerRig = Awaited<ReturnType<typeof openHandlerRig>>;

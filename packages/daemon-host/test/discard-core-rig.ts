@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { AuditLog, openDatabase, withTransaction, type AuditEventInput, type DatabaseSync } from "@axis/audit";
 import { Journal } from "@axis/journal";
 import { contentDigest, openBackupStore, type BackupStore } from "../src/bindings/backup-store.js";
-import { createDiscardCore, type DiscardCoreDeps, type DiscardIntent } from "../src/discard/core.js";
+import { createDiscardCore, type DiscardCoreDeps, type DiscardIntent, type RestoreIntent } from "../src/discard/core.js";
 import { lockFor } from "./backup-store-lock.js";
 import { mintTicket } from "../src/gate/project-ticket.js";
 
@@ -16,7 +16,11 @@ export const D = (s: string): string => contentDigest(Buffer.from(s));
 type Core = ReturnType<typeof createDiscardCore>;
 /** An intent without the trust fields: the rig adds a genuine ticket and a holding trust check unless the test passes its own. */
 export type RigIntent = Omit<DiscardIntent, "ticket" | "stillTrusted"> & Partial<Pick<DiscardIntent, "ticket" | "stillTrusted">>;
-export type RigCore = Omit<Core, "beginDiscard"> & { beginDiscard(req: RigIntent): ReturnType<Core["beginDiscard"]> };
+export type RigRestore = Omit<RestoreIntent, "ticket" | "stillTrusted"> & Partial<Pick<RestoreIntent, "ticket" | "stillTrusted">>;
+export type RigCore = Omit<Core, "beginDiscard" | "beginRestore"> & {
+  beginDiscard(req: RigIntent): ReturnType<Core["beginDiscard"]>;
+  beginRestore(req: RigRestore): ReturnType<Core["beginRestore"]>;
+};
 export interface CoreRig {
   readonly dir: string;
   readonly db: DatabaseSync;
@@ -70,21 +74,23 @@ export async function coreRig(dir = newDir(), o: { audit?: (log: AuditLog) => Di
  * check that holds, unless the request brings its own. Only the trust tests call the core without it.
  */
 export function ticketed(raw: Core, journal: Pick<Journal, "getWorkspace">): RigCore {
+  /** The request as the core sees it: the trust fields filled in when absent, every other read passed through untouched. */
+  const withTrust = <T extends object>(req: T): T => {
+    const fields = req as Partial<DiscardIntent>;
+    const hasTicket = Object.prototype.hasOwnProperty.call(fields, "ticket");
+    const hasCheck = Object.prototype.hasOwnProperty.call(fields, "stillTrusted");
+    if (hasTicket && hasCheck) return req;
+    return new Proxy(req, {
+      get(t, k, rcv) {
+        if (k === "ticket" && !hasTicket) return mintTicket(journal.getWorkspace(Reflect.get(t, "workspaceId") as string)?.projectId ?? "", Reflect.get(t, "workspaceId") as string, 0);
+        if (k === "stillTrusted" && !hasCheck) return () => true;
+        return Reflect.get(t, k, rcv);
+      },
+    });
+  };
   return {
     ...raw,
-    beginDiscard: (req) => {
-      // Read the workspace through the request once, as the core does, so read-once tests count the core's reads only.
-      const fields = req as Partial<DiscardIntent>;
-      const hasTicket = Object.prototype.hasOwnProperty.call(fields, "ticket");
-      const hasCheck = Object.prototype.hasOwnProperty.call(fields, "stillTrusted");
-      if (hasTicket && hasCheck) return raw.beginDiscard(req as DiscardIntent);
-      return raw.beginDiscard(new Proxy(req as DiscardIntent, {
-        get(t, k, rcv) {
-          if (k === "ticket" && !hasTicket) return mintTicket(journal.getWorkspace(Reflect.get(t, "workspaceId") as string)?.projectId ?? "", Reflect.get(t, "workspaceId") as string, 0);
-          if (k === "stillTrusted" && !hasCheck) return () => true;
-          return Reflect.get(t, k, rcv);
-        },
-      }));
-    },
+    beginDiscard: (req) => raw.beginDiscard(withTrust(req) as DiscardIntent),
+    beginRestore: (req) => raw.beginRestore(withTrust(req) as RestoreIntent),
   };
 }

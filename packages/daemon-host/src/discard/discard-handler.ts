@@ -25,7 +25,7 @@ import { DaemonError, type Handler, type HandlerContext } from "@axis/daemon";
 import type { Journal } from "@axis/journal";
 import { DISCARD_HUNKS_REASONS, discardHunksRequestSchema, discardHunksResponseSchema } from "@axis/protocol";
 import { contentDigest } from "../bindings/backup-store.js";
-import { DiscardFsRefusal, type DiscardFs, type DiscardWorkspace, type IntakeFile } from "../bindings/discard-fs.js";
+import type { DiscardFs, DiscardWorkspace, IntakeFile } from "../bindings/discard-fs.js";
 import { projectGated, trustCallOf, type ProjectTrustGate } from "../gate/project-trust.js";
 import { mapRefusal, type ReasonSet } from "../handlers/review-errors.js";
 import { resolveSelection } from "../handlers/review-select.js";
@@ -34,6 +34,7 @@ import type { ReviewService } from "../ports/review.js";
 import type { ProjectMutex } from "../worktrees/project-mutex.js";
 import type { createDiscardCore } from "./core.js";
 import { discardError } from "./errors.js";
+import { cancelled, finishOrSettle, fsAnswer, trustReader } from "./handler-common.js";
 import { notAvailable } from "./reads.js";
 import type { BackupAdmission, RunningRegistry } from "./running.js";
 import type { createDiscardSettlement, ObservePort } from "./settle.js";
@@ -80,19 +81,6 @@ const reviewAnswer = (e: unknown): never => {
   }
   throw new AxisError("E_UNAVAILABLE", "refused");
 };
-/** The discard file system's refusal by its wire reason. */
-const FS_REASONS: Readonly<Record<DiscardFsRefusal["reason"], [string, string | undefined]>> = {
-  symlink: ["E_CONFLICT", "symlink"], alias: ["E_CONFLICT", "alias"], hard_link: ["E_CONFLICT", "hard_link"], not_owned: ["E_CONFLICT", "not_owned"],
-  not_writable: ["E_CONFLICT", "not_writable"], too_large: ["E_CONFLICT", "backup_quota"], changed: ["E_CONFLICT", "changed"],
-  not_found: ["E_NOT_FOUND", "file_not_found"], unsafe_path: ["E_CONFLICT", "unsafe_path"], unavailable: ["E_UNAVAILABLE", undefined], unsupported: ["E_UNAVAILABLE", undefined],
-};
-const fsAnswer = (e: unknown): never => {
-  if (e instanceof DiscardFsRefusal) {
-    const [code, reason] = FS_REASONS[e.reason];
-    throw new AxisError(code as "E_CONFLICT", "refused", reason === undefined ? {} : { reason });
-  }
-  throw e;
-};
 /** The id git gives these exact bytes as a blob, raw (no filter): SHA-1 or SHA-256 by the round's id length. */
 export function rawBlobOid(bytes: Uint8Array, idLength: number): string {
   const h = createHash(idLength === 64 ? "sha256" : "sha1");
@@ -100,7 +88,6 @@ export function rawBlobOid(bytes: Uint8Array, idLength: number): string {
   h.update(bytes);
   return h.digest("hex");
 }
-const cancelled = (): DaemonError => new DaemonError("E_CANCELLED", "The discard was cancelled");
 
 interface PlannedFile {
   readonly path: string;
@@ -175,7 +162,7 @@ export function createDiscardHunksHandler(deps: DiscardHandlerDeps): Handler {
           throw e;
         });
         if (context.signal.aborted) throw cancelled(); // the last point at which nothing has been put
-        const stillTrusted = trustReader(context, projectId, workspaceId);
+        const stillTrusted = trustReader(journal, deps.revoked, context, projectId, workspaceId);
         // The daemon-wide admission, held while the backup is put: a call over it refuses at once, nothing written.
         const admitted = deps.admission.acquire(files.reduce((n, f) => n + f.bytes.length, 0));
         if (admitted === undefined) throw new AxisError("E_UNAVAILABLE", "refused");
@@ -190,13 +177,6 @@ export function createDiscardHunksHandler(deps: DiscardHandlerDeps): Handler {
         leave();
       }
     });
-  }
-
-  /** T1 and T4, synchronously: the project still trusted, and no revoke of the caller's window(s) for this workspace. */
-  function trustReader(context: HandlerContext, projectId: string, workspaceId: string): () => boolean {
-    const identity = context.identity as { readonly windowId: string; readonly hostWindowId?: string };
-    const windows = identity.hostWindowId === undefined ? [identity.windowId] : [identity.windowId, identity.hostWindowId];
-    return () => journal.getProject(projectId)?.trusted === true && windows.every((w) => !deps.revoked.isRevoked({ windowId: w, workspaceId }));
   }
 
   async function writeAll(
@@ -232,20 +212,8 @@ export function createDiscardHunksHandler(deps: DiscardHandlerDeps): Handler {
         unsettled = true; // refused before the rename: unchanged, observed by the settle below
       }
     }
-    // 8. The final transaction, or the settle of what is still replacing.
-    if (unsettled) {
-      const priv = new Map(journal.discardReads.privateFiles(op).map((f) => [f.fileId, f] as const));
-      const seen = new Map<string, "after" | "before" | "neither">();
-      for (const fileId of begun.fileIds) {
-        const f = priv.get(fileId);
-        if (f === undefined || f.state !== "replacing") continue;
-        const got = await deps.observe(workspaceId, f.path, new AbortController().signal).catch(() => null);
-        seen.set(fileId, got === f.afterDigest ? "after" : got === f.beforeDigest ? "before" : "neither");
-      }
-      deps.core.settle(op, (fileId) => seen.get(fileId) ?? "neither");
-    } else {
-      deps.core.finish(op);
-    }
+    // 9. The final transaction, or the settle of what is still replacing.
+    await finishOrSettle(deps, op, workspaceId, unsettled);
     if (placed.size === 0) throw discardError("changed");
     const reply = {
       operationId: op,

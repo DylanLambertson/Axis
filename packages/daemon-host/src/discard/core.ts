@@ -81,6 +81,10 @@ export interface DiscardIntent {
   readonly files: readonly DiscardFile[];
 }
 export interface RestoreIntent {
+  /** As a discard's: spent as the first statement of `beginRestore`, before anything else. */
+  readonly ticket: unknown;
+  /** As a discard's: T1 and T4 read again inside the restore's intent transaction. */
+  readonly stillTrusted: () => boolean;
   readonly workspaceId: string;
   readonly sourceOperationId: string;
   readonly fileIds: readonly string[];
@@ -188,27 +192,37 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
     if (kept.operations + 1 > WORKSPACE_OPERATIONS || kept.bytes + orphans + adding > WORKSPACE_BYTES) throw discardError("backup_quota");
   };
 
+  /**
+   * An intent's trust, first: the ticket, the workspace and the trust check read ONCE from the request, the ticket spent
+   * for the workspace's project before anything else is done (a spent, stale or foreign one is `untrusted`), and the
+   * synchronous re-check (T1, T4) returned for the intent's transaction: anything but `true`, or a throw, is `untrusted`.
+   */
+  const spendTicket = (req: unknown): { readonly ws: unknown; readonly trusted: () => void } => {
+    const { ticket, stillTrusted, workspaceId: ws } = (req ?? {}) as { ticket?: unknown; stillTrusted?: unknown; workspaceId?: unknown };
+    try {
+      const projectId = typeof ws === "string" ? journal.getWorkspace(ws)?.projectId : undefined;
+      consumeTicket(ticket, { projectId: projectId ?? "", ...(typeof ws === "string" ? { workspaceId: ws } : {}) }, deps.now);
+    } catch {
+      throw discardError("untrusted");
+    }
+    if (typeof stillTrusted !== "function") throw discardError("untrusted");
+    const trusted = (): void => {
+      let ok: unknown = false;
+      try {
+        ok = (stillTrusted as () => unknown)();
+      } catch {
+        ok = false;
+      }
+      if (ok !== true) throw discardError("untrusted");
+    };
+    return { ws, trusted };
+  };
+
   return {
     /** A discard's intent: checks and quotas, the blobs, then one transaction (operation, files, start audit). */
     async beginDiscard(req: DiscardIntent): Promise<{ readonly operationId: string; readonly fileIds: readonly string[] }> {
       // The ticket first: read once with the workspace and the trust check, and spent before anything else is done.
-      const { ticket, stillTrusted, workspaceId: ws } = (req ?? {}) as { ticket?: unknown; stillTrusted?: unknown; workspaceId?: unknown };
-      try {
-        const projectId = typeof ws === "string" ? journal.getWorkspace(ws)?.projectId : undefined;
-        consumeTicket(ticket, { projectId: projectId ?? "", ...(typeof ws === "string" ? { workspaceId: ws } : {}) }, deps.now);
-      } catch {
-        throw discardError("untrusted");
-      }
-      if (typeof stillTrusted !== "function") throw discardError("untrusted");
-      const trusted = (): void => {
-        let ok: unknown = false;
-        try {
-          ok = (stillTrusted as () => unknown)();
-        } catch {
-          ok = false;
-        }
-        if (ok !== true) throw discardError("untrusted");
-      };
+      const { ws, trusted } = spendTicket(req);
       const operationId = newId();
       const put: string[] = [];
       try {
@@ -254,10 +268,12 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
      * `acceptUncertain: true`.
      */
     beginRestore(req: RestoreIntent): { readonly operationId: string } {
+      // The ticket first, as a discard's: spent before anything else is done.
+      const { ws: workspaceId, trusted } = spendTicket(req);
       try {
         swept();
         if (req === null || typeof req !== "object") throw discardError("not_allowed");
-        const { workspaceId, sourceOperationId, fileIds, acceptUncertain } = req as { workspaceId: unknown; sourceOperationId: unknown; fileIds: unknown; acceptUncertain: unknown };
+        const { sourceOperationId, fileIds, acceptUncertain } = req as { sourceOperationId: unknown; fileIds: unknown; acceptUncertain: unknown };
         if (typeof workspaceId !== "string") throw discardError("workspace_not_ready");
         ready(workspaceId);
         const sourceOpId = id(sourceOperationId);
@@ -284,6 +300,7 @@ export function createDiscardCore(deps: DiscardCoreDeps) {
         }
         const operationId = newId();
         transact(() => {
+          trusted(); // T1 and T4 again, inside the restore's intent
           ready(workspaceId);
           journal.discards.begin({ id: operationId, workspaceId, kind: "restore", sourceOperationId: sourceOpId, secretInBackup: false, hunkCount: picked.length, files: picked });
           journal.discards.reserve(operationId, picked.map((f) => f.fileId));
