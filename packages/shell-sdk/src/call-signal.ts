@@ -3,13 +3,12 @@
 // - the options are read once: undefined, or a plain object whose only own key is `signal`; anything else is refused;
 // - the signal is a real AbortSignal by the brand check of the `aborted` getter captured when this file loads (an object that
 //   only looks like one, or a subclass instance with its own `aborted`, does not pass; its own properties are never read);
-// - each call gets one controller of its own, aborted when the module's signal or the context's aborts. Both listeners are
-//   added with the intrinsic addEventListener and removed when the call settles, so a long-lived module signal holds nothing
-//   for a call that has ended.
+// - each call gets one signal of its own, `AbortSignal.any([context, module])`, captured when this file loads: it reads
+//   the two signals' internal state only (no method or property of the module's object is called), and a source holds
+//   its dependent signals weakly, so a long-lived module signal keeps nothing alive for a call that has ended.
 
 const ABORTED = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get! as (this: AbortSignal) => boolean;
-const ADD = EventTarget.prototype.addEventListener;
-const REMOVE = EventTarget.prototype.removeEventListener;
+const ANY = AbortSignal.any.bind(AbortSignal);
 const PLAIN = Object.prototype;
 
 /** A real AbortSignal's state by the intrinsic getter, or undefined for anything else (the getter's brand check throws). */
@@ -41,30 +40,7 @@ export function readCallOptions(options: unknown): CallOptions {
   }
 }
 
-export interface CallLink {
-  /** The call's own signal: aborted once either source is. */
-  readonly signal: AbortSignal;
-  /** Removes the listeners on both sources; call it once the call has settled (a second call does nothing more). */
-  done(): void;
-}
-
-/** One controller for one call, linked to the context's signal and the module's (if any). */
-export function linkCall(context: AbortSignal, module: AbortSignal | undefined): CallLink {
-  const controller = new AbortController();
-  const sources = module === undefined ? [context] : [context, module];
-  const abort = (): void => controller.abort();
-  let linked = false;
-  if (sources.some((s) => ABORTED.call(s))) controller.abort();
-  else {
-    for (const s of sources) ADD.call(s, "abort", abort, { once: true });
-    linked = true;
-  }
-  return {
-    signal: controller.signal,
-    done: () => {
-      if (!linked) return;
-      linked = false;
-      for (const s of sources) REMOVE.call(s, "abort", abort);
-    },
-  };
+/** One signal for one call: aborted once the context's signal or the module's (if any) is. */
+export function callSignal(context: AbortSignal, own: AbortSignal | undefined): AbortSignal {
+  return ANY(own === undefined ? [context] : [context, own]);
 }

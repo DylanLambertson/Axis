@@ -2,7 +2,8 @@
 // OS-3.2b: a module's per-call cancel, `ctx.daemon.request(contract, method, params, { signal })` (src/call-signal.ts). The
 // options are read once and refused unless plain, with `signal` the only key and a real AbortSignal; an aborted call
 // rejects E_CANCELLED at once and never hands the module the late value, in either order; every listener on the module's
-// signal is gone once its call settles, so a long-lived signal holds nothing for 10,000 ended calls.
+// signal is gone once its call settles, so a long-lived signal holds nothing for 10,000 ended calls (each call's signal is
+// AbortSignal.any of the context's and the module's, held weakly by its sources).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
@@ -116,9 +117,10 @@ test("10,000 calls on one long-lived signal leave no listener on it, and their p
   }
   assert.equal(refs.filter((w) => w.deref() !== undefined).length, 0, "no ended call's signal is retained");
   const live = ask(ctx, { signal: long.signal });
-  assert.equal(getEventListeners(long.signal, "abort").length, 1, "a call in flight holds one listener");
+  long.abort();
+  assert.equal(r.sends[r.sends.length - 1]!.signal.aborted, true, "a call in flight is still linked to the module's signal");
   r.reply(0);
-  await live;
+  await assert.rejects(live, { code: "E_CANCELLED" });
   assert.equal(getEventListeners(long.signal, "abort").length, 0);
 });
 

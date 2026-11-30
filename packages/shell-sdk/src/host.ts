@@ -13,7 +13,7 @@ import { DAEMON_CODES, DaemonError, ModuleError, type DaemonCode, type ModuleCod
 import { WORKSPACE_ID, readIntentPayload, type IntentPayload } from "./intents.js";
 import type { IntentName, ModuleManifest } from "./manifest.js";
 import { contributionId, routePath, type RegisteredModule } from "./registry.js";
-import { linkCall, readCallOptions, signalState } from "./call-signal.js";
+import { callSignal, readCallOptions, signalState } from "./call-signal.js";
 import { readData } from "./snapshot.js";
 
 /** How long `activate` may take before the module counts as failed (it is retired and latched `failed`). */
@@ -356,20 +356,19 @@ export class ModuleHost {
           const opts = readCallOptions(options);
           if (!opts.ok) return Promise.reject(new DaemonError("E_INVALID_ARGUMENT"));
           if (signalState(opts.signal) === "aborted") return Promise.reject(new DaemonError("E_CANCELLED"));
-          const link = linkCall(ctx.abort.signal, opts.signal);
+          const callAbort = callSignal(ctx.abort.signal, opts.signal);
           let sent: Promise<SendResult>;
           try {
-            sent = Promise.resolve(this.ports.send(contract, method, data, link.signal, manifest.id));
+            sent = Promise.resolve(this.ports.send(contract, method, data, callAbort, manifest.id));
           } catch {
             sent = Promise.resolve({ ok: false, code: "E_INTERNAL" });
           }
-          sent = sent.finally(() => link.done());
           // A module gets a fresh frozen copy of read data, or a closed code: never the core's or the daemon's own value.
           return sent.then(
             (result) => {
               if (ctx.dead) throw refusedDead();
               // Aborted before the reply was read, in either order: the module never sees the late value.
-              if (link.signal.aborted) throw new DaemonError("E_CANCELLED");
+              if (callAbort.aborted) throw new DaemonError("E_CANCELLED");
               if (result.ok) {
                 const copy = readData(result.value);
                 if (copy === undefined && result.value !== undefined) throw new DaemonError("E_INTERNAL");
