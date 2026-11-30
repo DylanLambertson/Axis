@@ -84,6 +84,7 @@ async function rail(win) {
   const d = driver(win);
   const out = {};
   await open(win, "/home");
+  out.labels = await d.js(`[...document.querySelectorAll(".axis-rail__item")].map((b) => b.textContent.replace(/^\\W+/, ""))`);
   await d.js(`document.querySelector('.axis-rail__item[aria-current="page"]').focus()`);
   await d.press("Down");
   out.roved = await d.state();

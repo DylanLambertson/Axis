@@ -17,6 +17,7 @@ const M = [
   ["s", "one changed byte staged (runtime or native)", "if (sha256(bytes) !== f.sha256) refuse(`stage: ${f.path} does not match its sha256 (${what})`);", ""],
   ["s", "an unlisted lib file accepted", "&& !listed.has(`lib/${n}`)) refuse(`stage: lib/${n} is not listed`);", ") void 0;"],
   ["s", "the runtime JavaScript not verified", "const checked = [...manifest.runtimeFiles.map(runtime), ", "const checked = ["],
+  ["s", "a replaced file's upstream copy not verified", "    verified(pkgDir, { path: f.path, sha256: f.upstreamSha256 }, \"upstream\");\n", ""],
   ["s", "a partial output left after a refusal", "rmSync(work, { recursive: true, force: true });", ""],
   ["s", "a malformed builder entry accepted", 'if (m?.builder?.name !== "node-gyp" || typeof m.builder.version !== "string" || !HEX64.test(m.builder.packageJsonSha256 ?? "")) refuse("manifest: builder");', ""],
   ["s", "an unpromoted platform staged", 'if (files === "unpromoted") refuse(`stage: ${key} has no promoted native build yet`);', 'if (files === "unpromoted") return [];'],
