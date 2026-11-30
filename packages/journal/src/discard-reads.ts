@@ -137,6 +137,13 @@ export class DiscardReads {
     return (this.#db.prepare(`${SUMMARY} WHERE (state = 'open' OR release = 'pending') AND seq > ? ORDER BY seq LIMIT ?`).all(after, limit) as Record<string, unknown>[]).map(summary);
   }
 
+  /** The restore that holds `fileId` of the discard `opId` reserved, or null (journal-private, for the daemon's restore). */
+  reservedBy(opId: string, fileId: string): string | null {
+    if (typeof opId !== "string" || typeof fileId !== "string") return null;
+    const row = this.#db.prepare("SELECT reserved_by FROM discard_operation_files WHERE operation_id = ? AND file_id = ? AND state = 'reserved'").get(opId, fileId) as { reserved_by: string } | undefined;
+    return row === undefined ? null : row.reserved_by;
+  }
+
   /** For the backup store's sweep: a blob is live while its operation exists and its release is not done. */
   isLive(opId: string): boolean {
     if (typeof opId !== "string" || !OPERATION_ID.test(opId)) return false;
