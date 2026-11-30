@@ -26,7 +26,7 @@ Each test file starts with its mutant list. `scripts/mutation/desktop-main.mjs` 
 ## 2. Choices made inside the ADR's limits
 
 - **App name `axis-shell`, not `axis`.** On macOS, `appData` is `~/Library/Application Support`, which is also the base of the data roots (`.../Axis`). On a case-insensitive file system, `axis` would be the same directory, and Chromium's profile would sit next to the daemon's data, the anchor and the worktrees. `userDataOverlapsDataRoot` makes main refuse to start if the two ever meet.
-- **Exact frame URL.** A sender's frame must be exactly `axis-app://shell/index.html`, as ADR 0011 says. So the renderer routes in memory. It never changes its URL with `pushState` or a fragment.
+- **Exact frame URL.** A sender's frame must be exactly `axis-app://shell/index.html`, as ADR 0011 says, up to one trailing fragment (OS-3.2b): the renderer routes with the URL's fragment (`#/<route>`, OS-6), which changes no document. The part before the first `#` is compared exactly as a string (no URL normalisation), a URL over 2,048 characters is refused, and the current-document check still pins the exact document. The renderer never uses `pushState`.
 - **`style-src 'unsafe-inline'`.** Monaco and xterm.js insert `<style>` elements at run time. A style cannot run script, and scripts stay `'self'` under Trusted Types. With no policy names, `trusted-types 'none'` applies. OS-18 adds Monaco's names.
 - **`window.open` is denied, not forwarded.** A link reaches main only through the preload's `openExternal`, so every link takes one path and gets one confirmation.
 - **The spell checker is off.** On Linux and Windows it downloads dictionaries from the network, and the renderer's session must have none.

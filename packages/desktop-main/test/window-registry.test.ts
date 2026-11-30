@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // The window registry. Mutants each test kills:
-//   R1 an unregistered webContents passing; R2 a frame URL compared by prefix, origin or without the query and fragment;
+//   R1 an unregistered webContents passing; R2 a frame URL compared by prefix, origin, without the query, or normalised; R2f
+//   (OS-3.2b) the fragment not accepted, or the length cap dropped;
 //   R3 a subframe passing; R4 a destroyed sender passing; R5 the checks reordered (a destroyed unregistered sender reported as
 //   anything but not_app_window); R6 a window id reused after close; R7 a closed window still found by id or webContents;
 //   R8 a throwing close listener stopping the others; R9 the size bound dropped; R10 a webContents registered twice; R12 a sender
@@ -22,9 +23,31 @@ test("checkAppSender: the ordered window checks", () => {
   assert.equal(r.checkAppSender(ok(8)), "not_app_window", "R1");
   assert.equal(r.checkAppSender(ok(8, { destroyed: true, isMainFrame: false })), "not_app_window", "R5");
   assert.equal(r.checkAppSender({ ...ok(7), webContentsId: undefined }), "not_app_window");
-  for (const frameUrl of [`${APP_URL}#x`, `${APP_URL}?a`, "axis-app://shell/", "axis-app://shell/other.html", "axis-app://shell/index.html/", undefined, "https://x/index.html"]) {
-    assert.equal(r.checkAppSender(ok(7, { frameUrl })), "bad_frame", `R2: ${String(frameUrl)}`);
+  assert.equal(APP_URL, "axis-app://shell/index.html", "the one spelling of the app URL");
+  const refused: unknown[] = [
+    `${APP_URL}?a`, `${APP_URL}?a#/home`, `${APP_URL}/`, `${APP_URL}/#/home`, "axis-app://shell/index.htm", "axis-app://shell/index.html.",
+    "axis-app://shell/", "axis-app://shell", "axis-app://shell/#/home", "axis-app://shell/other.html", "axis-app://shell/other.html#/home",
+    "AXIS-APP://shell/index.html", "axis-app://SHELL/index.html", "axis-app://shell:1/index.html", "axis-app://u@shell/index.html",
+    "axis-app://shell/%69ndex.html", "axis-app://shell/./index.html", "axis-app://shell/x/../index.html", "axis-app://shell//index.html",
+    " axis-app://shell/index.html", "axis-app://shell/index.html ", "#/home", "#", "", "##", undefined, null, 7, {},
+    "https://x/index.html", "https://x/index.html#axis-app://shell/index.html", "file:///index.html", "data:text/html,x#axis-app://shell/index.html",
+    "blob:axis-app://shell/abc", "about:blank#", "javascript:void 0#x",
+    `${APP_URL}#${"a".repeat(2048 - APP_URL.length)}`, // 2,049 characters: over the cap, never compared
+  ];
+  for (const frameUrl of refused) {
+    assert.equal(r.checkAppSender(ok(7, { frameUrl: frameUrl as string })), "bad_frame", `R2: ${JSON.stringify(frameUrl)?.slice(0, 80)}`);
   }
+  // OS-3.2b: the renderer routes with the URL's fragment (OS-6): the same document, so the app URL with a fragment passes. Only
+  // the part before the first # is compared; what follows is not read (bounded by the 2,048-character cap).
+  const accepted = [`${APP_URL}#/workspaces`, `${APP_URL}#/m/files/tree/ws-1`, `${APP_URL}#`, `${APP_URL}#x?y`, `${APP_URL}##`, `${APP_URL}#a\nb`, `${APP_URL}#a\u0000b`, `${APP_URL}#a\\b`, `${APP_URL}#${"a".repeat(2047 - APP_URL.length)}`];
+  for (const frameUrl of accepted) {
+    assert.equal(r.checkAppSender(ok(7, { frameUrl })), w.id, `a route fragment: ${JSON.stringify(frameUrl).slice(0, 80)}`);
+  }
+  assert.equal(`${APP_URL}#${"a".repeat(2047 - APP_URL.length)}`.length, 2048, "the longest accepted URL is the cap");
+  // Everything else is unchanged with a fragment: a subframe, a destroyed sender, a STALE document (another token) are refused.
+  assert.equal(r.checkAppSender(ok(7, { frameUrl: `${APP_URL}#/home`, isMainFrame: false })), "not_main_frame");
+  assert.equal(r.checkAppSender(ok(7, { frameUrl: `${APP_URL}#/home`, destroyed: true })), "destroyed");
+  assert.equal(r.checkAppSender(ok(7, { frameUrl: `${APP_URL}#/home`, document: "4:token-old" })), "stale_document");
   assert.equal(r.checkAppSender(ok(7, { isMainFrame: false })), "not_main_frame", "R3");
   assert.equal(r.checkAppSender(ok(7, { destroyed: true })), "destroyed", "R4");
 });
@@ -100,4 +123,16 @@ test("documentOf: a detached, missing or malformed frame is no document", () => 
   assert.equal(documentOf({ processId: 4, frameToken: "T" }), "4:T");
   assert.equal(documentOf({ processId: 4, frameToken: "T", detached: true }), undefined, "R3");
   for (const f of [null, undefined, { processId: 4, frameToken: "" }, { processId: 1.5, frameToken: "T" }, { processId: 4, frameToken: 7 as never }]) assert.equal(documentOf(f), undefined, JSON.stringify(f));
+});
+
+test("OS-3.2b: a navigation to a NEW document with the same URL base is a fresh document; the old document's sender is refused", () => {
+  const r = new WindowRegistry();
+  const w = r.add(9)!;
+  r.setDocument(w.id, "4:token-a");
+  const sender = (document: string, frameUrl = `${APP_URL}#/workspaces`): AppSender => ({ webContentsId: 9, frameUrl, isMainFrame: true, destroyed: false, document });
+  assert.equal(r.checkAppSender(sender("4:token-a")), w.id);
+  r.setDocument(w.id, "4:token-b"); // a reload: the same URL (and fragment), a new document
+  assert.equal(r.checkAppSender(sender("4:token-a")), "stale_document", "the old document, though its URL is the same");
+  assert.equal(r.checkAppSender(sender("4:token-b")), w.id);
+  assert.equal(r.checkAppSender(sender("4:token-b", APP_URL)), w.id, "the new document with no fragment");
 });

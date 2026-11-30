@@ -8,8 +8,12 @@ import { APP_URL } from "./stable-ids.js";
  * bucket and the supervisor state stay in the connect broker (OS-3).
  *
  * - Window ids are main's own, from 1, and never reused, so an identity `w<id>` of a closed window never names a new one.
- * - A frame passes only when its URL is exactly `APP_URL`. The renderer therefore keeps its URL: it routes in memory, never with
- *   `pushState` or a fragment.
+ * - A frame passes only when its URL is exactly `APP_URL` (`axis-app://shell/index.html`), up to one trailing fragment: the
+ *   renderer routes with the URL's fragment (OS-6, `#/<route>`), which changes no document, so
+ *   `axis-app://shell/index.html#/workspaces` is the same page. The part before the first `#` is compared as a string, exactly
+ *   (no URL parsing: case, port, userinfo, dot segments and escapes all stay different); a URL over 2,048 characters is refused
+ *   before any comparison. What follows the `#` is not read (a newline, NUL or backslash in it is still the same document; the
+ *   length cap bounds it). The CURRENT-document check below still pins the exact document.
  * - On `close`, every `onClosed` listener runs (rate buckets, in-flight project actions, a waiting dialog, the binding and the
  *   status are pruned by their owners, OS-3), each guarded so one throwing listener cannot keep the others from running.
  * - Plugin views are never registered here; they never pass the sender checks (ADR 0008).
@@ -170,11 +174,21 @@ export class WindowRegistry {
   checkAppSender(sender: AppSender): number | AppSenderRefusal {
     const entry = this.byWebContents(sender.webContentsId);
     if (entry === undefined) return "not_app_window";
-    if (typeof sender.frameUrl !== "string" || sender.frameUrl !== entry.appUrl) return "bad_frame";
+    if (typeof sender.frameUrl !== "string" || withoutFragment(sender.frameUrl) !== entry.appUrl) return "bad_frame";
     if (sender.isMainFrame !== true) return "not_main_frame";
     if (sender.destroyed !== false) return "destroyed";
     const st = this.#state.get(entry.id);
     if (st?.document === undefined || sender.document !== st.document) return "stale_document";
     return entry.id;
   }
+}
+
+/** The longest frame URL compared at all (OS-3.2b): a hostile frame cannot make main compare a huge string. */
+export const MAX_FRAME_URL = 2048;
+
+/** A URL without its fragment (everything from the first `#`), or undefined when it is too long; the rest is compared exactly. */
+export function withoutFragment(url: string): string | undefined {
+  if (url.length > MAX_FRAME_URL) return undefined;
+  const at = url.indexOf("#");
+  return at === -1 ? url : url.slice(0, at);
 }
