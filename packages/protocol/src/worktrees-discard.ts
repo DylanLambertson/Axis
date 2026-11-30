@@ -75,6 +75,8 @@ export const releaseBackupResponseSchema = z.strictObject({ released: z.literal(
 
 const FILE_STATES = ["pending", "replacing", "written", "possibly_written", "not_applied", "uncertain", "reserved", "restored", "restore_uncertain"] as const;
 export const discardFileStateSchema = z.enum(FILE_STATES);
+/** The states whose file may carry an observation (the journal's own rule; daemon-host pins it against the journal). */
+export const OBSERVED_STATES = ["uncertain", "reserved", "restore_uncertain"] as const;
 /** States only a discard's file holds (a restore's own files never are reserved or restored). */
 const DISCARD_ONLY_STATES = ["reserved", "restored", "restore_uncertain"] as const;
 export const discardOperationSummarySchema = z
@@ -105,9 +107,10 @@ export const discardOperationResponseSchema = z.strictObject({
     .array(
       z
         .strictObject({ fileId: fileIdSchema, state: discardFileStateSchema, consistentWith: z.enum(["after", "before", "neither"]).optional(), observedAt: countSchema.optional() })
-        // An observation is of an uncertain file, both its parts together (section 5).
+        // An observation, both its parts together, on a file the journal keeps one for: settled uncertain, a restore's
+        // uncertain outcome, and a file reserved from either (its observation is kept while reserved).
         .refine((f) => (f.consistentWith === undefined) === (f.observedAt === undefined), "an observation is both parts")
-        .refine((f) => f.consistentWith === undefined || f.state === "uncertain" || f.state === "restore_uncertain", "only an uncertain file is observed"),
+        .refine((f) => f.consistentWith === undefined || (OBSERVED_STATES as readonly string[]).includes(f.state), "only an uncertain file is observed"),
     )
     .max(DISCARD_FILES_MAX)
     .refine((fs) => unique(fs.map((f) => f.fileId)), "duplicate file id"),
@@ -125,7 +128,7 @@ export const DISCARD_HUNKS_REASONS = {
   E_INVALID_ARGUMENT: ["no_hunks"],
 } as const;
 export const RESTORE_BACKUP_REASONS = {
-  E_CONFLICT: ["changed", "unsafe_path", "symlink", "alias", "hard_link", "run_active", "backup_missing", "backup_released", "already_restored", "not_applied", "uncertain_needs_decision", "operation_busy", "workspace_not_ready"],
+  E_CONFLICT: ["changed", "unsafe_path", "symlink", "alias", "hard_link", "run_active", "backup_missing", "backup_released", "already_restored", "not_applied", "uncertain_needs_decision", "operation_busy", "backup_quota", "workspace_not_ready"],
   E_NOT_FOUND: ["file_not_found", "operation_not_found"],
 } as const;
 export const RELEASE_BACKUP_REASONS = { E_CONFLICT: ["operation_busy", "workspace_not_ready"], E_NOT_FOUND: ["operation_not_found"] } as const;
@@ -134,13 +137,10 @@ export const DISCARD_OPERATIONS_REASONS = { E_CONFLICT: ["workspace_not_ready"],
 export const DISCARD_OPERATION_REASONS = { E_CONFLICT: ["workspace_not_ready"], E_NOT_FOUND: ["operation_not_found"] } as const;
 
 /**
- * The detail of a discard or restore that failed after its first `replacing` mark (section 5): the operation and its files
- * by outcome, at most 200 each. The only ids a discard error carries.
+ * A failure after a discard's or restore's first `replacing` mark answers its closed reason only (the daemon's error
+ * details allow a reason, never ids). Which operation and which files: the recovery reads, `discardOperations` and
+ * `discardOperation`, name them by review's `fileId`.
  */
-export const discardFailureDetailSchema = guarded(
-  z.strictObject({ operationId: discardOperationIdSchema, written: fileIdList, possiblyWritten: fileIdList, notApplied: fileIdList, lostChange: fileIdList }),
-);
-export type DiscardFailureDetail = z.infer<typeof discardFailureDetailSchema>;
 
 export const discardHunksRequest = guarded(discardHunksRequestSchema);
 export const discardHunksResponse = guarded(discardHunksResponseSchema);

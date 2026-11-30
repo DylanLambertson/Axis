@@ -7,10 +7,10 @@
 //   counted through `onDefect` (a closed name, no text) so they show in the daemon's diagnostics;
 // - a handler's own reason that the protocol names (head_moved, truncated_hunk, ...) passes with its code;
 // - `E_UNAVAILABLE` and `E_CANCELLED` stay bare; anything else is a bare `E_INTERNAL`.
-// Messages are fixed per code; no core text, path, digest or id is in `toWire`'s detail (section 5's failure detail is
-// checked by `failureDetail` and attached by the handler).
+// Messages are fixed per code; the only detail is the closed reason (no core text, path, digest or id).
 import { AxisError } from "@axis/audit";
-import { discardFailureDetailSchema, type DiscardFailureDetail, DISCARD_HUNKS_REASONS, DISCARD_OPERATION_REASONS, DISCARD_OPERATIONS_REASONS, RELEASE_BACKUP_REASONS, RESTORE_BACKUP_REASONS } from "@axis/protocol";
+import { DaemonError } from "@axis/daemon";
+import { DISCARD_HUNKS_REASONS, DISCARD_OPERATION_REASONS, DISCARD_OPERATIONS_REASONS, RELEASE_BACKUP_REASONS, RESTORE_BACKUP_REASONS } from "@axis/protocol";
 import { CODES, type DiscardReason } from "./errors.js";
 
 type WireCode = "E_CONFLICT" | "E_NOT_FOUND" | "E_INVALID_ARGUMENT" | "E_UNAVAILABLE" | "E_CANCELLED" | "E_INTERNAL";
@@ -43,19 +43,30 @@ const MESSAGES: Readonly<Record<WireCode, string>> = Object.freeze({
   E_CANCELLED: "The discard was cancelled",
   E_INTERNAL: "The discard could not be completed",
 });
+const CODES_ON_WIRE: ReadonlySet<string> = new Set(Object.keys(MESSAGES));
 const DEFECTS: ReadonlySet<string> = new Set(["not_allowed", "journal_refused"]);
-/** Every reason the protocol names, by its code: a handler's own reason (head_moved, truncated_hunk, ...) passes as is. */
-const WIRE_REASONS: ReadonlyMap<string, WireCode> = new Map(
-  [DISCARD_HUNKS_REASONS, RESTORE_BACKUP_REASONS, RELEASE_BACKUP_REASONS, DISCARD_OPERATIONS_REASONS, DISCARD_OPERATION_REASONS].flatMap((t) =>
-    Object.entries(t).flatMap(([code, reasons]) => (reasons as readonly string[]).map((r) => [r, code as WireCode] as const)),
-  ),
+export type DiscardMethod = "discardHunks" | "restoreBackup" | "releaseBackup" | "discardOperations" | "discardOperation";
+const TABLES: Readonly<Record<DiscardMethod, Readonly<Record<string, readonly string[]>>>> = Object.freeze({
+  discardHunks: DISCARD_HUNKS_REASONS,
+  restoreBackup: RESTORE_BACKUP_REASONS,
+  releaseBackup: RELEASE_BACKUP_REASONS,
+  discardOperations: DISCARD_OPERATIONS_REASONS,
+  discardOperation: DISCARD_OPERATION_REASONS,
+});
+/** Each method's own reasons by code: a reason another method answers is not this one's. */
+const BY_METHOD: Readonly<Record<DiscardMethod, ReadonlyMap<string, WireCode>>> = Object.freeze(
+  Object.fromEntries(
+    Object.entries(TABLES).map(([m, t]) => [m, new Map(Object.entries(t).flatMap(([code, rs]) => rs.map((r) => [r, code as WireCode] as const)))]),
+  ) as unknown as Record<DiscardMethod, ReadonlyMap<string, WireCode>>,
 );
 
 /**
- * The wire error for a core or handler error. `onDefect` is told the closed name of a defect, never text, once; a hook
- * that throws is ignored.
+ * The wire error of one method for a core or handler error, as the daemon's pipeline takes it: a `DaemonError` with a
+ * fixed message and, where one applies, ONLY its closed reason (the daemon allows nothing else). The error's code and
+ * reason are read once; a reason that is not this method's, or a code outside the closed list, is a defect.
+ * `onDefect` is told the closed name of a defect, never text, once; a counter that throws is ignored.
  */
-export function toWire(e: unknown, onDefect: (kind: "not_allowed" | "journal_refused" | "internal") => void = () => undefined): AxisError {
+export function toWire(method: DiscardMethod, e: unknown, onDefect: (kind: "not_allowed" | "journal_refused" | "internal") => void = () => undefined): DaemonError {
   const defect = (k: "not_allowed" | "journal_refused" | "internal"): void => {
     try {
       onDefect(k);
@@ -63,38 +74,33 @@ export function toWire(e: unknown, onDefect: (kind: "not_allowed" | "journal_ref
       // the counter's own failure never changes the answer
     }
   };
-  let answer: AxisError | undefined;
+  const table = BY_METHOD[method];
+  let answer: DaemonError | undefined;
   try {
-    if (e instanceof AxisError) {
-      const reason = e.detail["reason"];
-      if (typeof reason === "string" && Object.prototype.hasOwnProperty.call(CORE_TO_WIRE, reason)) {
-        const w = CORE_TO_WIRE[reason as keyof typeof CORE_TO_WIRE];
-        if (DEFECTS.has(reason)) defect(reason as "not_allowed" | "journal_refused");
-        answer = new AxisError(w.code, MESSAGES[w.code], w.reason === undefined ? {} : { reason: w.reason });
-      } else if (typeof reason === "string" && WIRE_REASONS.get(reason) === e.code) {
-        answer = new AxisError(e.code as WireCode, MESSAGES[e.code as WireCode], { reason });
-      } else if (e.code === "E_UNAVAILABLE" || e.code === "E_CANCELLED") {
-        answer = new AxisError(e.code, MESSAGES[e.code]);
+    if (e instanceof AxisError && table !== undefined) {
+      const code: unknown = e.code;
+      const reason: unknown = e.detail["reason"];
+      if (typeof code === "string" && CODES_ON_WIRE.has(code)) {
+        if (typeof reason === "string" && Object.prototype.hasOwnProperty.call(CORE_TO_WIRE, reason)) {
+          const w = CORE_TO_WIRE[reason as keyof typeof CORE_TO_WIRE];
+          if (DEFECTS.has(reason)) defect(reason as "not_allowed" | "journal_refused");
+          else if (w.reason !== undefined && table.get(w.reason) === w.code) answer = new DaemonError(w.code, MESSAGES[w.code], { reason: w.reason });
+          if (w.code === "E_INTERNAL") answer = new DaemonError("E_INTERNAL", MESSAGES.E_INTERNAL);
+        } else if (typeof reason === "string" && table.get(reason) === code) {
+          answer = new DaemonError(code as WireCode, MESSAGES[code as WireCode], { reason });
+        } else if (code === "E_UNAVAILABLE" || code === "E_CANCELLED") {
+          // bare, whatever detail the error carried
+          answer = new DaemonError(code, MESSAGES[code]);
+        }
       }
     }
   } catch {
     answer = undefined; // a hostile error: the bare internal answer below
   }
-  if (answer === undefined) {
-    defect("internal");
-    return new AxisError("E_INTERNAL", MESSAGES.E_INTERNAL);
-  }
-  return answer;
+  if (answer !== undefined) return answer;
+  defect("internal");
+  return new DaemonError("E_INTERNAL", MESSAGES.E_INTERNAL);
 }
 
-/**
- * Section 5's detail of a discard or restore that failed after its first `replacing` mark, checked against the protocol's
- * schema (the operation and its files by outcome, at most 200 each), or undefined: DC-4e's and DC-4f's handlers attach
- * it to their `E_CONFLICT` reply, the only ids a discard error carries.
- */
-export function failureDetail(v: unknown): DiscardFailureDetail | undefined {
-  const checked = discardFailureDetailSchema.safeParse(v);
-  return checked.success ? checked.data : undefined;
-}
 /** Every core reason, for the mapping-table test. */
 export const CORE_REASONS: readonly (DiscardReason | "bad_cursor")[] = Object.freeze([...(Object.keys(CODES) as DiscardReason[]), "bad_cursor"]);

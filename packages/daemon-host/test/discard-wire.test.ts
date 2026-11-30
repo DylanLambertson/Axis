@@ -1,18 +1,24 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // The discard methods at the daemon (DC-4d; docs/design/discard-hunks.md sections 2 and 10.4): every core reason maps to
-// exactly one wire answer, every wire reason is the core's or a handler's (named), defects are bare and counted, the policy
-// rows are pinned, and none of the methods is served yet (DC-4f serves them together).
+// exactly one wire answer, each method answers only its own reasons, the answer reaches a client through the daemon's
+// real pipeline with its reason and a fixed message, the reply schema accepts every state the real journal produces,
+// the policy rows are pinned, and none of the methods is served yet (DC-4f serves them together).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AxisError } from "@axis/audit";
-import { DISCARD_HUNKS_REASONS, DISCARD_OPERATION_REASONS, DISCARD_OPERATIONS_REASONS, RELEASE_BACKUP_REASONS, RESTORE_BACKUP_REASONS } from "@axis/protocol";
+import { Daemon, MemoryIdempotencyStore, memoryPair, protocolRegistry, type ContractRegistry } from "@axis/daemon";
+import { OPERATION_ID } from "@axis/journal";
+import { DISCARD_HUNKS_REASONS, DISCARD_OPERATION_REASONS, DISCARD_OPERATIONS_REASONS, discardOperationIdSchema, discardOperationResponseSchema, lookupMethodIn, plannedContracts, RELEASE_BACKUP_REASONS, RESTORE_BACKUP_REASONS } from "@axis/protocol";
 import { discardError } from "../src/discard/errors.js";
-import { CORE_REASONS, CORE_TO_WIRE, failureDetail, toWire } from "../src/discard/wire.js";
+import { CORE_REASONS, CORE_TO_WIRE, toWire } from "../src/discard/wire.js";
 import { PLUGIN_DENY_METHODS } from "../src/policy/plugin-rules.js";
 import { WEB_ALLOWED } from "../src/policy/rule-table-policy.js";
+import { InMemoryTrustRegistry, RuleTablePolicy } from "../src/index.js";
 import { PLANNED_RULES } from "../src/policy/index.js";
-import { C as FILES, setup } from "./files-pipeline-rig.js";
+import { Client } from "./approvals-rig.js";
+import { C as FILES, setup, verifier } from "./files-pipeline-rig.js";
 import { skip } from "./files-admission-rig.js";
+import { coreRig, D } from "./discard-core-rig.js";
 
 const METHODS = ["discardHunks", "restoreBackup", "releaseBackup", "discardOperations", "discardOperation"] as const;
 const WIRE = [DISCARD_HUNKS_REASONS, RESTORE_BACKUP_REASONS, RELEASE_BACKUP_REASONS, DISCARD_OPERATIONS_REASONS, DISCARD_OPERATION_REASONS];
@@ -33,20 +39,97 @@ test("every core reason maps to exactly one wire answer, and every wire reason i
   for (const r of wireReasons) assert.ok(fromCore.has(r) || HANDLER_ONLY.includes(r), `${r}: from the core or a named handler`);
 });
 
-test("a wire answer carries a fixed message and only its closed reason; a defect is bare and counted by name", () => {
+test("each method answers only its own reasons with a fixed message; a defect is bare and counted once; codes are read once", () => {
   const defects: string[] = [];
   const onDefect = (k: string): void => void defects.push(k);
-  const w = toWire(discardError("release_pending"), onDefect);
-  assert.deepEqual([w.code, w.message, { ...w.detail }], ["E_CONFLICT", "The discard was refused", { reason: "backup_released" }]);
+  const w = toWire("restoreBackup", discardError("release_pending"), onDefect);
+  assert.deepEqual([w.code, w.message, w.details], ["E_CONFLICT", "The discard was refused", { reason: "backup_released" }]);
+  assert.equal(toWire("restoreBackup", new AxisError("E_CONFLICT", "x", { reason: "head_moved" }), onDefect).code, "E_INTERNAL", "head_moved is not a restore's reason");
+  assert.equal(toWire("discardHunks", new AxisError("E_CONFLICT", "a handler's own words /home/u/secret", { reason: "head_moved" })).message, "The discard was refused", "a handler's own message never passes");
+  assert.equal(toWire("restoreBackup", discardError("backup_quota")).details?.["reason"], "backup_quota", "a restore at the history bound");
+  assert.equal(toWire("discardOperations", discardError("backup_quota"), onDefect).code, "E_INTERNAL", "a core reason that is not this method's is a defect");
   for (const r of ["journal_refused", "not_allowed"] as const) {
-    const d = toWire(discardError(r), onDefect);
-    assert.deepEqual([d.code, d.message, { ...d.detail }], ["E_INTERNAL", "The discard could not be completed", {}]);
+    const d = toWire("discardHunks", discardError(r), onDefect);
+    assert.deepEqual([d.code, d.message, d.details], ["E_INTERNAL", "The discard could not be completed", undefined]);
   }
-  assert.equal(toWire(new AxisError("E_UNAVAILABLE", "lock lost at /secret")).message, "The discard is unavailable now");
-  const hostile = Object.defineProperty(new AxisError("E_CONFLICT", "x", {}), "detail", { get: () => { throw new Error("y"); } });
-  assert.equal(toWire(hostile, onDefect).code, "E_INTERNAL");
-  assert.equal(toWire(new Error("disk at /secret/path"), onDefect).message, "The discard could not be completed");
-  assert.deepEqual(defects, ["journal_refused", "not_allowed", "internal", "internal"]);
+  let reads = 0;
+  const shifty = Object.defineProperty(new AxisError("E_CONFLICT", "x", { reason: "operation_busy" }), "code", { get: () => (++reads === 1 ? "E_CONFLICT" : "/home/u/secret/path") });
+  assert.deepEqual([toWire("discardHunks", shifty).code, reads], ["E_CONFLICT", 1], "the code read once");
+  assert.equal(toWire("discardHunks", Object.defineProperty(new AxisError("E_CONFLICT", "x", { reason: "operation_busy" }), "code", { get: () => "/home/u/secret" })).code, "E_INTERNAL", "a code outside the closed list");
+  assert.deepEqual([toWire("discardHunks", new AxisError("E_CANCELLED", "x", { reason: "x", at: "/secret" })).code, toWire("discardHunks", new AxisError("E_CANCELLED", "x", { reason: "x" })).details], ["E_CANCELLED", undefined], "a cancel is bare, its detail dropped");
+  assert.deepEqual([toWire("discardHunks", new AxisError("E_CANCELLED", "x")).code, toWire("discardHunks", new AxisError("E_UNAVAILABLE", "lock lost at /secret")).message], ["E_CANCELLED", "The discard is unavailable now"]);
+  let calls = 0;
+  const bad = toWire("discardHunks", new Error("x"), () => {
+    calls++;
+    throw new Error("the counter failed");
+  });
+  assert.deepEqual([bad.code, calls], ["E_INTERNAL", 1]);
+  assert.deepEqual(defects.slice(0, 4), ["internal", "internal", "journal_refused", "not_allowed"]);
+});
+
+test("through the daemon's real pipeline, a refusal reaches the client with its reason and a fixed message", async (t) => {
+  const served: ContractRegistry = {
+    lookup: (c, v, m) => (c === "axis.worktrees" && m === "discardOperation" ? lookupMethodIn(plannedContracts, c, v, m) : protocolRegistry.lookup(c, v, m)),
+    versions: (c) => protocolRegistry.versions(c),
+  };
+  const trust = new InMemoryTrustRegistry();
+  trust.set({ windowId: "win-1" }, true);
+  const rules = { "axis.worktrees/1.discardOperation": PLANNED_RULES["axis.worktrees/1.discardOperation"] as never };
+  const daemon = new Daemon({ identity: verifier, audit: { append: () => undefined }, registry: served, idempotency: new MemoryIdempotencyStore(), policy: new RuleTablePolicy(trust, rules) });
+  let next: unknown = discardError("operation_not_found");
+  daemon.register("axis.worktrees", 1, { discardOperation: () => { throw toWire("discardOperation", next); } });
+  const { client, server } = memoryPair();
+  t.after(() => {
+    daemon.stop();
+    client.close();
+  });
+  const c = new Client(client);
+  daemon.accept(server, "user#conn-1#desktop");
+  client.postMessage({ type: "hello", protocolVersions: [1], contracts: [{ id: "axis.worktrees", versions: [1] }] });
+  await c.until((m) => m.type !== undefined);
+  const call = async (): Promise<{ code?: string; message?: string; details?: Record<string, unknown> }> =>
+    ((await c.call("axis.worktrees", "discardOperation", { id: "w1", operationId: "A".repeat(22) })) as { error?: { code?: string; message?: string; details?: Record<string, unknown> } }).error ?? {};
+  assert.deepEqual(await call().then((e) => [e.code, e.message, e.details]), ["E_NOT_FOUND", "Not found", { reason: "operation_not_found" }]);
+  next = discardError("journal_refused");
+  assert.deepEqual(await call().then((e) => [e.code, e.details]), ["E_INTERNAL", undefined]);
+  next = new AxisError("E_CONFLICT", "x", { reason: "workspace_not_ready" });
+  assert.deepEqual(await call().then((e) => [e.code, e.details]), ["E_CONFLICT", { reason: "workspace_not_ready" }]);
+});
+
+test("the reply schema accepts every file state the real journal produces, with its observation as the journal keeps it", { skip }, async () => {
+  const r = await coreRig();
+  const { operationId, fileIds } = await r.core.beginDiscard({ workspaceId: r.workspace, hunkCount: 1, secretFindingCount: 0, files: ["a", "b", "c"].map((n) => ({ path: n, before: Buffer.from(n), afterDigest: D(n) })) });
+  const [a, b] = fileIds as [string, string];
+  r.core.mark(operationId, a, "replacing");
+  r.core.mark(operationId, a, "written");
+  r.core.mark(operationId, b, "replacing");
+  r.core.settle(operationId, () => "after"); // a written, b uncertain (after), c not applied
+  const rest = r.core.beginRestore({ workspaceId: r.workspace, sourceOperationId: operationId, fileIds: [a, b], acceptUncertain: true });
+  const wireDetail = (opId: string): unknown => {
+    const d = r.journal.discardReads.detail(opId);
+    assert.ok(d !== undefined);
+    const counts: Record<string, number> = {};
+    for (const f of d.files) counts[f.state] = (counts[f.state] ?? 0) + 1;
+    return {
+      summary: { operationId: d.operation.operationId, kind: d.operation.kind, state: d.operation.state, ...(d.operation.sourceOperationId === null ? {} : { sourceOperationId: d.operation.sourceOperationId }), fileCount: d.operation.fileCount, counts, secretInBackup: d.operation.secretInBackup, release: d.operation.release },
+      files: d.files.map((f, i) => ({ fileId: "f".repeat(63) + String(i), state: f.state, ...(f.consistentWith === null ? {} : { consistentWith: f.consistentWith, observedAt: f.observedAt }) })),
+    };
+  };
+  const ok = (opId: string, label: string): void => assert.equal(discardOperationResponseSchema.safeParse(wireDetail(opId)).success, true, label);
+  ok(operationId, "written, reserved (kept its observation), not applied");
+  ok(rest.operationId, "a restore's own pending files");
+  r.core.mark(rest.operationId, a, "replacing");
+  r.core.mark(rest.operationId, a, "written");
+  r.core.mark(rest.operationId, b, "replacing");
+  r.core.settle(rest.operationId, () => "neither");
+  ok(operationId, "restored, restore_uncertain (the restore's observation), not applied");
+  ok(rest.operationId, "a restore's own written and uncertain files");
+});
+
+test("the protocol's operation id is the journal's OPERATION_ID", () => {
+  for (const v of ["A".repeat(22), "abc_DEF-1234567890123", "A".repeat(21), "A".repeat(23), "a/b".padEnd(22, "x"), "Zz09_-".repeat(3) + "abcd", "é".repeat(22)]) {
+    assert.equal(discardOperationIdSchema.safeParse(v).success, OPERATION_ID.test(v), v);
+  }
 });
 
 test("the planned policy rows: user only, the discard and restore at 2 with project trust, the release at 4, the reads at 0; never plugin or web", () => {
@@ -64,22 +147,4 @@ test("none of the methods is served yet: each answers E_METHOD_NOT_FOUND through
   const user = await s.connect("user#conn-1#desktop", ["axis.worktrees", FILES]);
   for (const m of METHODS) assert.equal((await user.call("axis.worktrees", m, { id: "w1" })).error?.code, "E_METHOD_NOT_FOUND", m);
   assert.notEqual((await user.call("axis.worktrees", "list", {})).error?.code, "E_METHOD_NOT_FOUND", "the served methods still answer");
-});
-
-test("a handler's own reason passes with its code; a cancel stays bare; a throwing counter counts once; a failure detail is checked", () => {
-  for (const [code, reason] of [["E_CONFLICT", "head_moved"], ["E_CONFLICT", "truncated_hunk"], ["E_INVALID_ARGUMENT", "no_hunks"]] as const) {
-    const w = toWire(new AxisError(code, "x", { reason }));
-    assert.deepEqual([w.code, { ...w.detail }], [code, { reason }], reason);
-  }
-  assert.equal(toWire(new AxisError("E_NOT_FOUND", "x", { reason: "head_moved" })).code, "E_INTERNAL", "a reason under the wrong code is a defect");
-  assert.deepEqual([toWire(new AxisError("E_CANCELLED", "x")).code, { ...toWire(new AxisError("E_CANCELLED", "x")).detail }], ["E_CANCELLED", {}]);
-  let calls = 0;
-  const w = toWire(new Error("x"), () => {
-    calls++;
-    throw new Error("the counter failed");
-  });
-  assert.deepEqual([w.code, calls], ["E_INTERNAL", 1]);
-  const ok = { operationId: "A".repeat(22), written: ["a".repeat(64)], possiblyWritten: [], notApplied: [], lostChange: [] };
-  assert.deepEqual(failureDetail(ok), ok);
-  assert.equal(failureDetail({ ...ok, extra: 1 }), undefined);
 });
