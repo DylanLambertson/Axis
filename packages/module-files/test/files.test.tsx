@@ -160,7 +160,7 @@ test("source pins: no reveal anywhere, no raw HTML, one <pre> holding the text, 
   assert.equal(uses.length, 4, uses.join(" | "));
   for (const u of uses) assert.match(u, /(e|entry)\.name === null|childPath\(parent, entry\.name\)/, u);
   // The read sends the action's path and nothing else: the reveal parameter never appears (above), and no spread of a value.
-  assert.match(st, /ctx\.daemon\.request\("axis\.files\/1", "read", \{ target: \{ workspaceId: this\.workspaceId \}, path: action\.path \}\)/);
+  assert.match(st, /ctx\.daemon\.request\("axis\.files\/1", "read", \{ target: \{ workspaceId: this\.workspaceId \}, path: action\.path \}, \{ signal: this\.reading\.signal \}\)/);
   assert.equal(st.match(/<pre\b/g), null, "the state holds no markup");
   assert.match(t, /controller\.go\(""\);\n    return \(\) => controller\.dispose\(\);\n  \}, \[ctx, workspaceId\]\);/, "the view disposes its controller when it closes");
   assert.doesNotMatch(t, /\{\s*(e|entry)\.name\s*\}/, "never a JSX child");
