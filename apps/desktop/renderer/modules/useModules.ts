@@ -53,7 +53,7 @@ export function modulePorts(registration: Registration, client: IAxisDaemonClien
   return {
     send: (contract, method, params, signal, moduleId): Promise<SendResult> => {
       const send = sends.get(moduleId);
-      return send === undefined ? Promise.resolve({ ok: false, code: "E_UNAVAILABLE" }) : send(contract, method, params, signal);
+      return send === undefined ? Promise.resolve({ ok: false, code: "unavailable" }) : send(contract, method, params, signal); // no client: not connected
     },
     registerCommand: (id, title, chord, run) => {
       const remove = commands.register({ id, title, ...(chord === undefined ? {} : { chord }), run });

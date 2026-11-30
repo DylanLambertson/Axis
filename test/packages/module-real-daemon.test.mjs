@@ -7,7 +7,8 @@
 //   connection stays the same one and keeps serving);
 // - Busy: a module's 5th call (the core's cap of 4) and the 17th call on the connection (the daemon's 16, across modules)
 //   are the closed Busy text, with no daemon text; nothing is sent for either;
-// - the files module's tree on the daemon: its folder and file, and a new folder cancels the old listing on the wire;
+// - the files module's tree on the daemon: its folder and file, and a new folder cancels the old listing on the wire; past
+//   the files service's own budget (8 calls a project) its listing shows the neutral sentence, and Try again works;
 // - another workspace: the module names any workspace and the daemon decides by its own checks (RR-112: the manifest names
 //   pairs, not workspaces; the renderer is no boundary): another project's workspace is served, an unknown one is the
 //   daemon's E_NOT_FOUND (the closed "gone" text), and the target reaches the wire as the module sent it.
@@ -140,6 +141,21 @@ test("per-call cancel, Busy, the files module and another workspace, on the real
       assert.equal(requests(w).length - mark, 2);
       assert.deepEqual(cancels(w).filter((id) => id === first), [first], "the old listing's one cancel frame");
       await until(() => tree.state.listing.kind === "ready", 10_000, "the new listing");
+      tree.dispose();
+    });
+
+    await t.test("the files service's own budget (8 a project): the 9th call is the neutral text, not \"not connected\", and Try again works", async () => {
+      const read = (x) => x.daemon.request("axis.files/1", "read", { target: { workspaceId: wsA.id }, path: "README.txt" });
+      const holders = [c.contexts[1], c.contexts[2]].flatMap((x) => [0, 1, 2, 3].map(() => code(read(x))));
+      const tree = new TreeController(c.contexts[3], wsA.id, () => undefined);
+      tree.go("");
+      assert.deepEqual(await Promise.all(holders), new Array(8).fill("ok"));
+      await until(() => tree.state.listing.kind !== "loading", 10_000, "the refused listing");
+      assert.deepEqual(tree.state.listing, { kind: "failed", text: TEXT.unavailableNow }, "the daemon's E_UNAVAILABLE: the neutral sentence");
+      assert.notEqual(TEXT.unavailableNow, TEXT.notConnected);
+      tree.retry();
+      await until(() => tree.state.listing.kind !== "loading", 10_000, "the listing again");
+      assert.equal(tree.state.listing.kind, "ready", "Try again works once the budget is free");
       tree.dispose();
     });
 

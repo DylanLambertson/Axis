@@ -6,6 +6,7 @@ import { DaemonError, ModuleError } from "@axis/shell-sdk";
 export const TEXT = Object.freeze({
   notAvailable: "Files are not available on this system.",
   notConnected: "Not connected to the service.",
+  unavailableNow: "Files are not available right now. Try again in a moment.",
   busy: "Busy: another list or file is still loading. Try again in a moment.",
   gone: "That is not here any more.",
   unreadable: "This could not be read from the service.",
@@ -38,7 +39,10 @@ export function failureText(error: unknown): string {
   if (code === "E_VERSION_UNSUPPORTED") return TEXT.notAvailable;
   if (code === "E_BACKPRESSURE") return TEXT.busy;
   if (code === "E_NOT_FOUND") return TEXT.gone;
-  if (code === "E_UNAVAILABLE" || code === "unavailable") return TEXT.notConnected;
+  // This side's own "not connected" (lower case) is not the daemon's E_UNAVAILABLE answer: the files service also answers
+  // E_UNAVAILABLE past its call budget (files-contract.md, "The budget"), so the daemon's code gets the neutral sentence.
+  if (code === "unavailable") return TEXT.notConnected;
+  if (code === "E_UNAVAILABLE") return TEXT.unavailableNow;
   // Refused here, before anything was sent (a path the core will not send, such as one too deep or not well formed).
   if (code === "E_INVALID_ARGUMENT" || code === "E_POLICY_DENIED") return TEXT.notOpenable;
   return TEXT.unreadable;

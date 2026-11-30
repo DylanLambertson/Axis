@@ -80,7 +80,7 @@ test("the ports: every module switched on (until OS-4), commands namespaced in t
   const commands = new CommandRegistry("other");
   const reports: unknown[] = [];
   const none = modulePorts(registration, undefined, commands, () => {}, (code, index) => reports.push([code, index]));
-  assert.deepEqual(await none.send("axis.files/1", "list", {}, new AbortController().signal, "axis.sample"), { ok: false, code: "E_UNAVAILABLE" }, "no client: E_UNAVAILABLE");
+  assert.deepEqual(await none.send("axis.files/1", "list", {}, new AbortController().signal, "axis.sample"), { ok: false, code: "unavailable" }, "no client: not connected (the client's own code, not the daemon's E_UNAVAILABLE)");
   const reg = none.registerCommand("axis.sample.reveal", "Reveal", undefined, () => {});
   assert.deepEqual(commands.list().map((c) => c.id), ["axis.sample.reveal"]);
   reg.dispose();
@@ -92,7 +92,7 @@ test("the ports: every module switched on (until OS-4), commands namespaced in t
   const ports = modulePorts(registration, fake, commands, () => {}, () => {});
   assert.deepEqual(await ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, "axis.sample"), { ok: true, value: { entries: [] } });
   assert.deepEqual(await ports.send("axis.projects/1", "list", {}, new AbortController().signal, "axis.sample"), { ok: false, code: "E_POLICY_DENIED" }, "in the core's table, not in this module's manifest");
-  assert.deepEqual(await ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, "axis.other"), { ok: false, code: "E_UNAVAILABLE" }, "an unknown module reaches nothing");
+  assert.deepEqual(await ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, "axis.other"), { ok: false, code: "unavailable" }, "an unknown module reaches nothing");
   fake.dispose();
 });
 

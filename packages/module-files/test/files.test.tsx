@@ -38,8 +38,8 @@ test("a failed call shows a closed sentence chosen by its code, never the error'
   assert.equal(failureText(new DaemonError("E_VERSION_UNSUPPORTED")), "Files are not available on this system.");
   assert.equal(failureText(new DaemonError("E_BACKPRESSURE")), TEXT.busy, "the core's in-flight cap is a busy state, not an error");
   assert.equal(failureText(new DaemonError("E_NOT_FOUND")), TEXT.gone);
-  assert.equal(failureText(new DaemonError("E_UNAVAILABLE")), TEXT.notConnected);
-  assert.equal(failureText(new DaemonError("unavailable")), TEXT.notConnected);
+  assert.equal(failureText(new DaemonError("E_UNAVAILABLE")), TEXT.unavailableNow, "the daemon's answer (a files budget too): the neutral sentence");
+  assert.equal(failureText(new DaemonError("unavailable")), TEXT.notConnected, "this side not connected");
   for (const code of ["E_INTERNAL", "invalid_reply", "E_TIMEOUT"] as const) assert.equal(failureText(new DaemonError(code)), TEXT.unreadable, code);
   assert.equal(failureText(new ModuleError("module_disabled")), TEXT.unreadable);
   const forged = Object.assign(new Error(HOSTILE), { code: "E_BACKPRESSURE" });
@@ -195,6 +195,8 @@ test("the start page's data: a workspace with no id is not listed; one refused l
   });
   assert.deepEqual(sent.slice(1), [["axis.worktrees/1", "list", { projectId: "p1" }], ["axis.worktrees/1", "list", { projectId: "p2" }], ["axis.worktrees/1", "list", { projectId: "p3" }]]);
   replies["axis.projects/1 list"] = new DaemonError("E_UNAVAILABLE");
+  assert.deepEqual(await loadPick(ctx), { kind: "failed", text: TEXT.unavailableNow });
+  replies["axis.projects/1 list"] = new DaemonError("unavailable");
   assert.deepEqual(await loadPick(ctx), { kind: "failed", text: TEXT.notConnected });
   replies["axis.projects/1 list"] = [{ id: "p1", name: "one" }];
   assert.equal(await loadPick(ctx, () => false), undefined, "a page that closed takes nothing");
