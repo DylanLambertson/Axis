@@ -13,7 +13,10 @@ import { nativeList, readManifest, stageNative } from "./native-stage.mjs";
 
 export const appDir = dirname(dirname(fileURLToPath(import.meta.url)));
 const MANIFEST = join(appDir, "native", "node-pty.manifest.json");
-/** The marker of a TEST bundle (built from another manifest than the committed one): never shippable (assertShippable). */
+/**
+ * The marker of a TEST bundle: one built with the native terminal on (every such build until P6, which changes this rule) or
+ * from another manifest than the committed one. Never shippable (assertShippable).
+ */
 export const TEST_BUNDLE_MARKER = "AXIS-TEST-BUNDLE";
 
 /**
@@ -107,12 +110,13 @@ function filesUnder(dir, base = dir) {
  * (never the attestations). `native`: a directory holding the promoted build's files at the manifest's paths, staged with the
  * package's runtime files into native/node-pty beside the pty entry (refused unless the platform is promoted).
  * `manifestPath` (a function parameter only: no CLI flag and no environment variable sets it): another manifest, for the native
- * conformance's scratch promotion (OS-3p P5); the output is then stamped as a TEST bundle, which assertShippable refuses.
+ * conformance's scratch promotion (OS-3p P5). With it, or with `nativeTerminal`, the output is stamped as a TEST bundle, which
+ * assertShippable refuses: so a conformance bundle cannot ship, before or after the promotion.
  */
 export async function bundle(out = join(appDir, "dist", "app"), { smoke = false, dev = false, rendererEntry = undefined, nativeTerminal = false, native = undefined, platform = process.platform, arch = process.arch, manifestPath = MANIFEST } = {}) {
   rmSync(out, { recursive: true, force: true });
   mkdirSync(join(out, "renderer"), { recursive: true });
-  if (manifestPath !== MANIFEST) writeFileSync(join(out, TEST_BUNDLE_MARKER), `A test bundle built from ${manifestPath}: never ship it.\n`);
+  if (nativeTerminal || manifestPath !== MANIFEST) writeFileSync(join(out, TEST_BUNDLE_MARKER), `A test bundle (native terminal ${nativeTerminal ? "on" : "off"}, manifest ${manifestPath}): never ship it.\n`);
   // absWorkingDir: the path comments esbuild writes are relative to the app, not to `out`, so the output is the same wherever it is built.
   const common = { bundle: true, metafile: true, logLevel: "warning", legalComments: "linked", sourcemap: false, absWorkingDir: appDir };
   const node = { ...common, platform: "node", format: "cjs", target: "node24", external: ["electron"] };

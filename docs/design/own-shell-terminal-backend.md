@@ -206,10 +206,11 @@ It cross-references RR-2 (escaped process groups) and RR-99 (a terminal's workin
 | The native and notices checks cannot pass by omission | The native suite skipped for a missing toolchain; an input hash bypassed; winpty's nested notices omitted; an unlicensed ConPTY file shipped |
 
 **The conformance job as built (P5).** `Native conformance (node-pty, linux-x64, advisory)` in `.github/workflows/native-build.yml`, after the build job and with its triggers (pull_request, push to main). It is the ONLY place the built `pty.node` runs.
-- **Setup:** the job uses THIS run's artifact, never a release asset, with a read-only token and no secrets. It runs the Electron of the pinned version (asserted by both levels), with no display (headless, no window), under `umask 022`. The job has a 10-minute limit, each step its own, and every shell's group is killed in a `finally` and then checked gone.
+- **Setup:** the job uses THIS run's artifact, never a release asset, with a read-only token and no secrets. It runs the Electron of the pinned version (asserted by both levels), with no display (headless, no window), under `umask 022`. The job has a 10-minute limit, each step its own, and every shell's group is killed in a `finally` and then checked gone (a zombie counts as gone; a cleanup failure is reported after the run's first failure, never in its place). The Electron steps set `ulimit -c 0 -n 1024`: hygiene, not containment (the runner is ephemeral and runs this PR's code anyway).
 - **Stage** (`apps/desktop/conformance/stage.mjs`):
   - the artifact's hash must equal the expected one: the first build's constant in `conformance/expected.mjs` until the promotion, which deletes it (a test fails while a promoted manifest and the constant coexist), and then the manifest's entry;
-  - only then, while unpromoted, a scratch manifest is written outside the repository. The bundle built from it is stamped as a TEST bundle, which `assertShippable` refuses; OS-21's packaging must call it;
+  - only then, while unpromoted, a scratch manifest is written outside the repository;
+  - every conformance bundle is stamped as a TEST bundle, which `assertShippable` refuses: any bundle built with the native terminal on (every such build until P6, which changes the rule) or from another manifest, so none can ship before or after the promotion. OS-21's packaging must call it, and should also compare the compiled `__AXIS_NATIVE_TERMINAL__` and list in `pty-entry.cjs` with the committed manifest;
   - three test bundles are staged through the real bundle and staging code: good; tampered (one byte of the staged module flipped); extra (an added `build/Debug/pty.node`);
   - the good tree must be exactly the loader's list (directories 0700, files 0644);
   - the module must match its pins exactly: NEEDED `libc.so.6`, `libgcc_s.so.1` and `libstdc++.so.6`; no RPATH or RUNPATH; SONAME `pty.node`; the newest symbols GLIBC_2.34 and GLIBCXX_3.4.22. So the run-time floor is glibc 2.34.
@@ -219,17 +220,19 @@ It cross-references RR-2 (escaped process groups) and RR-99 (a terminal's workin
   - output over a granted, attached data connection;
   - resize (`stty size`);
   - the shell's fds (exactly 0, 1 and 2 on its pts);
-  - no internet socket in the pty process;
+  - no internet socket in the pty process: a snapshot at one instant, of the pty process only (not its shells or exec children), which fails when any fd link or any of its six net tables cannot be read or when no socket at all is seen;
   - `exit 7` reported as 7;
   - SIGTERM reaching a background child in the shell's group, and SIGKILL ending the shell;
-  - unread input refused once the measured queue passes its bound (the 1.1.0 queue shape);
+  - unread input refused once the measured queue passes its bound: the terminal is put in raw mode (confirmed by a sentinel the shell prints after `stty`; a canonical tty never pushes back) and its shell exec's into `sleep`, then 2.5 MiB is written against the 1 MiB bound (the 1.1.0 queue shape);
   - git exec still working.
 
   For the tampered and extra trees it checks the closed `spawn_failed` twice, exactly one stderr line `native terminal backend unavailable`, no module mapped, the process alive, and exec working. A separate step runs the tampered tree with the load checks and must see it fail at the `spawn` check, so level 1 cannot pass vacuously.
 - **Level 2** (`conformance/abi.mjs`, `ELECTRON_RUN_AS_NODE=1`): node-pty through the real `entryLoader` only. It pins `_writeStream._writeQueue`, `createNodePtySpawn`'s pending counters and its group, and exit-code and signal reporting.
 - **The first real run** (run 46330195393): the stage passed (the expected hash, the pins); level 1 passed through the spawn, the native load (exactly the staged module, the verified inode), output and resize, so the loader's ancestor rule holds on the runner's temp directory and headless startup works. It then FAILED `child-fds` (RR-120, §7). The job stays red until that defect is fixed: it is advisory, and P6, which makes it required, cannot pass while it fails. Level 1 reports every check after the spawn, and the refusal, vacuity and level 2 steps run even when the good tree failed, so one run shows everything.
 - **Still open from the table above** (P6 or the tickets named there): the data-versus-control byte separation in the desktop smoke, revoke before kill, the late-spawn slot accounting, a restart keeping the instance's charges, the notices rows, and macOS (OS-21).
-- **Until P6:** the job is advisory. P6 makes it required, a branch protection change that is the owner's.
+- **The record:** each level 1 run records every check it ran, passed or failed (`checks.mjs` LEVEL1_*), and the step "Level 1 ran every check" fails on a missing one, so no run passes by skipping a check. Every decision is a pure rule in `checks.mjs` with unit tests and named mutants (`scripts/mutation/os-3p-conform.mjs`); `level1.mjs` and `abi.mjs` only gather what the rules judge.
+- **The recorded counter-test of RR-120:** run 46330195393, the unpatched build, fails `child-fds`. A fix must make the same check pass on the promoted build.
+- **Until P6:** the job is advisory. P6 makes it required, a branch protection change that is the owner's. P6 must also add CODEOWNERS, with code-owner review required in branch protection, for `.github/workflows/**`, `apps/desktop/conformance/**`, `apps/desktop/native/**`, `apps/desktop/pty/**`, the four native scripts (`bundle`, `native-stage`, `promote-native`, `build-native`) and `packages/pty-process/**`: a pull request that rewrites the job under the same name must not pass the required check. The push-to-main run is the authoritative one, and `pull_request_target` is never used (it would run this PR-controlled build with a write token).
 
 ## 10. Notices
 

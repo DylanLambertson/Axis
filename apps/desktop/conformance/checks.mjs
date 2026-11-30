@@ -3,7 +3,7 @@
 // binary, the parsers of readelf, objdump, /proc/<pid>/maps and an fd listing, and the staged tree compared with the loader's
 // list. Nothing here runs native code; the conformance job feeds these the outputs it collects. Mutants:
 // scripts/mutation/os-3p-conform.mjs.
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 export class ConformanceError extends Error {}
@@ -67,33 +67,43 @@ export function checkBinary({ dynamic, objdump }) {
   return { needed: [...d.needed].sort(), glibcMax: v.GLIBC, glibcxxMax: v.GLIBCXX };
 }
 
-/** `/proc/<pid>/maps`: the mappings of exactly `path`, each with its inode. */
+/** `/proc/<pid>/maps`: the mappings of exactly `path`, each as "<dev>/<inode>" (dev as maps prints it, "08:01"). */
 export function mappingsOf(maps, path) {
   const out = [];
   for (const line of maps.split("\n")) {
     // address perms offset dev inode pathname
-    const m = /^[0-9a-f]+-[0-9a-f]+\s+\S{4}\s+[0-9a-f]+\s+[0-9a-f]+:[0-9a-f]+\s+([0-9]+)\s+(.*)$/.exec(line);
-    if (m !== null && m[2] === path) out.push(Number(m[1]));
+    const m = /^[0-9a-f]+-[0-9a-f]+\s+\S{4}\s+[0-9a-f]+\s+([0-9a-f]+:[0-9a-f]+)\s+([0-9]+)\s+(.*)$/.exec(line);
+    if (m !== null && m[3] === path) out.push(`${m[1]}/${m[2]}`);
   }
   return out;
+}
+
+/** A stat() device number as /proc/<pid>/maps prints it: major:minor in hex, at least two digits each (Linux's encoding). */
+export function mapsDevice(dev) {
+  const d = BigInt(dev);
+  const major = ((d >> 8n) & 0xfffn) | ((d >> 32n) & ~0xfffn);
+  const minor = (d & 0xffn) | ((d >> 12n) & ~0xffn);
+  return `${major.toString(16).padStart(2, "0")}:${minor.toString(16).padStart(2, "0")}`;
 }
 
 /** Every mapped file whose name ends in pty.node (any directory): the loaded native modules. */
 export function nativeMappings(maps) {
   const names = new Set();
   for (const line of maps.split("\n")) {
-    const m = /^[0-9a-f]+-[0-9a-f]+\s+\S{4}\s+[0-9a-f]+\s+[0-9a-f]+:[0-9a-f]+\s+[0-9]+\s+(\/.*\.node)(?: \(deleted\))?$/.exec(line);
-    if (m !== null) names.add(m[1]);
+    // Any file whose name ends in .node, a deleted one included (kept with its marker, so it never equals the staged path).
+    const m = /^[0-9a-f]+-[0-9a-f]+\s+\S{4}\s+[0-9a-f]+\s+[0-9a-f]+:[0-9a-f]+\s+[0-9]+\s+(\/.*\.node)( \(deleted\))?$/.exec(line);
+    if (m !== null) names.add(m[1] + (m[2] ?? ""));
   }
   return [...names].sort();
 }
 
-/** The loaded native module is exactly the staged file: one mapped path, that path, that inode. */
-export function checkLoaded(maps, staged, inode) {
+/** The loaded native module is exactly the staged file: one mapped path, that path, that device and inode. */
+export function checkLoaded(maps, staged, inode, device) {
   const names = nativeMappings(maps);
   if (JSON.stringify(names) !== JSON.stringify([staged])) fail(`maps: the native modules mapped are ${names.join(", ") || "none"}`);
-  const inodes = new Set(mappingsOf(maps, staged));
-  if (inodes.size !== 1 || !inodes.has(inode)) fail(`maps: the staged file is mapped with inode ${[...inodes].join(", ")}, not ${inode}`);
+  const want = `${device}/${inode}`;
+  const seen = new Set(mappingsOf(maps, staged));
+  if (seen.size !== 1 || !seen.has(want)) fail(`maps: the staged file is mapped as ${[...seen].join(", ")}, not ${want}`);
 }
 
 /**
@@ -181,10 +191,97 @@ export function inetInodes(table) {
   return out;
 }
 
-/** No socket of the process is an internet socket: its IPC is Unix sockets only, so it reaches no network. */
+/**
+ * No socket of the process is an internet socket, at the instant of the snapshot: its IPC is Unix sockets only. Every fd link
+ * and every table must have been readable (null: not read), and at least one socket must be seen (the process's own IPC), so
+ * the check cannot pass on a process it could not look at.
+ */
 export function checkNoNetwork(targets, tables) {
+  if (targets.length === 0 || targets.includes(null) || tables.length !== 6 || tables.includes(null)) fail("network: an fd link or a net table was not readable");
   const mine = new Set(socketInodes(targets));
+  if (mine.size === 0) fail("network: no socket seen (the snapshot saw nothing)");
   const hits = tables.flatMap(inetInodes).filter((i) => mine.has(i));
   if (hits.length > 0) fail(`network: internet sockets ${hits.join(", ")}`);
   return mine.size;
+}
+
+/** The pinned Electron is the one running (the ABI tested is the shipped one). */
+export function checkVersion(running, pinned) {
+  if (typeof pinned !== "string" || running !== pinned) fail(`electron: ${running} is running, ${pinned} is pinned`);
+}
+
+/** A refusal's stderr: exactly one line, exactly the closed message, and nothing naming the file or the tree. */
+export function checkClosedLine(stderr, closed, root) {
+  const lines = stderr.split("\n").filter((l) => l.includes(closed));
+  if (lines.length !== 1 || lines[0].trim() !== closed) fail(`stderr: ${JSON.stringify(stderr)}`);
+  if (stderr.includes("pty.node") || stderr.includes(root)) fail("stderr names the file");
+}
+
+/** The cleanup: the pids not gone. A failure here is added to the run's first failure, never in its place. */
+export function strays(pids, gone) {
+  return pids.filter((p) => !gone(p));
+}
+
+/** Every expected check ran (passed or failed) and nothing else: the record cannot pass by skipping one. */
+export function checkRecord(record, expected) {
+  const names = Object.keys(record).sort();
+  const want = [...expected].sort();
+  if (JSON.stringify(names) !== JSON.stringify(want)) fail(`record: ran ${names.join(", ")}; expected ${want.join(", ")}`);
+  return Object.entries(record).filter(([, v]) => v !== "pass").map(([k]) => k).sort();
+}
+
+/** The checks each run must record (passed or failed): a run that skips one fails its record check. */
+export const LEVEL1_LOAD = Object.freeze(["electron-version", "control", "main-maps-no-native", "spawn", "native-load", "io", "resize", "child-fds", "no-network", "exit-code", "group-kill", "input-meter", "exec", "pty-process-alive"]);
+export const LEVEL1_REFUSE = Object.freeze(["electron-version", "control", "main-maps-no-native", "refused-1", "refused-2", "refused-one-closed-line", "refused-nothing-mapped", "exec", "pty-process-alive"]);
+export const LEVEL2 = Object.freeze(["electron-abi", "load", "native-load", "write-queue-shape", "meter-and-group", "exit-code", "no-loader-line"]);
+
+/** A run's record of its checks, and the bounded wrappers that fill it: `check` stops the run, `soft` keeps going. */
+export function recorder() {
+  const record = {};
+  const failed = [];
+  const message = (name, e) => `FAILED check: ${name}: ${e instanceof Error ? e.message : String(e)}`;
+  return {
+    record,
+    failed,
+    async check(name, fn) {
+      try {
+        const r = await fn();
+        record[name] = "pass";
+        return r;
+      } catch (e) {
+        record[name] = "fail";
+        throw new ConformanceError(message(name, e));
+      }
+    },
+    async soft(name, fn) {
+      try {
+        await fn();
+        record[name] = "pass";
+      } catch (e) {
+        record[name] = "fail";
+        failed.push(message(name, e));
+      }
+    },
+  };
+}
+
+/** The error a run ends with: its own first failure, with a cleanup failure added after it, never in its place. */
+export function finalError(primary, left) {
+  const lines = [primary?.message, left.length > 0 ? `FAILED check: cleanup: processes left ${left.join(", ")}` : undefined].filter(Boolean);
+  return lines.length === 0 ? undefined : new ConformanceError(lines.join("\n"));
+}
+
+/** Gone, or a zombie (dead, not yet reaped by its parent: an interactive dash reaps only before a prompt). */
+export function gone(pid, proc = "/proc") {
+  try {
+    process.kill(pid, 0);
+  } catch (e) {
+    return e.code === "ESRCH";
+  }
+  try {
+    const stat = readFileSync(`${proc}/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) === "Z";
+  } catch {
+    return true;
+  }
 }

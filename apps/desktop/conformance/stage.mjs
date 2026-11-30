@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { assertShippable, bundle } from "../scripts/bundle.mjs";
 import { nativeList, readManifest } from "../scripts/native-stage.mjs";
 import { readRegular } from "../scripts/promote-native.mjs";
-import { ConformanceError, checkBinary, checkTree } from "./checks.mjs";
+import { ConformanceError, checkBinary, checkTree, mapsDevice } from "./checks.mjs";
 import { expectedHash } from "./expected.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -37,7 +37,7 @@ const sha256 = (b) => createHash("sha256").update(b).digest("hex");
 /** A path that is outside the repository (and so outside every dist directory in it). */
 export function outsideRepo(path, repo = REPO) {
   const rel = relative(repo, resolve(path));
-  return isAbsolute(path) && (rel.startsWith("..") || isAbsolute(rel)) && rel !== "";
+  return isAbsolute(path) && (rel === ".." || rel.startsWith("../") || isAbsolute(rel));
 }
 
 /** The process's umask, read without the deprecated no-argument call. */
@@ -74,7 +74,8 @@ export async function stage({ artifact, work, umask = currentUmask(), manifestFi
   for (const name of ["good", "tampered", "extra"]) {
     const out = join(work, name);
     await bundleFn(out, { native: input, nativeTerminal: true, manifestPath, platform: "linux", arch: "x64" });
-    if (manifestPath !== manifestFile) {
+    {
+      // Every conformance bundle (native terminal on, or another manifest) carries the test stamp: none can ship.
       let refused = false;
       try {
         assertShippable(out);
@@ -95,7 +96,8 @@ export async function stage({ artifact, work, umask = currentUmask(), manifestFi
   mkdirSync(join(trees.extra.root, "build", "Debug"), { mode: 0o700 });
   writeFileSync(join(trees.extra.root, "build", "Debug", "pty.node"), bytes, { flag: "wx", mode: 0o644 });
   const binary = checkBinary({ dynamic: execFileSync("readelf", ["-d", trees.good.native], { encoding: "utf8" }), objdump: execFileSync("objdump", ["-T", trees.good.native], { encoding: "utf8" }) });
-  const record = { sha256: got, manifestPath, scratch: manifestPath !== manifestFile, inode: statSync(trees.good.native).ino, binary, trees };
+  const st = statSync(trees.good.native);
+  const record = { sha256: got, manifestPath, scratch: manifestPath !== manifestFile, inode: st.ino, device: mapsDevice(st.dev), binary, trees };
   writeFileSync(join(work, "stage.json"), `${JSON.stringify(record, null, 2)}\n`, { flag: "wx" });
   return record;
 }

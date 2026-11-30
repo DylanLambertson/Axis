@@ -4,11 +4,11 @@
 // readelf and objdump fixtures are those tools' output for the built module e333c757…. Mutants: scripts/mutation/os-3p-conform.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ConformanceError, PINNED, checkBinary, checkChildFds, checkLoaded, checkNoNetwork, checkSession, checkTree, compareVersions, inetInodes, maxVersions, parseDynamic } from "../conformance/checks.mjs";
+import { ConformanceError, LEVEL1_LOAD, PINNED, checkBinary, checkChildFds, checkClosedLine, checkLoaded, checkNoNetwork, checkRecord, checkSession, checkTree, checkVersion, compareVersions, finalError, gone, inetInodes, mapsDevice, maxVersions, parseDynamic, recorder, strays } from "../conformance/checks.mjs";
 import { FIRST_BUILD_SHA256, expectedHash, staleConstant } from "../conformance/expected.mjs";
 import { outsideRepo, stage } from "../conformance/stage.mjs";
 import { TEST_BUNDLE_MARKER, assertShippable, bundle } from "../scripts/bundle.mjs";
@@ -44,18 +44,28 @@ test("the built module's facts: exactly the pinned libraries, no RPATH or RUNPAT
   assert.equal(compareVersions("3.4", "3.4.0"), 0);
 });
 
-test("the maps: exactly one native module mapped, the staged path, with the verified inode", () => {
+test("the maps: exactly one native module mapped, the staged path, with the verified device and inode", () => {
   const P = "/run/x/good/native/node-pty/build/Release/pty.node";
-  const map = (path, inode) => `7f0000000000-7f0000001000 r--p 00000000 08:01 ${inode}                   ${path}`;
+  const map = (path, inode, dev = "08:01") => `7f0000000000-7f0000001000 r--p 00000000 ${dev} ${inode}                   ${path}`;
   const lib = map("/usr/lib/x86_64-linux-gnu/libc.so.6", 5);
-  checkLoaded([lib, map(P, 42), map(P, 42)].join("\n"), P, 42);
+  checkLoaded([lib, map(P, 42), map(P, 42)].join("\n"), P, 42, "08:01");
   for (const [what, maps, re] of [
     ["nothing mapped", lib, /none/],
-    ["another inode", map(P, 43), /inode 43, not 42/],
-    ["a second module", [map(P, 42), map("/tmp/evil/pty.node", 7)].join("\n"), /mapped are/],
+    ["another inode", map(P, 43), /mapped as 08:01\/43, not 08:01\/42/],
+    ["another device", map(P, 42, "08:02"), /not 08:01\/42/],
+    ["two inodes of the staged path", [map(P, 42), map(P, 43)].join("\n"), /mapped as/],
+    ["a second pty.node", [map(P, 42), map("/tmp/evil/pty.node", 7)].join("\n"), /mapped are/],
+    ["another .node module", [map(P, 42), map("/tmp/evil/other.node", 7)].join("\n"), /mapped are/],
+    ["a second module from a deleted file", [map(P, 42), `${map("/tmp/evil/x.node", 7)} (deleted)`].join("\n"), /x.node \(deleted\)/],
+    ["the staged file deleted", `${map(P, 42)} (deleted)`, /mapped are/],
     ["the module from elsewhere", map("/other/build/Release/pty.node", 42), /mapped are/],
-    ["a deleted file", `${map(P, 42)} (deleted)`, /mapped are|inode/],
-  ]) assert.throws(() => checkLoaded(maps, P, 42), fails(re), what);
+  ]) assert.throws(() => checkLoaded(maps, P, 42, "08:01"), fails(re), what);
+  // The device as maps prints it, cross-checked against the real /proc: the file this process runs is mapped with stat's device.
+  const exe = readFileSync("/proc/self/maps", "utf8").split("\n").find((l) => l.endsWith(` ${process.execPath}`) || l.includes(" /"));
+  const [, dev, ino, path] = /^\S+\s+\S+\s+\S+\s+(\S+)\s+(\d+)\s+(\/\S+)/.exec(exe);
+  const st = statSync(path);
+  assert.deepEqual([mapsDevice(st.dev), String(st.ino)], [dev, ino], path);
+  assert.equal(mapsDevice(66305), "103:01", "a major above 255");
 });
 
 test("the fds a shell inside the terminal sees: exactly 0, 1 and 2 on one pts, plus ls's own listing", () => {
@@ -82,12 +92,53 @@ test("the session: the shell leads its session and group, with a controlling ter
   }
 });
 
-test("no network: the process's sockets are Unix sockets only, none in its internet tables", () => {
+test("no network: the process's sockets are Unix sockets only, none in any of its six internet tables; nothing unread", () => {
   const tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:B3A9 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 713514473 1 0000000000000000 100 0 0 10 0\n";
+  const empty = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+  const six = (at = 0, t = tcp) => [0, 1, 2, 3, 4, 5].map((i) => (i === at ? t : empty));
   assert.deepEqual(inetInodes(tcp), [713514473]);
-  assert.equal(checkNoNetwork(["socket:[11]", "socket:[12]", "/dev/null", "pipe:[3]"], [tcp]), 2);
-  assert.throws(() => checkNoNetwork(["socket:[713514473]"], [tcp]), fails(/network: internet sockets 713514473/));
+  assert.equal(checkNoNetwork(["socket:[11]", "socket:[12]", "/dev/null", "pipe:[3]"], six()), 2);
+  for (const at of [0, 3, 5]) assert.throws(() => checkNoNetwork(["socket:[713514473]"], six(at)), fails(/internet sockets 713514473/), `table ${at}`);
+  assert.throws(() => checkNoNetwork(["socket:[1]", null], six()), fails(/not readable/), "an unreadable link");
+  assert.throws(() => checkNoNetwork(["socket:[1]"], [...six().slice(0, 5), null]), fails(/not readable/), "an unreadable table");
+  assert.throws(() => checkNoNetwork(["socket:[1]"], six().slice(0, 5)), fails(/not readable/), "a missing table");
+  assert.throws(() => checkNoNetwork([], six()), fails(/not readable/), "no fd at all");
+  assert.throws(() => checkNoNetwork(["/dev/null", "pipe:[3]"], six()), fails(/no socket seen/), "a snapshot that saw no socket");
   assert.throws(() => inetInodes("no header"), fails(/no inode column/));
+});
+
+test("the run's rules: the pinned version, the one closed line, the record of checks, the cleanup kept beside the first failure", async (t) => {
+  checkVersion("45.3.2", "45.3.2");
+  for (const [r, p] of [["45.3.1", "45.3.2"], ["45.3.2", undefined], [undefined, "45.3.2"]]) assert.throws(() => checkVersion(r, p), fails(/electron/), `${r} ${p}`);
+  const U = "native terminal backend unavailable";
+  checkClosedLine(`${U}\n`, U, "/w/tree");
+  for (const [what, err] of [["none", ""], ["two", `${U}\n${U}\n`], ["with detail", `${U}: EACCES\n`], ["naming the file", `${U}\nopen pty.node\n`], ["naming the tree", `${U}\n/w/tree\n`]]) {
+    assert.throws(() => checkClosedLine(err, U, "/w/tree"), fails(/stderr/), what);
+  }
+  const all = Object.fromEntries(LEVEL1_LOAD.map((n) => [n, "pass"]));
+  assert.deepEqual(checkRecord({ ...all, "child-fds": "fail" }, LEVEL1_LOAD), ["child-fds"]);
+  const { "no-network": _skipped, ...missing } = all;
+  assert.throws(() => checkRecord(missing, LEVEL1_LOAD), fails(/record: ran/), "a skipped check");
+  assert.throws(() => checkRecord({ ...all, extra: "pass" }, LEVEL1_LOAD), fails(/record: ran/), "an unexpected check");
+  const r = recorder();
+  assert.equal(await r.check("a", () => 1), 1);
+  await assert.rejects(r.check("b", () => { throw new Error("x"); }), fails(/^FAILED check: b: x$/));
+  await r.soft("c", () => { throw new Error("y"); });
+  await r.soft("d", () => {});
+  assert.deepEqual([r.record, r.failed], [{ a: "pass", b: "fail", c: "fail", d: "pass" }, ["FAILED check: c: y"]]);
+  assert.equal(finalError(undefined, []), undefined);
+  assert.equal(finalError(new Error("FAILED check: io: z"), [7]).message, "FAILED check: io: z\nFAILED check: cleanup: processes left 7", "the first failure is kept");
+  assert.equal(finalError(undefined, [7, 8]).message, "FAILED check: cleanup: processes left 7, 8");
+  assert.deepEqual(strays([1, 2, 3], (p) => p !== 2), [2]);
+  // gone(): this process is alive; a zombie counts as gone; a pid that does not exist is gone.
+  const proc = tmp(t);
+  mkdirSync(join(proc, String(process.pid)));
+  writeFileSync(join(proc, String(process.pid), "stat"), `${process.pid} (a (b) c) S 1 1 1 0`);
+  assert.equal(gone(process.pid, proc), false);
+  writeFileSync(join(proc, String(process.pid), "stat"), `${process.pid} (a (b) c) Z 1 1 1 0`);
+  assert.equal(gone(process.pid, proc), true, "a zombie");
+  assert.equal(gone(process.pid), false);
+  assert.equal(gone(2 ** 22 + 12345), true);
 });
 
 test("the staged tree is exactly the list: no other entry, directories 0700, files 0644, nothing missing", (t) => {
@@ -107,6 +158,7 @@ test("the staged tree is exactly the list: no other entry, directories 0700, fil
     ["an extra file", (r) => writeFileSync(join(r, "lib/x.js"), "x", { mode: 0o644 }), /unexpected entry lib\/x.js/],
     ["an extra directory", (r) => mkdirSync(join(r, "build/Debug"), { mode: 0o700 }), /unexpected entry build\/Debug/],
     ["a file of another mode", (r) => chmodSync(join(r, "lib/index.js"), 0o664), /mode 664/],
+    ["a private file", (r) => chmodSync(join(r, "lib/index.js"), 0o600), /mode 600/],
     ["a directory of another mode", (r) => chmodSync(join(r, "lib"), 0o755), /mode 755/],
     ["a missing file", (r) => rmSync(join(r, "lib/index.js")), /missing/],
     ["a link", (r) => { rmSync(join(r, "package.json")); symlinkSync("/etc/hostname", join(r, "package.json")); }, /unexpected entry package.json/],
@@ -138,10 +190,15 @@ test("the stage refuses before anything is staged: another umask, a work directo
   assert.equal(outsideRepo("relative/dir"), false);
   assert.equal(outsideRepo("relative/dir", "/no-such-repo"), false, "a relative path, even one that resolves outside, is refused");
   assert.equal(outsideRepo(join(tmpdir(), "x")), true);
+  assert.equal(outsideRepo(`${repo}/..foo`), false, "a name starting with two dots is inside");
+  assert.equal(outsideRepo(join(repo, "..")), true);
   await assert.rejects(stage({ artifact: art, work: join(tmp(t), "w"), umask: 0o002 }), fails(/umask is 2/));
   await assert.rejects(stage({ artifact: art, work: join(repo, "apps", "desktop", "dist", "conformance-x"), umask: 0o022 }), fails(/outside the repository/));
   const w = join(tmp(t), "w");
   await assert.rejects(stage({ artifact: art, work: w, umask: 0o022 }), fails(/expected e333c757/));
+  const { createHash: h0 } = await import("node:crypto");
+  const real = h0("sha256").update("not the expected module").digest("hex");
+  await assert.rejects(stage({ artifact: art, work: join(tmp(t), "wp"), umask: 0o022, first: `${real.slice(0, 63)}${real[63] === "0" ? "1" : "0"}` }), fails(/expected/), "the whole hash, not a prefix");
   assert.equal(existsSync(join(w, "scratch-manifest.json")), false, "no scratch manifest before the hash matched");
   // With the hash matching, the scratch manifest is written (outside the repository) and a bundle that is not stamped refuses.
   const { createHash } = await import("node:crypto");
@@ -171,4 +228,23 @@ test("a bundle from another manifest is stamped as a TEST bundle, which assertSh
   assert.notEqual(at, -1, "the command line block is found");
   assert.ok(!/manifest/i.test(src.slice(at)), "the command line cannot set it");
   assert.deepEqual(src.match(/process\.env(?:\.[A-Za-z_]+|\[[^\]]*\])?/g) ?? [], ["process.env.NODE_ENV"], "nor the environment (only the renderer's NODE_ENV define)");
+});
+
+test("the bundle CLI ignores every plausible way to set another manifest or the native terminal: flags and environment", async (t) => {
+  const { spawnSync } = await import("node:child_process");
+  const raw = JSON.parse(readFileSync(join(here, "..", "native", "node-pty.manifest.json"), "utf8"));
+  raw.native["linux-x64"] = [{ path: "build/Release/pty.node", sha256: "e".repeat(64) }];
+  const scratch = join(tmp(t), "promoted.json");
+  writeFileSync(scratch, JSON.stringify(raw));
+  const out = join(tmp(t), "cli");
+  const opts = JSON.stringify({ manifestPath: scratch, nativeTerminal: true });
+  const r = spawnSync(process.execPath, [join(here, "..", "scripts", "bundle.mjs"), "--out", out, "--manifest", scratch, "--manifestPath", scratch, "--manifest-path", scratch, "--opts", opts, "--nativeTerminal", "--native-terminal"], {
+    encoding: "utf8",
+    env: { ...process.env, MANIFEST: scratch, MANIFEST_PATH: scratch, AXIS_MANIFEST: scratch, AXIS_NATIVE_TERMINAL: "1", NATIVE_TERMINAL: "1" },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(existsSync(join(out, TEST_BUNDLE_MARKER)), false, "a production bundle: not stamped");
+  const entry = readFileSync(join(out, "pty-entry.cjs"), "utf8");
+  assert.match(entry, /spawn: refusedSpawn,/, "the native terminal stayed off");
+  assert.equal(entry.includes("e".repeat(64)), false, "the scratch manifest's hash is nowhere");
 });

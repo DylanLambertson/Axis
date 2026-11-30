@@ -76,6 +76,8 @@ jobs:
     needs: native-build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # The ulimits in the Electron steps (no core dumps, at most 1024 open files per process) are hygiene, not containment: the
+    # runner is ephemeral, and the job runs this PR's code anyway.
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -131,7 +133,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 022
-          ulimit -c 0 -n 1024 -u 4096
+          ulimit -c 0 -n 1024
           "$(node -p 'require("electron")')" --ozone-platform=headless apps/desktop/conformance/main.cjs \
             --stage "$RUNNER_TEMP/conformance/stage.json" --tree good --expect load
 
@@ -142,11 +144,15 @@ jobs:
         run: |
           set -euo pipefail
           umask 022
-          ulimit -c 0 -n 1024 -u 4096
+          ulimit -c 0 -n 1024
           for tree in tampered extra; do
             "$(node -p 'require("electron")')" --ozone-platform=headless apps/desktop/conformance/main.cjs \
               --stage "$RUNNER_TEMP/conformance/stage.json" --tree "$tree" --expect refuse
           done
+
+      - name: Level 1 ran every check (each run's record is complete)
+        if: success() || failure()
+        run: node apps/desktop/conformance/record.mjs "$RUNNER_TEMP/conformance"
 
       - name: Level 1 is not vacuous, the tampered tree fails the load checks at spawn
         # It runs even when the good tree failed (one run reports everything); the job still ends red from that step.
@@ -155,13 +161,14 @@ jobs:
         run: |
           set -uo pipefail
           umask 022
-          ulimit -c 0 -n 1024 -u 4096
+          ulimit -c 0 -n 1024
           out="$("$(node -p 'require("electron")')" --ozone-platform=headless apps/desktop/conformance/main.cjs \
             --stage "$RUNNER_TEMP/conformance/stage.json" --tree tampered --expect load 2>&1)"
           code=$?
           printf '%s\n' "$out" | grep -E 'FAILED check|conformance level' || true
           [[ $code -ne 0 ]] || { echo "::error::the tampered tree passed the load checks"; exit 1; }
           grep -q '^FAILED check: spawn: pty spawn failed: spawn_failed$' <<<"$out" || { echo "::error::it failed, but not at the spawn check"; exit 1; }
+          [[ "$(grep -c '^FAILED check' <<<"$out")" -eq 1 ]] || { echo "::error::more than the one spawn failure"; exit 1; }
 
       - name: Level 2, node-pty on Electron's ABI through the real entry loader
         # It runs even when the good tree failed (one run reports everything); the job still ends red from that step.
@@ -170,6 +177,6 @@ jobs:
         run: |
           set -euo pipefail
           umask 022
-          ulimit -c 0 -n 1024 -u 4096
+          ulimit -c 0 -n 1024
           ELECTRON_RUN_AS_NODE=1 "$(node -p 'require("electron")')" apps/desktop/conformance/abi.mjs \
             --stage "$RUNNER_TEMP/conformance/stage.json"
