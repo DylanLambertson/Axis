@@ -30,6 +30,7 @@ import { closeSync, constants, cpSync, existsSync, fstatSync, lstatSync, mkdirSy
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NativeInputError, readManifest, sha256, verifyBuilder, verifyHeaders, verifyPackage } from "./native-stage.mjs";
+import { applyNativePatch } from "./native-patch.mjs";
 
 const refuse = (why) => {
   throw new NativeInputError(why);
@@ -196,6 +197,9 @@ export async function buildNative({ manifest, repoRoot, workDir, exec, fetch, lo
     cpSync(pkgDir, join(inDir, "src", "node-pty"), { recursive: true, verbatimSymlinks: true });
     cpSync(addonDir, join(inDir, "src", "node_modules", "node-addon-api"), { recursive: true, verbatimSymlinks: true });
     noBytecode(inDir);
+    // The one reviewed source change (RR-120), unconditional: the build cannot run without it.
+    const patch = applyNativePatch({ manifest, repoRoot, pkgDir: join(inDir, "src", "node-pty") });
+    transcript.push(`patch ${patch.originalSha256} -> ${patch.patchedSha256} (patch ${patch.patchSha256})`);
     const nodeName = nodeTree.split("/").pop();
     const gyp = `/in/node-release/${nodeName}/${manifest.builder.path}/bin/node-gyp.js`;
     const script = ["set -eu", 'mkdir -p "$HOME"', "cp -R /in/src/. /out/", "cd /out/node-pty", `/in/node-release/${nodeName}/bin/node ${gyp} rebuild --release --nodedir=/in/headers/${headersDir}`].join(" && ");
@@ -213,7 +217,7 @@ export async function buildNative({ manifest, repoRoot, workDir, exec, fetch, lo
     mkdirSync(join(workDir, "artifact"));
     const artifact = join(workDir, "artifact", "pty.node");
     writeFileSync(artifact, bytes, { flag: "wx", mode: 0o644 });
-    return { sha256: sha256(bytes), output: artifact, logSha256: createHash("sha256").update(transcript.join("\n")).digest("hex"), image: pinned, tools: found };
+    return { sha256: sha256(bytes), output: artifact, logSha256: createHash("sha256").update(transcript.join("\n")).digest("hex"), image: pinned, tools: found, patch };
   } finally {
     // The log is kept whether the build passed or not (a failed build must be diagnosable).
     writeFileSync(join(workDir, "build.log"), transcript.join("\n"));
@@ -279,4 +283,5 @@ if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.
   console.log(`native build: pty.node sha256 ${result.sha256}`);
   console.log(`native build: log sha256 ${result.logSha256}`);
   console.log(`native build: image ${result.image}; tools ${JSON.stringify(result.tools)}`);
+  console.log(`native build: patch original ${result.patch.originalSha256} patch ${result.patch.patchSha256} patched ${result.patch.patchedSha256}`);
 }

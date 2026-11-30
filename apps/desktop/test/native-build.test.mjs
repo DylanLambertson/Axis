@@ -258,6 +258,28 @@ test("the release's listing is checked: an extra link in the release refuses bef
   assert.ok(!r.calls.some((c) => c.argv[1] === "-xJf"), "the release is never extracted");
 });
 
+test("the build cannot skip the source change (RR-120): a changed pty.cc, or one without an anchor, refuses before the build", async (t) => {
+  const f = fixture(t);
+  const repo = join(f.root, "repo");
+  mkdirSync(join(repo, "node_modules"), { recursive: true });
+  mkdirSync(join(repo, "apps", "desktop", "native"), { recursive: true });
+  cpSync(join(REPO, "package-lock.json"), join(repo, "package-lock.json"));
+  cpSync(join(REPO, "apps", "desktop", "native", "pty-close-fds.inc"), join(repo, "apps", "desktop", "native", "pty-close-fds.inc"));
+  for (const p of ["node-pty", "node-addon-api"]) cpSync(join(REPO, "node_modules", p), join(repo, "node_modules", p), { recursive: true, verbatimSymlinks: true });
+  const cc = join(repo, "node_modules", "node-pty", "src", "unix", "pty.cc");
+  const without = readFileSync(cc, "utf8").replace("        char **old = environ;\n", "");
+  writeFileSync(cc, without);
+  const r = rig();
+  await assert.rejects(go(f, r, { repoRoot: repo }), refused(/not the pinned original/));
+  assert.ok(!r.calls.some((c) => c.argv.includes("-c")), "no build");
+  // Even with the hash made to match, the missing anchor refuses.
+  const f2 = fixture(t);
+  f2.manifest.patch = { ...f2.manifest.patch, originalSha256: sha256(without) };
+  const r2 = rig();
+  await assert.rejects(go(f2, r2, { repoRoot: repo }), refused(/the call anchor must occur exactly once/));
+  assert.ok(!r2.calls.some((c) => c.argv.includes("-c")), "no build");
+});
+
 test("bytecode in the copied sources refuses; a symlink on a MIDDLE part of the output path refuses; the output is capped", async (t) => {
   // A throwaway copy of the repository's install, with a .pyc planted in node-pty.
   const f = fixture(t);

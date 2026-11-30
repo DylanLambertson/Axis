@@ -37,3 +37,19 @@ test("a mutant that does not parse is an error, not a kill; a real mutant is kil
   assert.match(real.stdout, /killed {2}triple/);
   assert.equal(real.status, 0);
 });
+
+test("a mutated file in another language is judged by its tests, not by node --check", () => {
+  const dir = mkdtempSync(join(tmpdir(), "axis-mutation-runner-"));
+  dirs.push(dir);
+  writeFileSync(join(dir, "f.inc"), "static int f() { return 2; }\n");
+  writeFileSync(join(dir, "f.test.mjs"), 'import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { readFileSync } from "node:fs";\ntest("text", () => assert.match(readFileSync(new URL("./f.inc", import.meta.url), "utf8"), /return 2;/));\n');
+  writeFileSync(
+    join(dir, "set.mjs"),
+    `import { runMutants } from ${JSON.stringify(RUN)};\nrunMutants({ root: ${JSON.stringify(dir)}, files: { c: ${JSON.stringify(join(dir, "f.inc"))} }, tests: { c: [${JSON.stringify(join(dir, "f.test.mjs"))}] }, mutants: [["c", "another value", "return 2;", "return 3;"]] });\n`,
+  );
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const r = spawnSync(process.execPath, [join(dir, "set.mjs")], { encoding: "utf8", env });
+  assert.match(r.stdout, /killed {2}another value/, r.stdout);
+  assert.equal(r.status, 0);
+});
