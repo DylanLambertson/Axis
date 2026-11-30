@@ -163,9 +163,10 @@ jobs:
           set -uo pipefail
           umask 022
           ulimit -c 0 -n 1024
+          # The step's shell runs with -e: the expected failure is captured, never allowed to end the step early.
+          code=0
           out="$("$(node -p 'require("electron")')" --ozone-platform=headless apps/desktop/conformance/main.cjs \
-            --stage "$RUNNER_TEMP/conformance/stage.json" --tree tampered --expect load 2>&1)"
-          code=$?
+            --stage "$RUNNER_TEMP/conformance/stage.json" --tree tampered --expect load 2>&1)" || code=$?
           printf '%s\n' "$out" | grep -E 'FAILED check|conformance level' || true
           [[ $code -ne 0 ]] || { echo "::error::the tampered tree passed the load checks"; exit 1; }
           grep -q '^FAILED check: spawn: pty spawn failed: spawn_failed$' <<<"$out" || { echo "::error::it failed, but not at the spawn check"; exit 1; }
