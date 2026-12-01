@@ -52,6 +52,17 @@ test("the deferred approval spend: only releaseBackup has it, served or planned,
   assert.equal(specProblem(unflagged), null, "absent: the gate's own spend");
 });
 
+test("remove's response is a closed set of two: CLEANED (with an optional backupRef) and REMOVING with its one reason", () => {
+  const r = schemaOf("axis.worktrees", "remove", "response");
+  accepts(r, { id: "ws-1", state: "CLEANED" }, "cleaned");
+  accepts(r, { id: "ws-1", state: "REMOVING", reason: "removal_in_progress" }, "in progress");
+  rejects(r, { id: "ws-1", state: "REMOVING" }, "in progress without its reason");
+  rejects(r, { id: "ws-1", state: "REMOVING", reason: "other" }, "another reason");
+  rejects(r, { id: "ws-1", state: "REMOVING", reason: "removal_in_progress", backupRef: "refs/axis/backup/ws-1" }, "a backupRef while in progress");
+  rejects(r, { id: "ws-1", state: "CLEANED", reason: "removal_in_progress" }, "a reason on CLEANED");
+  for (const state of ["REMOVED", "READY", "FINALISED", "FAILED", ""]) rejects(r, { id: "ws-1", state }, `state ${state}`);
+});
+
 test("a spec that is not frozen is served as a frozen copy WITH its deferred-spend flag; a flag that is not plain data is refused", async () => {
   const { lookupMethodIn, worktreesDiscardMethods } = await import("../src/index.js");
   const loose = { ...worktreesDiscardMethods.releaseBackup };

@@ -242,3 +242,13 @@ test("the hook uses what the spend covers: an approval that covers another metho
   assert.deepEqual(releaseRows(r), []);
   await r.close();
 });
+
+test("a failing audit sink at the closing refusal row never changes the answer: the refused spend still says confirm again", { skip }, async () => {
+  const { r, op } = await discarded();
+  const rel = releaseRig(r, { failAudit: (e) => e.payload?.["phase"] === "spend_refused" });
+  const id = rel.approve(op);
+  assert.equal(await answer(rel.call(op, id, { beforeSpend: () => void (rel.clock.mono += 31_000) })), "E_CONFLICT", "the refusal, not E_INTERNAL");
+  assert.equal(released(r, op), "none");
+  assert.deepEqual(rel.challengeRows(), [], "the closing row could not be written; nothing else was");
+  await r.close();
+});

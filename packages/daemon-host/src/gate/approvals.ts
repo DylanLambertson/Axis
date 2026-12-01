@@ -24,7 +24,7 @@ import { NativeBridge, type NativeControl, type NativeStats } from "./native-bri
 import { PendingRegistry } from "./pending-registry.js";
 import { PluginChallenges, type PluginChallengeDeps } from "./plugin-approvals.js";
 import { createRunApprovals, type RunApprovals } from "./run-approvals.js";
-import { nativeSummary } from "./summary.js";
+import { detailWidth, nativeSummary } from "./summary.js";
 
 /**
  * Challenge manager, gate adapter and native bridge (ticket H5, design section 5.2). `createApprovals` builds the one
@@ -331,7 +331,7 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
             ...epochOf(input.identity),
             connectionId: input.connectionId,
             actor: input.actor,
-            summary: nativeSummary(action, challenge.targetSummary, line),
+            summary: nativeSummary(action, challenge.targetSummary, line, detailWidth(action)),
           }, reservation);
         }
         // The connection may have closed during the wait: `withdrawConnection` already ended the challenge.

@@ -33,6 +33,7 @@ export const WORKTREE_SAMPLES: readonly Sample[] = [
   { contract: W, method: "finalise", side: "response", name: "finalised", value: { id: "ws-1", state: "FINALISED", archiveRef: "refs/axis/archive/ws-1" } },
   { contract: W, method: "remove", side: "request", name: "with approval", value: { id: "ws-1", deleteBranch: true, approval: { challengeId: "A".repeat(22), originalRequestId: "req-1" } } },
   { contract: W, method: "remove", side: "response", name: "cleaned", value: { id: "ws-1", state: "CLEANED", backupRef: "refs/axis/backup/ws-1" } },
+  { contract: W, method: "remove", side: "response", name: "removal in progress", value: { id: "ws-1", state: "REMOVING", reason: "removal_in_progress" } },
   { contract: W, method: "restoreFromRunBase", side: "request", name: "two paths", value: { runId: "run-1", id: "ws-1", paths: ["a.txt", "src/b.ts"] } },
   { contract: W, method: "restoreFromRunBase", side: "response", name: "restored", value: { backupRef: "refs/axis/backup/ws-1", restored: ["a.txt"] } },
 ];

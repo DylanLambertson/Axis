@@ -204,3 +204,10 @@ test("a refusal that happens while the call is cancelled keeps its own answer (a
   } }) });
   assert.equal(await answer(r.restore(op, ["a.txt"], { signal: ac.signal })), "backup_missing");
 });
+
+test("a restore of a workspace being removed is refused before anything is read (workspace_not_ready)", { skip }, async () => {
+  const { r, op } = await discarded({ "a.txt": text("a") });
+  r.journal.transitionWorkspace(r.workspaceId, "REMOVING");
+  assert.equal(await answer(r.restore(op, ["a.txt"])), "workspace_not_ready");
+  assert.equal(restores(r).length, 0);
+});
