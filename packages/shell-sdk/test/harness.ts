@@ -57,7 +57,7 @@ export function hostOf(r: Recorder, rows: { id: string; load: () => Promise<unkn
     m.id = id;
     edit?.(m);
     return { manifest: m, load };
-  }));
+  }), new Set(rows.map((r) => r.id)));
   if (reg.refusals.length > 0) throw new Error("fixture refused");
   return new ModuleHost(reg.modules, r.ports);
 }

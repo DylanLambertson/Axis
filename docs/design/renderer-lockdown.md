@@ -1,0 +1,144 @@
+# Renderer lockdown: what a module shares with the shell's page
+
+Status: design note. The trust decision and the lint below are built; the private port delivery, the freeze and per-module
+isolation are not. Owner of the change: the shell renderer.
+
+## Problem
+
+Optional shell modules are first-party code that runs in the shell's own page and realm (`shell-modules.md`, RR-112). The
+typed module rule (`scripts/lint/module-typed.mjs`) holds a module's daemon access to two exact types in five places. That
+rule governs how the module's context flows. It does not govern what the page itself hands out, and a module shares the page
+with the shell in three ways:
+
+1. **The JavaScript intrinsics are shared and writable.** A module that replaces `Promise.prototype.then` sees every `then`
+   callback in the page. Two shell paths hand a promise's value, the shell's connected daemon client, to a `then` callback
+   found by property lookup: `packages/shell-core/src/daemon/axisDaemonReconnect.ts` (the reconnect loop) and
+   `apps/desktop/renderer/data/bridge.ts` (the opened port client). The client's calls are scoped to the shell's contracts,
+   not to the module's manifest, so the module's run-time pair check (`contract_not_allowed`) does not apply.
+2. **The DOM prototypes are shared and writable.** The bridge calls `port.addEventListener(...)` and `port.postMessage(...)`
+   on its daemon port (`bridge.ts`), so a module that wraps `MessagePort.prototype.postMessage` or
+   `EventTarget.prototype.addEventListener` is called with `this` set to the shell's port.
+3. **The page's channels are shared.** The preload delivers the daemon port (on every connect and reconnect) and each
+   terminal's PTY port as a window `message` event (`apps/desktop/preload/preload.ts`,
+   `window.postMessage({ channel, data }, origin, [...event.ports])`). Every window `message` listener receives the same
+   `ports`. A module that names `addEventListener("message", ...)` or `onmessage` would receive the raw daemon port, below
+   its context and below `contract_not_allowed`, and every terminal port. React keeps its internals on the page's DOM nodes
+   (`__reactFiber$...`): from a node, `memoizedProps` gives every component's props, the module's own route props with its
+   context among them. Storage, `document` listeners (every key typed in the shell) and the window's relatives
+   (`top`, `parent`, `opener`) are shared too.
+
+## Trust decision
+
+Until each module runs in its own realm, **only first-party modules reviewed in this repository load**. There are no
+third-party or user modules. This is enforced in two places:
+
+- at build time, the module packages (`test/packages/renderer-packages.mjs` `MODULE_PACKAGES`), the module table
+  (`apps/desktop/renderer/modules.ts`) and the first-party list (`apps/desktop/renderer/modules/firstParty.ts`) must name the
+  same modules (`test/packages/module-boundary.test.mjs`). A new `packages/module-*` directory fails until it is added to all
+  three, which is a reviewed change;
+- at run time, the registry refuses any module whose id is not in the first-party list (`registerModules(entries, allowed)`,
+  `id_not_allowed`); the list is a required argument, and a caller that passes none gets every module refused. Only tests
+  and the dev-only smoke pages pass another list.
+
+The list is an explicit trust decision about which rows of the module table load. It is not a barrier against code already
+in the bundle: anything bundled into the page runs with the page's authority whether or not it is registered.
+
+The rest of this note is defence in depth for those first-party modules, not a boundary against a hostile one.
+
+## The lint: a first line only
+
+The typed rule adds two first lines over module source (`module-typed-realm.mjs`, `module-typed-page.mjs`). A lint covers
+the source the repository ships, judged by names and types; it is not a run-time boundary.
+
+What it refuses:
+
+- **Globals.** A module names only a closed list of globals (`GLOBALS`): ECMAScript's own values, the timers, the clock and
+  `AbortController`. Every other name the default library declares is refused: `window`, `document`, `self`,
+  `globalThis`, `addEventListener`, `onmessage`, `postMessage`, `localStorage`, `top`, `parent`, `opener`, `fetch`,
+  `navigator`, `location`, `MessageChannel` and the rest, so a module cannot NAME the window or the document to add a
+  listener to them (`message`, `keydown`). It can still reach them from a DOM node it holds, which the next items narrow and
+  the residual below covers.
+- **The page's own values, by static type.** No expression may have a page type (the window, the document, storage, a
+  location or history, a port or a channel, a message event, a worker): `event.view`, `el.ownerDocument`, or a cast TO one
+  of them. A value whose static type is something else (a cast to an own type, `object`) is not recognised.
+- **The DOM, by a closed list.** On a DOM node, a DOM or React event, an AbortController or the clock, a module uses only
+  the members in `DOM_MEMBERS` (today `focus`, `abort`, `signal`, `now`), by a member read or a destructuring. A cast whose
+  operand is a DOM value is refused, and so is `.call`, `.apply` or `.bind` on a function the module does not declare
+  (`el.addEventListener.call(win, ...)`).
+- **React's internals and computed keys.** No value whose static type is a DOM object may be enumerated or copied
+  (`Object.keys`/`values`/`entries`, an object spread, `for...in`); with the cast refusal above, a DOM node cannot be
+  retyped first. An element access takes a string or number literal key only, and a computed property name
+  (in a literal or a destructuring, `const { ["__proto__"]: p } = o` included) a number literal only.
+- **Prototypes.** No read of `prototype`, `__proto__` or `constructor` (by a member, a literal key or a destructuring), no
+  `__proto__` in an object literal, and none of Object's reflective calls (`defineProperty`, `setPrototypeOf`,
+  `getPrototypeOf`, the descriptors), with `Object.assign` allowed only onto an object literal. `Reflect`, `eval` and
+  `Function` are refused by name (`module-rules.mjs`).
+- **Writes.** A write is refused to a name the module does not declare, to a place whose chain BASE is not a name the module
+  declares, and to a member a library declares as a method or with a callable type (`el.onclick`, `el.addEventListener`),
+  on any base.
+- **Aliases of shared values.** An allowed global, an object read from one, or a constructor the module does not declare
+  may only be called, constructed, read from or tested; it never gets an own name.
+
+What it does not do: it judges "own" by the name at the base of a chain. A value can still reach an own name through the
+module's own parameters, returns and casts, and an own name typed as an own type with no library method can be written to.
+Before the literal-keys rule, that was enough to reach a prototype: `new MessageChannel().port1` read by a computed
+`__proto__` key, then a computed `postMessage` write, replaced `MessagePort.prototype.postMessage` (which the bridge calls on
+the daemon port), and the same route replaced `Promise.prototype.then`. The rules that do not depend on ownership (the closed
+globals, the page types, literal keys and number-only computed names, no prototype names) refuse the routes found by
+attacking the page by name, `document.addEventListener("keydown", ..., true)` (every key typed in the shell) among them.
+Attacks that start from a held node then showed that a DOM node the module holds legitimately (a ref, an event target) leads to the document, the window and React's
+internals by its ordinary members (`el.ownerDocument.defaultView`, `el.getRootNode()`, a parent walk), by a cast to an own
+type and `.call`, and by enumerating it after a cast (`Object.entries(el as unknown as object)` lists `__reactFiber$...`,
+whose `memoizedProps` hold every component's props). The closed list of DOM members, the DOM-cast refusal and the `.call`
+refusal close those routes in the lint. Each check still judges a value by its static type, and ownership by name is
+open-world, so the lint is not the boundary: a held DOM node is a path to the document, the window and React's internals,
+and until the private port delivery, the freeze and per-module realms land, a route the lint misses still reaches the
+prototypes, and through them the shell's port and client.
+
+## The residual, and the structural fixes
+
+1. **Private port delivery (next).** The daemon and PTY ports must not travel as window `message` events in the shared
+   world. The shell entry creates a `MessageChannel` and hands one end to the preload through a one-shot, nonce-checked
+   first message before any module chunk can load; later ports travel only on that private channel. A real Electron smoke
+   shows that a window `message` listener registered by a module chunk never sees a port. This also protects the terminal's
+   PTY port, before the terminal is enabled.
+2. **The freeze (after private delivery and the project actions).** The renderer entry freezes the intrinsics and the DOM
+   prototypes before any module chunk can load:
+   - `Object`, `Function`, `Array`, `Promise`, `RegExp`, `JSON`, `Reflect`, `Map`, `Set`, `WeakMap`, `WeakSet`, `Error` (and its
+     subclasses), `Symbol`, `String`, `Number`, `Boolean`, `Date`, `Math`, `Proxy`, `ArrayBuffer`, the typed arrays and
+     `Iterator`: each constructor, and its `prototype`;
+   - the async and generator function prototypes and the iterator prototypes reached through them;
+   - the DOM prototypes the shell's port and listeners use, in scope: `EventTarget`, `MessagePort`, `MessageEvent`,
+     `Node`, `Element`, `HTMLElement`, `Document` and `Window`'s, each `prototype` frozen.
+   Order: the freeze runs in the entry module after React, React DOM and the shell's own startup code have loaded (a
+   library that patches a prototype at load would otherwise throw) and before the module table's first dynamic import. The
+   change lists what React DOM sets on prototypes at load and checks that those stay frozen after it, with a test that every
+   listed prototype is frozen at the moment the first module chunk is imported. Freezing does not replace the globals or tame
+   `Date.now` or `Math.random`.
+3. **Per-module isolation (an ADR, after the freeze).** Each module in its own realm (an iframe or a worker per module,
+   speaking a postMessage RPC that exposes exactly the context's surface). This retires the realm and page lint for modules
+   and lifts the first-party-only decision.
+
+Code from a string is closed at run time already: the renderer's content security policy (`script-src 'self'`, no
+`unsafe-eval`, `require-trusted-types-for 'script'`, `trusted-types 'none'`) refuses `eval`, `Function` and a string handed to
+`setTimeout`.
+
+## Order
+
+The typed module rule (with the trust decision), then the private port delivery, then the project actions through the real
+main, then the freeze, then the per-module isolation ADR, then the shell's daemon-call rule. The daemon-call rule's premise
+("only these places reach the client") holds only once the port is private and the prototypes are frozen.
+
+## Tests (for the freeze)
+
+- A unit test in the renderer package: after the freeze, an assignment to `Promise.prototype.then`, a `defineProperty` on
+  `Object.prototype`, a replacement of `MessagePort.prototype.postMessage` and of `JSON.stringify` all throw in strict mode,
+  and each listed prototype and constructor is frozen.
+- A desktop smoke on Xvfb: a dev-only module scenario that tries the same writes from a module chunk sees them throw, and the
+  shell's reconnect still works after them.
+- A pin that the freeze runs before the module table's first dynamic import (the entry's order).
+
+## Open questions
+
+- Which further DOM prototypes the freeze covers beyond the listed ones (the full `HTMLElement` subclass tree is large, and
+  React DOM may set properties on some at load).

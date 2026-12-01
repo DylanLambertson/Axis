@@ -5,7 +5,7 @@
 // daemon pairs in a module's source equal its manifest's, and no static bundle edge reaches a module.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
@@ -163,6 +163,7 @@ function fixture(edit = (files) => files) {
   const base = mkdtempSync(join(tmpdir(), "axis-module-boundary-"));
   const files = edit({
     "package.json": JSON.stringify({ name: "@axis/module-files", type: "module", private: true, exports: { ".": { types: "./dist/src/index.d.ts", default: "./dist/src/index.js" }, "./manifest": { types: "./dist/src/manifest.d.ts", default: "./dist/src/manifest.js" } } }),
+    "tsconfig.json": readFileSync(join(REPO, "packages/module-files/tsconfig.json"), "utf8"),
     "src/manifest.ts": MANIFEST,
     "src/index.ts": 'import type { ModuleContext } from "@axis/shell-sdk";\nexport async function activate(ctx: ModuleContext) { await ctx.daemon.request("axis.files/1", "list", {}); await ctx.daemon.request("axis.files/1", "read", {}); }\n',
     "test/index.test.ts": 'import { test } from "node:test";\nimport { activate } from "../src/index.js";\ntest("x", () => void activate);\n',
@@ -199,9 +200,36 @@ test("a module package: every rule at once, and each break of it fails", () => {
     "a third export": (f) => ({ ...f, "package.json": f["package.json"].replace('"./manifest":', '"./internals":{"default":"./dist/src/x.js"},"./manifest":') }),
     "a main field": (f) => ({ ...f, "package.json": f["package.json"].replace('"private":true', '"private":true,"main":"./dist/src/index.js"') }),
     "no package.json": (f) => { const { ["package.json"]: _p, ...rest } = f; return rest; },
+    "no tsconfig": (f) => { const { ["tsconfig.json"]: _t, ...rest } = f; return rest; },
+    "a JSX factory": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('"jsx": "react-jsx"', '"jsx": "react", "jsxFactory": "h"') }),
+    "paths for the bundler": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('"jsx": "react-jsx"', '"jsx": "react-jsx", "paths": { "react": ["./src/fake-react.ts"] }') }),
+    "no emit helpers": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('"jsx": "react-jsx"', '"jsx": "react-jsx", "noEmitHelpers": true') }),
+    "another base": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('"../../tsconfig.base.json"', '"./other.json"') }),
+    "another lib": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('"DOM.Iterable"', '"DOM.Iterable", "WebWorker"') }),
+    "a top-level key": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('"include"', '"watchOptions": {}, "include"') }),
+    "an exclude": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('"include"', '"exclude": ["test"], "include"') }),
+    "another include": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('["src", "test"]', '["src", "test", "../shell-core/src"]') }),
+    "another reference": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('[{ "path": "../shell-sdk" }]', '[{ "path": "../shell-sdk" }, { "path": "../shell-core" }]') }),
     "a daemon alias": (f) => ({ ...f, "src/index.ts": f["src/index.ts"].replace("export async function", "export const alias = (c: any) => c.daemon;\nexport async function") }),
   };
   for (const [what, edit] of Object.entries(breaks)) assert.notDeepEqual(check(edit), [], what);
+});
+
+test("the bundler takes a module's tsconfig paths, so the package check refuses them before any build", async () => {
+  const base = fixture((f) => ({
+    ...f,
+    "tsconfig.json": f["tsconfig.json"].replace('"jsx": "react-jsx"', '"jsx": "react-jsx", "paths": { "react": ["./src/fake-react.ts"] }'),
+    "src/fake-react.ts": 'export const useEffect = () => "module-own-react";\n',
+    "src/use.ts": 'import { useEffect } from "react";\nexport const u = useEffect;\n',
+  }));
+  try {
+    writeFileSync(join(base, "tsconfig.base.json"), readFileSync(join(REPO, "tsconfig.base.json"), "utf8"));
+    assert.ok(checkModulePackage(base, "module-files", readManifest).includes(`${PKG}/tsconfig.json: compilerOptions.paths is not the build's`));
+    const r = await build({ entryPoints: [join(base, PKG, "src/use.ts")], bundle: true, write: false, format: "esm", logLevel: "silent", absWorkingDir: base });
+    assert.match(r.outputFiles[0].text, /module-own-react/, "the bundler resolved react to the module's own file through its tsconfig");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test("the bundle check: a dynamic import from the table is no eager edge; a static import of a module is", async () => {
@@ -234,4 +262,17 @@ test("the bundle check: a dynamic import from the table is no eager edge; a stat
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+test("only first-party modules load: the allow-list names exactly the module packages' ids, and no production file widens it", () => {
+  const FIRST_PARTY = "apps/desktop/renderer/modules/firstParty.ts";
+  const list = /new Set\(\[([^\]]*)\]\)/.exec(read(FIRST_PARTY))?.[1] ?? "";
+  const ids = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+  const idOf = (p) => /\bid: "([^"]+)"/.exec(readFileSync(join(REPO, "packages", p, "src", "manifest.ts"), "utf8"))?.[1];
+  assert.deepEqual(ids, [...MODULE_PACKAGES].map(idOf).sort(), "a new module package needs its id in the first-party list, and the list names nothing else");
+  // The registry gets the list from the loader; only tests and the dev-only smoke pages pass another (App's `firstParty`).
+  const widen = FILES.filter((f) => /\bfirstParty\b/.test(read(f)) && f !== FIRST_PARTY).sort();
+  assert.deepEqual(widen, ["apps/desktop/renderer/App.tsx", "apps/desktop/renderer/modules/useModules.ts"]);
+  assert.match(read("apps/desktop/renderer/modules/useModules.ts"), /registerModules\(entries, firstParty\)/);
+  assert.match(read("apps/desktop/renderer/modules/useModules.ts"), /firstParty: ReadonlySet<string> = FIRST_PARTY_MODULES\)/);
 });

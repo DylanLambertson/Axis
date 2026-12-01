@@ -56,7 +56,7 @@ export async function chain(sup, { windowId = "win-1", count = 1 } = {}) {
   await until(() => isUsable(client.status), 15_000, "the client to connect");
   const manifests = Array.from({ length: count }, (_, i) => ({ ...structuredClone(filesManifest), id: i === 0 ? "axis.files" : `axis.m${i}` }));
   const contexts = new Array(count);
-  const reg = registerModules(manifests.map((m, i) => ({ manifest: m, load: async () => ({ activate: (ctx) => void (contexts[i] = ctx) }) })));
+  const reg = registerModules(manifests.map((m, i) => ({ manifest: m, load: async () => ({ activate: (ctx) => void (contexts[i] = ctx) }) })), new Set(manifests.map((m) => m.id)));
   const shared = createModulesBudget(); // one budget all the modules share, as useModules.ts makes it
   const sends = new Map(manifests.map((m) => [m.id, createModuleSend(client, new Set(Object.entries(m.requires.contracts).flatMap(([c, ms]) => ms.map((x) => `${c} ${x}`))), { shared })]));
   const host = new ModuleHost(reg.modules, {

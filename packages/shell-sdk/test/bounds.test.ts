@@ -222,7 +222,7 @@ test("the bounds are 10 s for activate and 5 s for a handler", () => {
 test("an activate that never settles fails the module at its bound, retired with nothing live; a switch-off answers at once", async () => {
   const r = recorder();
   const timers = fakeTimers();
-  const reg = registerModules([{ manifest: { ...full(), id: "axis.files" }, load: async () => ns((c) => { c.bind.command("reveal", () => {}); return new Promise(() => {}); }) }]);
+  const reg = registerModules([{ manifest: { ...full(), id: "axis.files" }, load: async () => ns((c) => { c.bind.command("reveal", () => {}); return new Promise(() => {}); }) }], new Set(["axis.files"]));
   const host = new ModuleHost(reg.modules, r.ports, { timers });
   const pending = host.use("axis.files");
   await flush();
@@ -235,7 +235,7 @@ test("an activate that never settles fails the module at its bound, retired with
   assert.equal(host.stateOf("axis.files"), "failed");
   assert.equal(r.commands.size, 0, "retired before it shows failed");
   const r2 = recorder();
-  const reg2 = registerModules([{ manifest: { ...full(), id: "axis.files" }, load: async () => ns(() => new Promise(() => {})) }]);
+  const reg2 = registerModules([{ manifest: { ...full(), id: "axis.files" }, load: async () => ns(() => new Promise(() => {})) }], new Set(["axis.files"]));
   const h2 = new ModuleHost(reg2.modules, r2.ports, { timers: fakeTimers() });
   const hung = h2.use("axis.files");
   await flush();
@@ -246,7 +246,7 @@ test("an activate that never settles fails the module at its bound, retired with
 test("a handler that does not settle answers intent_timeout at its bound; a switch-off during it answers at once", async () => {
   const r = recorder();
   const timers = fakeTimers();
-  const reg = registerModules([{ manifest: { ...full(), id: "axis.files" }, load: async () => ns((c) => c.bind.intent("openFile", () => new Promise(() => {}))) }]);
+  const reg = registerModules([{ manifest: { ...full(), id: "axis.files" }, load: async () => ns((c) => c.bind.intent("openFile", () => new Promise(() => {}))) }], new Set(["axis.files"]));
   const host = new ModuleHost(reg.modules, r.ports, { timers });
   const d = host.dispatch("openFile", { workspaceId: "w", path: "a" });
   await flush();

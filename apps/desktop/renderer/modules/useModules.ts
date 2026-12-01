@@ -8,6 +8,7 @@ import { cleanDisplayText, createModuleSend, createModulesBudget, type IAxisDaem
 import { ModuleHost, registerModules, type HostPorts, type ModuleEntry, type NavIcon, type Registration, type SendResult } from "@axis/shell-sdk";
 import type { CommandRegistry } from "@axis/ui";
 import type { ModuleRouteId, ModuleRouteTable } from "../frame/routes.js";
+import { FIRST_PARTY_MODULES } from "./firstParty.js";
 
 /** A module's switch (`modules.<id>.enabled`): on for every module until the settings store (OS-4) holds it. */
 export const moduleEnabled = (_moduleId: string): boolean => true;
@@ -75,9 +76,12 @@ export interface IModules {
   readonly navItems: readonly IModuleNavItem[];
 }
 
-/** The window's modules: one registration of the table, and one host per daemon client (disposed when it changes). */
-export function useModules(entries: readonly ModuleEntry[], client: IAxisDaemonClient | undefined, commands: CommandRegistry, navigate: (path: string) => void): IModules {
-  const registration = useMemo(() => registerModules(entries), [entries]);
+/**
+ * The window's modules: one registration of the table (first-party ids only: `firstParty`, which only tests and the
+ * dev-only smoke pages widen), and one host per daemon client (disposed when it changes).
+ */
+export function useModules(entries: readonly ModuleEntry[], client: IAxisDaemonClient | undefined, commands: CommandRegistry, navigate: (path: string) => void, firstParty: ReadonlySet<string> = FIRST_PARTY_MODULES): IModules {
+  const registration = useMemo(() => registerModules(entries, firstParty), [entries, firstParty]);
   const routes = useMemo(() => moduleRouteTable(registration), [registration]);
   const navItems = useMemo(() => moduleNavItems(registration), [registration]);
   const host = useMemo(

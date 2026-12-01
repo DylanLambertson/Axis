@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // The module registry (shell-modules.md sections 3 and 4): the app's module table read once. Each entry's manifest becomes
-// a snapshot or a refusal with its table index; an id the core reserves or one already registered is refused (the first
-// keeps working); past the module limit the rest are refused. Contribution ids are namespaced by the module id, so a
+// a snapshot or a refusal with its table index; an id the core reserves, one outside the app's first-party list, or one
+// already registered is refused (the first keeps working); past the module limit the rest are refused. Contribution ids are namespaced by the module id, so a
 // module cannot shadow a core command, route or setting, nor another module's.
 
 import { CORE_IDS, type ModuleDiagnostic } from "./ids.js";
@@ -26,8 +26,14 @@ export interface Registration {
   readonly refusals: readonly ModuleDiagnostic[];
 }
 
-/** Reads the module table. The table itself is the app's own code; each manifest in it is read as untrusted data. */
-export function registerModules(entries: readonly ModuleEntry[]): Registration {
+/**
+ * Reads the module table. The table itself is the app's own code; each manifest in it is read as untrusted data. `allowed`
+ * is the app's first-party module ids, an explicit trust decision: any other id is refused (`id_not_allowed`), and a
+ * caller that passes no list gets every module refused (fail closed). It decides which table rows load; it is not a barrier
+ * against code already in the bundle (renderer-lockdown.md).
+ */
+export function registerModules(entries: readonly ModuleEntry[], allowed: ReadonlySet<string>): Registration {
+  const listed: ReadonlySet<string> = allowed instanceof Set ? allowed : new Set();
   const modules: RegisteredModule[] = [];
   const refusals: ModuleDiagnostic[] = [];
   entries.forEach((entry, index) => {
@@ -48,6 +54,10 @@ export function registerModules(entries: readonly ModuleEntry[]): Registration {
     const { id } = read.manifest;
     if (CORE_IDS.includes(id)) {
       refusals.push({ code: "id_reserved", index });
+      return;
+    }
+    if (!listed.has(id)) {
+      refusals.push({ code: "id_not_allowed", index });
       return;
     }
     if (modules.some((m) => m.manifest.id === id)) {

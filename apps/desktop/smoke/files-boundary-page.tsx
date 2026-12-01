@@ -9,6 +9,7 @@ import type { ModuleContext, ModuleEntry } from "@axis/shell-sdk";
 import { DEMO_SCENARIO, AxisFakeDaemonClient } from "@axis/shell-core/testing";
 import { cssVariables } from "@axis/ui";
 import { App } from "../renderer/App.js";
+import { FIRST_PARTY_MODULES } from "../renderer/modules/firstParty.js";
 import { MODULES } from "../renderer/modules.js";
 
 const manifest = (name: string) => ({
@@ -39,5 +40,5 @@ const theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark"
 for (const [name, value] of cssVariables(theme)) document.documentElement.style.setProperty(name, value);
 document.documentElement.dataset.theme = theme;
 const fake = new AxisFakeDaemonClient(DEMO_SCENARIO);
-createRoot(document.getElementById("root")!).render(<App initialHash={window.location.hash} isMac={false} client={fake} modules={[...MODULES, ...FIXTURES]} />);
+createRoot(document.getElementById("root")!).render(<App initialHash={window.location.hash} isMac={false} client={fake} modules={[...MODULES, ...FIXTURES]} firstParty={new Set([...FIRST_PARTY_MODULES, ...FIXTURES.map((f) => (f.manifest as { readonly id: string }).id)])} />);
 document.documentElement.dataset.axisShell = "mounted";

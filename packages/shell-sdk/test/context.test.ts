@@ -32,7 +32,7 @@ test("the allow-list is the snapshot's: a later change to the input manifest wid
   const { full } = await import("./fixtures.js");
   const m = full();
   let ctx!: ModuleContext;
-  const reg = registerModules([{ manifest: m, load: async () => ns((c) => void (ctx = c)) }]);
+  const reg = registerModules([{ manifest: m, load: async () => ns((c) => void (ctx = c)) }], new Set([m.id]));
   m.requires.contracts["axis.files/1"].push("write");
   m.requires.contracts["axis.git/1"] = ["push"];
   m.requires.topics.push("audit");

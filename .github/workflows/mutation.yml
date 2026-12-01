@@ -1,5 +1,5 @@
 # Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-# The mutation sets beyond the own shell's main and hand-over (that job is in ci.yml): four parallel advisory jobs, split by
+# The mutation sets beyond the own shell's main and hand-over (that job is in ci.yml): seven parallel advisory jobs, split by
 # measured time. Each runner edits one compiled or lint file per mutant, runs the tests that must catch it, and restores it
 # (scripts/mutation/run.mjs). test/gate/mutation-wired.test.mjs fails when a runner is a step of no workflow.
 name: Mutation
@@ -248,3 +248,120 @@ jobs:
 
       - name: The discard methods' protocol layer (DC-4d)
         run: node scripts/mutation/dc-4d-protocol.mjs "$PWD"
+
+  mutation-module-typed-1:
+    # The typed module daemon rule (scripts/lint/module-typed*.mjs): one set of about 2 h 15 min on its own, so three shards
+    # (every third mutant), each its own job under the time limit.
+    # Advisory, like ci.yml's mutation job (test/gate/mutation-wired.test.mjs fails when a shard is in no job).
+    name: Mutation (typed module rule, shard 1 of 3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned Node version from the manifest
+        id: manifest
+        run: |
+          set -euo pipefail
+          node_version="$(jq -er '.node' code-oss/upstream.json)"
+          [[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error file=code-oss/upstream.json::node is not MAJOR.MINOR.PATCH: $node_version"
+            exit 1
+          }
+          echo "node=$node_version" >>"$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.manifest.outputs.node }}
+          package-manager-cache: false
+
+      - name: Install dependencies (lockfile only, no install scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Build the packages
+        run: npm run build
+
+      - name: The typed module daemon rule, shard 1 of 3
+        run: node scripts/mutation/module-typed.mjs "$PWD" --shard 1/3
+
+  mutation-module-typed-2:
+    # The typed module daemon rule (scripts/lint/module-typed*.mjs): one set of about 2 h 15 min on its own, so three shards
+    # (every third mutant), each its own job under the time limit.
+    # Advisory, like ci.yml's mutation job (test/gate/mutation-wired.test.mjs fails when a shard is in no job).
+    name: Mutation (typed module rule, shard 2 of 3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned Node version from the manifest
+        id: manifest
+        run: |
+          set -euo pipefail
+          node_version="$(jq -er '.node' code-oss/upstream.json)"
+          [[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error file=code-oss/upstream.json::node is not MAJOR.MINOR.PATCH: $node_version"
+            exit 1
+          }
+          echo "node=$node_version" >>"$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.manifest.outputs.node }}
+          package-manager-cache: false
+
+      - name: Install dependencies (lockfile only, no install scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Build the packages
+        run: npm run build
+
+      - name: The typed module daemon rule, shard 2 of 3
+        run: node scripts/mutation/module-typed.mjs "$PWD" --shard 2/3
+
+  mutation-module-typed-3:
+    # The typed module daemon rule (scripts/lint/module-typed*.mjs): one set of about 2 h 15 min on its own, so three shards
+    # (every third mutant), each its own job under the time limit.
+    # Advisory, like ci.yml's mutation job (test/gate/mutation-wired.test.mjs fails when a shard is in no job).
+    name: Mutation (typed module rule, shard 3 of 3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned Node version from the manifest
+        id: manifest
+        run: |
+          set -euo pipefail
+          node_version="$(jq -er '.node' code-oss/upstream.json)"
+          [[ "$node_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error file=code-oss/upstream.json::node is not MAJOR.MINOR.PATCH: $node_version"
+            exit 1
+          }
+          echo "node=$node_version" >>"$GITHUB_OUTPUT"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.manifest.outputs.node }}
+          package-manager-cache: false
+
+      - name: Install dependencies (lockfile only, no install scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Build the packages
+        run: npm run build
+
+      - name: The typed module daemon rule, shard 3 of 3
+        run: node scripts/mutation/module-typed.mjs "$PWD" --shard 3/3
