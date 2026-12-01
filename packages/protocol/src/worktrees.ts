@@ -255,6 +255,12 @@ export interface MethodSpec {
   readonly tier: 0 | 1 | 2 | 3 | 4 | 5;
   readonly idempotency: "none" | "optional" | "required";
   readonly timeoutMs: number;
+  /**
+   * `"in-handler"`: the tier-4 approval is spent by the handler itself, synchronously, inside its own transaction, through
+   * the gate's deferred spend (`executeDeferred`), so a call its journal refuses costs the user nothing. Only
+   * `axis.worktrees/1.releaseBackup` has it (pinned by a test); a method below tier 4 never may.
+   */
+  readonly approvalSpend?: "in-handler";
 }
 
 export const worktreesMethods = {

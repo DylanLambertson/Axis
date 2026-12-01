@@ -282,8 +282,8 @@ async function steps(p: PipelineInput, state: PipelineState): Promise<Outcome> {
     await auditor.soft("denied", { decision: "allow", reason: "shutting_down" });
     return fail("E_UNAVAILABLE", "The daemon is shutting down");
   }
-  const action = (confirmed: ConfirmedAction | undefined): Promise<Outcome> =>
-    runAction({ p, state, auditor, tier, confirmed, replayed, data: withoutApprovalOf(payloadParsed.data) });
+  const action = (confirmed: ConfirmedAction | undefined, spend?: () => ConfirmedAction): Promise<Outcome> =>
+    runAction({ p, state, auditor, tier, confirmed, replayed, data: withoutApprovalOf(payloadParsed.data), ...(spend !== undefined ? { spend } : {}) });
   if (tier < 3) return action(undefined);
 
   // 4. approval for tier >= 3 (fail closed when no gate is configured). The pipeline owns the whole sequence.

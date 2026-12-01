@@ -182,8 +182,26 @@ export interface ApprovalGate {
     content: ApprovalContent,
     action: (confirmed: ConfirmedAction) => Promise<T>,
   ): Promise<T>;
+  /**
+   * The deferred spend, for a method whose spec says `approvalSpend: "in-handler"` (tier 4 only; DC-4f, `releaseBackup`).
+   * The same checks as `execute` before anything is spent, then `action` runs with a single-use, synchronous `spend`
+   * the handler calls inside its own transaction once nothing can refuse it but the commit. When `spend` was called, the
+   * completion is recorded as `execute` records it; when it never was, nothing is spent: the challenge stays confirmed
+   * for a retry and expires as usual. After `action` ends, `spend` throws.
+   */
+  executeDeferred?<T>(
+    input: ApprovalInput,
+    approval: ChallengeReference,
+    content: ApprovalContent,
+    action: (deferred: DeferredApproval) => Promise<T>,
+  ): Promise<T>;
   withdraw?(challengeId: string, caller: { readonly actor: ActorId; readonly connectionId: string }): unknown;
   withdrawConnection?(connectionId: string): unknown;
+}
+
+/** What `executeDeferred` hands its action: the spend, synchronous and single-use. */
+export interface DeferredApproval {
+  spend(): ConfirmedAction;
 }
 
 export interface IdempotencyKey {
@@ -257,6 +275,13 @@ export interface HandlerContext {
   readonly signal: AbortSignal;
   /** For tier >= 3: what the spent approval covers. Read-only; check `target` before acting on anything else. */
   readonly approved?: ConfirmedAction;
+  /**
+   * Only for a method whose spec says `approvalSpend: "in-handler"` (tier 4; `releaseBackup`), and then instead of
+   * `approved`: spends the approval now, synchronously, and answers what it covers. Call it inside the transaction that
+   * makes the effect, after everything that can refuse the call; a throw means nothing is spent by this call. A handler
+   * that never calls it spent nothing (the approval stays good for a retry), and its success is answered E_INTERNAL.
+   */
+  readonly spendApproval?: () => ConfirmedAction;
   /**
    * Says that THIS request's side effect may now have happened (docs/design/integrations-disconnect.md §2.1): if the handler
    * then fails, its idempotency key is kept as outcome-unknown instead of freed. Bound to this request's own state, so no

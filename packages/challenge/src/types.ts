@@ -12,6 +12,25 @@ export interface ResolveResult {
 /** What `withdraw` did. `spent`: the approval was already consumed, so the action ran or is running. `ended`: it was already denied, expired or burned. */
 export type WithdrawResult = { readonly withdrawn: true } | { readonly withdrawn: false; readonly reason: "spent" | "ended" };
 
+/**
+ * A deferred spend (`ChallengeManager.prepare`): every check of `consume` has passed and nothing is spent. `spend` is
+ * synchronous and single-use; `succeeded` and `failed` write the completion row once the action has ended; `close`
+ * ends the handle, after which `spend` throws.
+ */
+export interface PreparedSpend {
+  spend(): ConfirmedAction;
+  /** This handle spent the approval (set before the `authorised` row is written, so an audit failure still counts). */
+  readonly spent: boolean;
+  succeeded(): void;
+  failed(error: unknown): never;
+  close(): void;
+  /**
+   * After the action: a deferred spend that was REFUSED wrote its row inside the caller's transaction, which rolls back
+   * with the refusal; this writes a closing `spend_refused` row outside it, once. Nothing when the spend succeeded.
+   */
+  recordRefusal(): void;
+}
+
 /** What `consume` hands to the action: the verified facts, nothing secret. */
 export interface ConfirmedAction {
   readonly method: string;
@@ -70,6 +89,11 @@ export interface Record_ {
   state: State;
   tokenExpiresAt: number;
   endedAt: number;
+  /**
+   * Bumped on every change of the record's state, token or presence (each site in manager.ts), so a deferred spend can
+   * refuse a record that changed in any way between its `prepare` and its `spend`.
+   */
+  generation: number;
 }
 
 export const OPEN: ReadonlySet<State> = new Set<State>(["PENDING", "AWAITING_NATIVE"]);

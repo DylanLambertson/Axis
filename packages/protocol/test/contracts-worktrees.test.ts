@@ -30,3 +30,48 @@ test("ids start with a letter or a digit", () => {
   rejects(list, { projectId: "a".repeat(65) }, "65 characters");
   rejects(list, { projectId: "" }, "empty");
 });
+
+test("the deferred approval spend: only releaseBackup has it, served or planned, and a spec with it below tier 4 cannot be served", async () => {
+  const { contracts, plannedContracts, specProblem, worktreesDiscardMethods } = await import("../src/index.js");
+  const flagged: string[] = [];
+  for (const table of [contracts, plannedContracts]) {
+    for (const [key, methods] of Object.entries(table)) {
+      for (const [name, spec] of Object.entries(methods as Record<string, object>)) {
+        if (Object.hasOwn(spec, "approvalSpend")) flagged.push(`${key}.${name}=${String((spec as { approvalSpend?: unknown }).approvalSpend)}`);
+      }
+    }
+  }
+  assert.deepEqual(flagged, ["axis.worktrees/1.releaseBackup=in-handler"]);
+  const release = worktreesDiscardMethods.releaseBackup;
+  assert.equal(specProblem(release), null);
+  assert.match(String(specProblem({ ...release, tier: 3 })), /only for a tier 4/);
+  assert.match(String(specProblem({ ...release, tier: 5 })), /only for a tier 4/);
+  assert.match(String(specProblem({ ...release, approvalSpend: "gate" })), /only for a tier 4/);
+  assert.match(String(specProblem(Object.defineProperty({ ...release }, "approvalSpend", { get: () => "in-handler", enumerable: true }))), /only for a tier 4/);
+  const { approvalSpend: _flag, ...unflagged } = release;
+  assert.equal(specProblem(unflagged), null, "absent: the gate's own spend");
+});
+
+test("a spec that is not frozen is served as a frozen copy WITH its deferred-spend flag; a flag that is not plain data is refused", async () => {
+  const { lookupMethodIn, worktreesDiscardMethods } = await import("../src/index.js");
+  const loose = { ...worktreesDiscardMethods.releaseBackup };
+  const served = lookupMethodIn({ "axis.x/1": { m: loose } } as never, "axis.x", 1, "m");
+  assert.equal(served?.approvalSpend, "in-handler");
+  assert.equal(Object.isFrozen(served), true);
+  const { approvalSpend: _drop, ...plain } = loose;
+  assert.equal(lookupMethodIn({ "axis.x/1": { m: plain } } as never, "axis.x", 1, "m")?.approvalSpend, undefined);
+  let reads = 0;
+  const flipping = Object.defineProperty({ ...plain }, "approvalSpend", { get: () => (++reads, "in-handler"), enumerable: true });
+  assert.equal(lookupMethodIn({ "axis.x/1": { m: flipping } } as never, "axis.x", 1, "m"), undefined);
+});
+
+test("an accessor flag is refused by specProblem BEFORE the lookup could copy it (the order the copy relies on)", async () => {
+  const { lookupMethodIn, specProblem, worktreesDiscardMethods } = await import("../src/index.js");
+  const { approvalSpend: _drop, ...plain } = worktreesDiscardMethods.releaseBackup;
+  let reads = 0;
+  const accessor = Object.defineProperty({ ...plain }, "approvalSpend", { get: () => (++reads, "in-handler"), enumerable: true });
+  assert.match(String(specProblem(accessor)), /only for a tier 4/, "the spec check refuses it");
+  assert.equal(reads, 0, "without ever calling the getter");
+  assert.equal(lookupMethodIn({ "axis.x/1": { m: accessor } } as never, "axis.x", 1, "m"), undefined, "so the lookup never serves it");
+  assert.equal(reads, 0, "and the lookup never reads it either: the copy step is never reached");
+});

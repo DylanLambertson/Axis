@@ -7,6 +7,7 @@ import {
   type ApprovalGate,
   type ApprovalInput,
   type ConfirmedAction as DaemonConfirmedAction,
+  type DeferredApproval,
 } from "@axis/daemon";
 import {
   ChallengeError,
@@ -17,6 +18,7 @@ import {
 } from "@axis/challenge";
 import type { Challenge, ChallengeDetail, ChallengeReference, ResolveChallengeRequest } from "@axis/protocol";
 import type { Logger } from "../log/logger.js";
+import { executeDeferred } from "./approvals-deferred.js";
 import type { Clock } from "../ports/clock.js";
 import { NativeBridge, type NativeControl, type NativeStats } from "./native-bridge.js";
 import { PendingRegistry } from "./pending-registry.js";
@@ -254,6 +256,23 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
     }
   };
 
+  /** What `execute` and `executeDeferred` (gate/approvals-deferred.ts) check before any spend: a refusal costs nothing. */
+  const beforeSpend = (input: ApprovalInput, approval: ChallengeReference) => {
+    if (!Number.isInteger(input.tier)) throw new ApprovalError("E_INVALID_ARGUMENT");
+    preflight(input.tier);
+    // The tier the call claims must be the tier the challenge was issued at (checked before the spend, so a refusal costs nothing).
+    const issuedAt = issuedTiers.get(approval.challengeId);
+    if (issuedAt !== undefined && issuedAt !== input.tier) throw new ApprovalError("E_CONFLICT");
+    // A plugin approval is spent only while its binding (grant generation, host window) still holds; the content hook's
+    // digest is checked again by the manager, and PV-K1e-b's action re-checks under the project mutex.
+    if (endUnbound(approval.challengeId)) throw new ApprovalError("E_CONFLICT");
+    // Fail closed: a plugin connection spends only an approval whose binding is tracked. The entry outlives
+    // the manager's token, so this refuses nothing today; it keeps the spend checked if that ever stops being true.
+    const tracked = input.identity.clientKind === "plugin" ? plugins.tracked(approval.challengeId) : undefined;
+    if (input.identity.clientKind === "plugin" && tracked === undefined) throw new ApprovalError("E_CONFLICT");
+    return { issuedAt, tracked };
+  };
+
   const gate: ApprovalGate = {
     async issue(input: ApprovalInput, content: ApprovalContent): Promise<Challenge> {
       // A tier is an integer: anything else (the manager would default it to the native tier) is refused before anything exists.
@@ -341,18 +360,7 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
       content: ApprovalContent,
       action: (confirmed: DaemonConfirmedAction) => Promise<T>,
     ): Promise<T> {
-      if (!Number.isInteger(input.tier)) throw new ApprovalError("E_INVALID_ARGUMENT");
-      preflight(input.tier);
-      // The tier the call claims must be the tier the challenge was issued at (checked before the spend, so a refusal costs nothing).
-      const issuedAt = issuedTiers.get(approval.challengeId);
-      if (issuedAt !== undefined && issuedAt !== input.tier) throw new ApprovalError("E_CONFLICT");
-      // A plugin approval is spent only while its binding (grant generation, host window) still holds; the content hook's
-      // digest is checked again by the manager, and PV-K1e-b's action re-checks under the project mutex.
-      if (endUnbound(approval.challengeId)) throw new ApprovalError("E_CONFLICT");
-      // Fail closed (review a2-1b S1): a plugin connection spends only an approval whose binding is tracked. The entry outlives
-      // the manager's token, so this refuses nothing today; it keeps the spend checked if that ever stops being true.
-      const tracked = input.identity.clientKind === "plugin" ? plugins.tracked(approval.challengeId) : undefined;
-      if (input.identity.clientKind === "plugin" && tracked === undefined) throw new ApprovalError("E_CONFLICT");
+      const { issuedAt, tracked } = beforeSpend(input, approval);
       try {
         const result = await manager.consume(
           approval.challengeId,
@@ -391,6 +399,9 @@ export function createApprovals(deps: ApprovalsDeps): Approvals {
         throw toGateError(e);
       }
     },
+
+    executeDeferred: <T>(input: ApprovalInput, approval: ChallengeReference, content: ApprovalContent, action: (deferred: DeferredApproval) => Promise<T>): Promise<T> =>
+      executeDeferred({ manager, beforeSpend, forget, issuedTiers, toGateError }, input, approval, content, action),
 
     withdraw(challengeId: string, caller: { readonly actor: ActorId; readonly connectionId: string }): unknown {
       // Ended already by its connection closing during `issue`: nothing to withdraw, and no audit row for it.
