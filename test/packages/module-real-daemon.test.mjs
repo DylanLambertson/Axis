@@ -123,17 +123,21 @@ test("per-call cancel, Busy, the files module and another workspace, on the real
 
     await t.test("four modules looping for 5 s never starve the shell or close the connection", async () => {
       await new Promise((r) => setTimeout(r, 2_500));
-      const shell = [];
-      const polling = (async () => {
-        const end = Date.now() + 5_000;
+      // The shell polls on its own, then beside the loops. Its rate beside them is judged against its rate alone in the same run,
+      // so a loaded machine slows both and the property holds; a count per wall time would fail on a slow runner.
+      const poll = async (ms) => {
+        const out = [];
+        const end = Date.now() + ms;
         while (Date.now() < end) {
-          shell.push(await c.client.request("axis.projects", "list", {}).then(() => "ok", (e) => e.code));
+          out.push(await code(c.client.request("axis.projects", "list", {})));
           await new Promise((r) => setTimeout(r, 50));
         }
-      })();
-      await Promise.all([...c.contexts.slice(1, 5).map((x) => loopFor(x, 5_000)), polling]);
-      assert.ok(shell.length > 50, `${shell.length} shell calls`);
-      assert.deepEqual(shell.filter((x) => x !== "ok"), [], "every shell call answered");
+        return out;
+      };
+      const alone = await poll(2_000);
+      const [beside] = await Promise.all([poll(5_000), ...c.contexts.slice(1, 5).map((x) => loopFor(x, 5_000))]);
+      assert.deepEqual([...alone, ...beside].filter((x) => x !== "ok"), [], "every shell call answered, none Busy");
+      assert.ok(alone.length > 0 && beside.length / 5 >= alone.length / 2 / 2, `${beside.length} shell calls in 5 s beside the loops, ${alone.length} in 2 s alone: at least half the rate`);
       assert.equal(c.wires.length, 1, "the daemon never closed the connection");
     });
 
