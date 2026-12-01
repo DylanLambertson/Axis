@@ -269,6 +269,9 @@ test("no acknowledgement within the bound: the attempt fails cannot_connect with
       const link = handoff()!;
       const first = connectOnce(link, f.connect, () => undefined);
       assert.equal(await outcome(connectOnce(link, f.connect, () => undefined)), "busy", "one attempt at a time, while it waits too");
+      const during = fakePort();
+      f.answer({ nonce: "0".repeat(32) }, [during]);
+      assert.equal(during.closed, 1, "a stray connect answer during the wait has its port closed");
       mock.timers.tick(HANDOFF_READY_MS - 1);
       await flush();
       assert.deepEqual(f.nonces, [], "main is not asked before the acknowledgement");

@@ -40,7 +40,7 @@ test("(i, ii) the built entry: the handoff's code comes before React's; the stat
     const { root, files, text } = await staticGraph(appDir, entryPath, out);
     assert.ok(files.includes("apps/desktop/renderer/main.tsx") && files.includes("apps/desktop/renderer/data/bridge.ts") && files.includes("apps/desktop/renderer/data/handoff.ts"), "the graph is the entry's");
     const order = handoffOrder(text);
-    assert.ok(order.link !== -1 && order.link < order.firstRequire && order.link < order.firstModule, `the handoff is evaluated before React and every other module: ${JSON.stringify(order)}`);
+    assert.ok(order.link !== -1 && order.link < order.firstRequire && order.link < order.firstModule, `the handoff is evaluated before React and every other module of the entry's own output (a shared chunk it imports is evaluated first, and is held to the graph checks): ${JSON.stringify(order)}`);
     assert.ok(files.some((f) => /packages\/module-files\/dist\/src\/manifest\.js$/.test(f)), "the module table's manifest import is seen");
     assert.ok(!files.some((f) => /packages\/module-files\/dist\/src\/(tree|pick|module-files)\./.test(f)), "the module itself is a dynamic chunk");
     assert.deepEqual(graphProblems(root, files, "apps/desktop/renderer/main.tsx"), []);

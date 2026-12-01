@@ -123,12 +123,16 @@ shell's port and client.
 
    Pins (`apps/desktop/test/entry-handoff.test.mjs`, `test/entry-graph.mjs`):
    - the handoff module is the entry's first import and imports nothing, and in the built entry its code runs before React's
-     and every other module's;
+     and every other module of the entry's own output. A shared chunk the entry imports statically is evaluated before it
+     (today one, holding `@axis/shell-sdk`'s constants, with no effect); its files are held to the graph checks below;
    - the entry's static graph, as the product is built, adds no `message` listener (nor one of a computed type, nor through
      `.call`, `.apply` or `Reflect.apply`) and names no `onmessage` at ANY depth (an IIFE, a function the entry calls at once,
-     a microtask, a timer, a class static block), replaces none of the page's members the handoff relies on (`postMessage`,
-     `MessageChannel`, `getRandomValues`, `queueMicrotask`, `setTimeout`, `addEventListener`, `dispatchEvent`), starts no
-     top-level dynamic import, holds no module package's code but a manifest, and no unreviewed third-party package;
+     a microtask, a timer, a class static block), assigns or `defineProperty`s none of the page's members the handoff relies on
+     by name (`postMessage`, `MessageChannel`, `getRandomValues`, `queueMicrotask`, `setTimeout`, `addEventListener`,
+     `dispatchEvent`), starts no top-level dynamic import, holds no module package's code but a manifest, and no unreviewed
+     third-party package. These are name checks: `.bind` or a destructured alias of `addEventListener`, a computed
+     `"on" + "message"`, `Object.assign`/`defineProperties`/`Reflect.set` writes, and prototype patches outside the list get
+     past them;
    - the two port modules' traffic is exact: the handoff's one window post and one listener on port1, the daemon port's
      listeners and post in `wrapPort`; no alias of `window`, a port or the channel, no `Reflect`, `.call`, `.apply`, `.bind`
      or string-keyed access.
@@ -177,8 +181,9 @@ shell's port and client.
      surface relies on to be seen, to hold focus and to notice a change made to it).
    - for the port modules (measured above): `MessageEvent.prototype` (its `data`, `ports` and `currentTarget` getters),
      `EventTarget.prototype` (`addEventListener`, `removeEventListener`, `dispatchEvent`), `MessagePort.prototype`
-     (`postMessage`, `start`, `close`, the `onmessage` setter), `Array.prototype` and the iterator prototypes (spread),
-     `Object.getOwnPropertyDescriptor` and `Object.keys`, and `Crypto.prototype.getRandomValues`.
+     (`postMessage`, `start`, `close`, the `onmessage` setter), `Array.prototype`, `Set.prototype` and the iterator
+     prototypes (spread, `for...of`), `Object.getOwnPropertyDescriptor`, `Object.keys` and `Object.freeze`,
+     `Promise.prototype.then`, and `Crypto.prototype.getRandomValues`.
    Where a prototype cannot be frozen without breaking a library, the core captures the getters and methods it uses at boot
    instead and calls only its captured copies.
    `window` itself cannot be frozen (`Object.freeze(window)` throws), and some of what the port modules rely on are own
@@ -221,6 +226,11 @@ table until then (`module-writes.md` Decision 8).
 - A desktop smoke on Xvfb: a dev-only module scenario that tries the same writes from a module chunk sees them throw, and the
   shell's reconnect still works after them.
 - A pin that the freeze runs before the module table's first dynamic import (the entry's order).
+- The lockdown PR's acceptance test (not built with the private port delivery, which does not freeze anything): a real-Electron
+  smoke that repeats the captures measured above (a late chunk wrapping the `MessageEvent` getters,
+  `EventTarget` and `MessagePort` methods, the iterators, `Object`'s reads and `crypto`, then waiting for one connect and one
+  terminal port) after the freeze: none of them still works (no port1, no daemon or terminal port, no forged hello). Per-module
+  isolation is what closes RR-112.
 
 ## Open questions
 

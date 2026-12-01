@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-// The private port handoff (docs/design/renderer-lockdown.md): the FIRST page code that runs. The renderer entry (main.tsx)
+// The private port handoff (docs/design/renderer-lockdown.md): the first of the entry's own code that runs. The entry (main.tsx)
 // imports this module first and this module imports nothing, so it is evaluated before React, the UI packages, the bridge and
 // any module (pinned: test/entry-handoff.test.mjs, on the built bundle too). As it is evaluated, `link` is made:
 // - it takes the preload's one-shot nonce (`axis.private()`), makes a MessageChannel, and posts `{ channel: "axis:private",
