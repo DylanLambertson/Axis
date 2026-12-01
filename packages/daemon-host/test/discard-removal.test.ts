@@ -267,8 +267,11 @@ test("recovery stops at an abort between workspaces: the next one is not touched
   const asked: string[] = [];
   // The host stops while the first workspace is being checked.
   const proof = async (ws: { id: string }): Promise<boolean> => (asked.push(ws.id), ac.abort(), false);
+  // Recovery takes the REMOVING workspaces in the journal's own order: the first of them is asked, the next never.
+  const [first, next] = r.journal.listWorkspaces().filter((w) => w.state === "REMOVING").map((w) => w.id);
+  assert.ok(first !== undefined && next !== undefined);
   const report = await recoverRemovals({ journal: r.journal, removal: r.recovery, gitRemovalDone: proof as never, mutex: new ProjectMutex(), transact: r.transact, audit: { append: (e) => r.log.append(e) } }, ac.signal);
-  assert.deepEqual(asked, [r.workspace], "the second workspace was never asked about");
-  assert.deepEqual(report, { recovered: [], left: [r.workspace], failed: [] });
+  assert.deepEqual(asked, [first], "the next workspace was never asked about");
+  assert.deepEqual(report, { recovered: [], left: [first], failed: [] });
   assert.deepEqual([r.journal.getWorkspace(r.workspace)?.state, r.journal.getWorkspace(second)?.state], ["REMOVING", "REMOVING"]);
 });
