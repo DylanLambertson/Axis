@@ -110,3 +110,19 @@ test("startup recovers an interrupted removal with the proof, and leaves one wit
     s.stop();
   }
 });
+
+test("while startup recovery still runs (the store open, recovery not done) the five and remove still refuse", { skip }, async () => {
+  const s = await setup();
+  s.r.journal.transitionWorkspace(s.r.workspace, "FINALISED", { outcome: "archived" });
+  s.r.journal.transitionWorkspace(s.r.workspace, "REMOVING");
+  let proceed!: (v: boolean) => void;
+  let asked!: () => void;
+  const reached = new Promise<void>((res) => (asked = res));
+  const served = s.composition.serve({ ...s.serving, gitRemovalDone: () => (asked(), new Promise<boolean>((res) => (proceed = res))) });
+  await reached; // the store is open and the settlement ready: recovery is checking the workspace
+  for (const m of DISCARD_METHODS) assert.equal(await codeOf(served.handlers[m](ctx, { id: s.r.workspace } as never)), "E_UNAVAILABLE", `${m} during recovery`);
+  assert.equal(s.composition.readiness(), "starting");
+  proceed(false);
+  assert.equal(await served.started, "ready");
+  s.stop();
+});

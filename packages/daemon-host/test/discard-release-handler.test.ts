@@ -249,6 +249,16 @@ test("no shipped approval hook is constant true (a test double never reaches pro
   ]) assert.ok(constantTrue.test(shape), `the pin matches ${shape}`);
   for (const real of ["consume: () => this.spend(op)", "consume: () => trueAnswer()", "consume: () => 10", "consume: () => 1.5 > x"]) assert.equal(constantTrue.test(real), false, `not ${real}`);
 });
+test("an approval of releaseBackup for ANOTHER workspace releases nothing (the covered target is this workspace's)", { skip }, async () => {
+  const { r, op, rel } = await discarded();
+  const base = r.context() as unknown as Record<string, unknown>;
+  const elsewhere = () => ({ method: "releaseBackup", target: "workspace:another", requester: "user" });
+  assert.equal(await answer(rel.handler({ ...base, spendApproval: elsewhere } as never, { id: r.workspaceId, operationId: op } as never)), "E_INTERNAL");
+  assert.equal(released(r, op), "none");
+  assert.deepEqual(releaseRows(r), []);
+  await r.close();
+});
+
 test("the hook uses what the spend covers: an approval that covers another method releases nothing", { skip }, async () => {
   const { r, op, rel } = await discarded();
   const base = r.context() as unknown as Record<string, unknown>;

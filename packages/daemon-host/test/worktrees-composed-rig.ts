@@ -23,6 +23,8 @@ export interface ComposedDiscard {
   readonly cleanups: Array<() => void>;
 }
 export interface ComposedServed extends DiscardServing {
+  /** The files call limit given to the composition (the host's shared one). */
+  readonly filesLimit: FilesCallLimit;
   /** The selection of `hunks` (by index) of `file` in `workspaceId`, as `axis.review/1.hunks` would have shown it. */
   select(workspaceId: string, file: string, hunks: readonly number[]): Promise<{ head: string; item: { fileId: string; versionId: string; hunkIds: string[] } }>;
 }
@@ -41,8 +43,9 @@ export function composeForRig(o: { tmp: string; db: DatabaseSync; journal: Journ
       const git: GitOpsDeps = { runner: createNodeRunner({ allowPtyContext: true, allowUnpinnedGit: true }), env: { daemon: s.env, pty: s.env }, runHooks: false, isCliRunActive: () => false, assertNoDrift: async () => undefined } as never;
       mkdirSync(path.join(dataDir, "review-index"), { recursive: true, mode: 0o700 });
       const review = createReviewService({ git, locator: s.binding.locator, tempIndex: createTempIndexProvider(path.join(dataDir, "review-index")), fileExists: async () => true });
+      const filesLimit = new FilesCallLimit();
       const served = composition.serve({
-        lock: lockFor(dataDir), filesLimit: new FilesCallLimit(), review, runs: { hasActiveRun: () => false }, gate: s.gate, revoked: s.revoked,
+        lock: lockFor(dataDir), filesLimit, review, runs: { hasActiveRun: () => false }, gate: s.gate, revoked: s.revoked,
         scan: async () => 0, gitRemovalDone: (ws) => s.binding.gitRemovalDone(ws), ...(s.onPreview === undefined ? {} : { onPreview: s.onPreview }),
       });
       s.daemon.register("axis.worktrees", 1, served.handlers, { content: served.content });
@@ -54,7 +57,7 @@ export function composeForRig(o: { tmp: string; db: DatabaseSync; journal: Journ
         const ids = loaded.kind === "hunks" ? hunks.map((i) => loaded.hunks[i]?.id as string) : [];
         return { head: round.head, item: { fileId: fileIdOf(file), versionId: versionIdOf(f, isProtected(f)), hunkIds: ids } };
       };
-      return { ...served, select };
+      return { ...served, select, filesLimit };
     },
   };
 }

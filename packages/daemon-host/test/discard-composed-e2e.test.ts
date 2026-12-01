@@ -46,8 +46,14 @@ test("composed: not ready, then discard, restore, release (tier 4, native line),
   assert.equal(await served.started, "ready");
   const file = path.join(String(r.journal.getWorkspace(id)?.worktreePath), "a.txt");
   writeFileSync(file, "alpha\nbeta\n");
-  // The discard (tier 2, project trust): the hunk is gone from the work tree.
+  // The discard (tier 2, project trust): the hunk is gone from the work tree. First, with the project's 8 slots of the
+  // host's files call limit held (by reads), the composed discard is refused E_BACKPRESSURE: it takes the SAME limit.
   const sel = await served.select(id, "a.txt", [0]);
+  const held = Array.from({ length: 8 }, () => served.filesLimit.acquire(r.projectId));
+  const busy = await user.call(WT, "discardHunks", { id, head: sel.head, selection: [sel.item] }, newKey());
+  assert.equal(busy.error?.code, "E_BACKPRESSURE", JSON.stringify(busy.error));
+  assert.equal(readFileSync(file, "utf8"), "alpha\nbeta\n", "nothing discarded");
+  for (const free of held) free();
   const discarded = await user.call(WT, "discardHunks", { id, head: sel.head, selection: [sel.item] }, newKey());
   assert.equal(discarded.ok, true, JSON.stringify(discarded.error));
   const op = (discarded.result as { operationId: string }).operationId;
