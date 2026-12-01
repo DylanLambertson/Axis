@@ -150,6 +150,12 @@ test("daemon pairs: literal pairs only; the source's set must equal the manifest
     assert.notDeepEqual(scanModuleDaemonPairs("s.ts", src).violations, [], src);
   }
   assert.deepEqual(scanModuleDaemonPairs("s.ts", "const a = [1]; const i = 0; export const x = a[i] + ctx.rows[i];").violations, [], "ordinary indexing is not a request");
+  // A bracket `request` on a receiver the daemon check cannot name: the bracket rule alone flags it, and nothing is a pair.
+  for (const src of ['ctx["dae" + "mon"]["request"]("axis.files/1", "list", {});', 'const o = { request: (c, m, p) => 0 }; o["request"]("axis.git/1", "push", {});']) {
+    const r = scanModuleDaemonPairs("s.ts", src);
+    assert.deepEqual(r.violations, ["s.ts:1: a bracket member access (request is called by name only)"], src);
+    assert.deepEqual([...r.pairs], [], src);
+  }
 });
 
 /** A fixture repo with one module package; `edit` changes its files. */

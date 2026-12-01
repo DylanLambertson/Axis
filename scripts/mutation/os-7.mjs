@@ -89,7 +89,7 @@ const M = [
   ["h", "H21 an unfrozen ui accepted", "        if (!Object.isFrozen(ports.ui))", "        if (false)"],
   ["h", "H22 bind_missing not reported at activation", "        if (declaredAll.some((k) => !ctx.bound.has(k)))", "        if (false)"],
   ["h", "H23 a pair of non-strings checked by conversion", '                    if (typeof contract !== "string" || typeof method !== "string")', "                    if (false)"],
-  ["h", "H24 params sent as given", "this.ports.send(contract, method, data, ctx.abort.signal)", "this.ports.send(contract, method, params, ctx.abort.signal)"],
+  ["h", "H24 params sent as given", "this.ports.send(contract, method, data, ctx.abort.signal, manifest.id)", "this.ports.send(contract, method, params, ctx.abort.signal, manifest.id)"],
   ["h", "H25 params not checked", "                    const data = readData(params);", "                    const data = params;"],
   ["h", "H26 a reply passed by identity", "                            const copy = readData(result.value);", "                            const copy = result.value;"],
   ["h", "H27 an event shared by identity", "                            const copy = readData(event);", "                            const copy = event;"],
@@ -124,7 +124,7 @@ const M = [
   ["l", "L10 an unlisted module directory passes", "unlisted: onDisk.filter((n) => !listed.has(n)).sort()", "unlisted: []"],
   ["l", "L11 other code in the module table", '    flag(s, "the module table holds its imports and `MODULES` only");', ""],
   ["l", "L12 the manifest file may hold any statement", '    flag(s, "a manifest file holds a type-only @axis/shell-sdk import and `export const manifest` only");', ""],
-  ["l", "L13 bracket access to request allowed", '      if (ts.isElementAccessExpression(n)) flag(n, "a bracket member access (request is called by name only)");', ""],
+  ["l", "L13 bracket access to request allowed", '      if (ts.isElementAccessExpression(n)) flag(n, "a bracket member access (request is called by name only)");', '      if (ts.isElementAccessExpression(n)) void 0;'],
   ["l", "L22 loaders and reflection allowed in a module", '["require", "eval", "Function", "Reflect"].includes(n.text)', "[].includes(n.text)"],
   ["l", "L16 the manifest exemption ignores the manifest's own imports", " && (inputs[at]?.imports ?? []).length === 0)) eager.add(at);", ")) eager.add(at);"],
   ["l", "L17 a manifest imported outside the table allowed", 'isManifest(i.path) && from !== table && !isModule(from)) dynamicFrom.add(from);', 'false) dynamicFrom.add(from);'],
@@ -133,7 +133,8 @@ const M = [
   ["l", "L20 JSX pragmas allowed", "  if (/@jsx(ImportSource|Runtime|Frag)?\\b/.test(text)) out.push(", "  if (false) out.push("],
   ["l", "L21 a non-exported or let table", "    if (exportedConst && decl", "    if (decl"],
   ["p", "L14 module packages under the renderer rules only", "  if (MODULE_PACKAGE.test(pkg)) {", "  if (false) {"],
-  ["t", "L15 module packages left out of the walk", "[...RENDERER_PACKAGES, ...MODULE_PACKAGES]", "[...RENDERER_PACKAGES]", "MODULE_PACKAGES is empty until the first module, so the walk's roots are the same; modulePackageDrift (L10) is what fails when a module directory exists but is not listed"],
+  // L15 is an ordinary mutant: the files module made MODULE_PACKAGES non-empty, so leaving it out drops a real root.
+  ["t", "L15 module packages left out of the walk", "[...RENDERER_PACKAGES, ...MODULE_PACKAGES]", "[...RENDERER_PACKAGES]"],
   // OS-3.2b PR B: the per-call cancel's options and signal.
   ["h", "H30 options not checked", '                    if (!opts.ok)\n                        return Promise.reject(new DaemonError("E_INVALID_ARGUMENT"));\n', ""],
   ["h", "H31 an aborted signal sent", '                    if (signalState(opts.signal) === "aborted")\n                        return Promise.reject(new DaemonError("E_CANCELLED"));\n', ""],
