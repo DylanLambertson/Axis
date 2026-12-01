@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DaemonError } from "@axis/shell-sdk";
 import { TEXT } from "../src/text.js";
+import { treeCalls } from "../src/tree.js";
 import { AXIS_FILES_MAX_ENTRIES, TreeController, parentOf, type Entry, type TreeState } from "../src/treeState.js";
 
 interface Call {
@@ -27,7 +28,9 @@ function rig(maxEntries?: number) {
         }),
     },
   };
-  const tree = maxEntries === undefined ? new TreeController(ctx, "ws-1", (s) => states.push(s)) : new TreeController(ctx, "ws-1", (s) => states.push(s), maxEntries);
+  // The view's own calls over the fake context (tree.tsx treeCalls): the pairs, params and per-call signal as sent.
+  const made = treeCalls(ctx);
+  const tree = maxEntries === undefined ? new TreeController(made, "ws-1", (s) => states.push(s)) : new TreeController(made, "ws-1", (s) => states.push(s), maxEntries);
   return { tree, calls, states, last: () => states[states.length - 1]! };
 }
 const flush = () => new Promise((r) => setImmediate(r));

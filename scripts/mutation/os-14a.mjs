@@ -100,6 +100,7 @@ const M = [
   ["s", "S32 the slot freed twice", "            if (held) {\n                held = false;", "            if (true) {\n                held = false;"],
   ["s", "S33 the slot freed before the cancel ran", "            cancel.cancel();\n            release();\n", "            release();\n            cancel.cancel();\n"],
   ["u", "U10 each module its own shared budget", "methods.map((m) => `${c} ${m}`))), { shared }),", "methods.map((m) => `${c} ${m}`))), {}),"],
+  ["rb", "Q8 the wall clock by default", "const monotonic = () => performance.now();", "const monotonic = () => Date.now();"],
   ["rb", "Q1 a step back credited", "        if (t > this.#last) {", "        if (t !== this.#last) {"],
   ["rb", "Q2 a step back freezes the budget", "        this.#last = t; // a step back re-anchors: no credit for it", "        if (t > this.#last) this.#last = t;"],
   ["rb", "Q3 a refill past the burst", "this.#tokens = Math.min(this.burst, this.#tokens + ((t - this.#last) * this.perSecond) / 1000);", "this.#tokens = this.#tokens + ((t - this.#last) * this.perSecond) / 1000;"],

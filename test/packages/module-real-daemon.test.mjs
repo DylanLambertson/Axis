@@ -18,6 +18,7 @@ import { TestClient } from "../../packages/daemon-host/dist/testing/test-client.
 import { createGitFixture, gitSkipReason } from "../../packages/daemon-host/dist/testing/git-fixture.js";
 import { createWorkspace, disposeHosts, registerProject, startHost, trustWindow } from "../../packages/daemon-host/dist/testing/slice-helpers.js";
 import { TEXT, failureText } from "../../packages/module-files/dist/src/text.js";
+import { treeCalls } from "../../packages/module-files/dist/src/tree.js";
 import { TreeController } from "../../packages/module-files/dist/src/treeState.js";
 import { answersFor, cancels, chain, requests, until } from "./module-real-daemon-rig.mjs";
 
@@ -155,7 +156,7 @@ test("per-call cancel, Busy, the files module and another workspace, on the real
 
     await t.test("the files module's tree on the daemon: a folder, a file, and a new folder cancels the old listing on the wire", async () => {
       const states = [];
-      const tree = new TreeController(ctx, wsA.id, (s) => states.push(s));
+      const tree = new TreeController(treeCalls(ctx), wsA.id, (s) => states.push(s));
       tree.go("");
       await until(() => tree.state.listing.kind === "ready", 10_000, "the listing");
       const readme = tree.state.listing.entries.find((e) => e.name === "README.txt");
@@ -176,7 +177,7 @@ test("per-call cancel, Busy, the files module and another workspace, on the real
     await t.test("the files service's own budget (8 a project): the 9th call is the neutral text, not \"not connected\", and Try again works", async () => {
       const read = (x) => x.daemon.request("axis.files/1", "read", { target: { workspaceId: wsA.id }, path: "README.txt" });
       const holders = [c.contexts[1], c.contexts[2]].flatMap((x) => [0, 1, 2, 3].map(() => code(read(x))));
-      const tree = new TreeController(c.contexts[3], wsA.id, () => undefined);
+      const tree = new TreeController(treeCalls(c.contexts[3]), wsA.id, () => undefined);
       tree.go("");
       assert.deepEqual(await Promise.all(holders), new Array(8).fill("ok"));
       await until(() => tree.state.listing.kind !== "loading", 10_000, "the refused listing");

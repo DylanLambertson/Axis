@@ -11,7 +11,6 @@
 // - A disposed controller stays dead: it sends nothing and takes no answer.
 // - An entry's `name` is only sent back, in the next path (actionOf); a symlink, a special file or an unnamed entry is never
 //   opened; a sensitive file is the closed state with no read; the read sends the target and the path only.
-import type { ModuleContext } from "@axis/shell-sdk";
 import { failureText } from "./text.js";
 
 export interface Entry {
@@ -79,6 +78,15 @@ export function actionOf(entry: Entry, parent: string): Action {
 /** The parent of a path, or undefined at the root. */
 export const parentOf = (path: string): string | undefined => (path === "" ? undefined : path.split("/").slice(0, -1).join("/"));
 
+/**
+ * The tree's two daemon calls, made by the view from its context (tree.tsx `treeCalls`): the controller holds no context,
+ * only these functions, so the context never sits in a field (the typed module rule keeps it a parameter).
+ */
+export interface TreeCalls {
+  list(params: { readonly target: { readonly workspaceId: string }; readonly path: string; readonly cursor?: string }, signal: AbortSignal): Promise<unknown>;
+  read(params: { readonly target: { readonly workspaceId: string }; readonly path: string }, signal: AbortSignal): Promise<unknown>;
+}
+
 export class TreeController {
   private gen = 0;
   private lastRead = 0;
@@ -89,7 +97,7 @@ export class TreeController {
   private reading = new AbortController();
 
   constructor(
-    private readonly ctx: Pick<ModuleContext, "daemon">,
+    private readonly calls: TreeCalls,
     private readonly workspaceId: string,
     private readonly onState: (state: TreeState) => void,
     private readonly maxEntries: number = AXIS_FILES_MAX_ENTRIES,
@@ -114,7 +122,7 @@ export class TreeController {
     this.reading.abort();
     this.folder = new AbortController();
     this.set({ path, trail, listing: { kind: "loading" }, shown: { kind: "none" } });
-    this.ctx.daemon.request("axis.files/1", "list", { target: { workspaceId: this.workspaceId }, path }, { signal: this.folder.signal }).then(
+    this.calls.list({ target: { workspaceId: this.workspaceId }, path }, this.folder.signal).then(
       (page) => this.gen === mine && this.set({ ...this.current, listing: this.ready((page as Page).entries, page as Page) }),
       (error: unknown) => this.gen === mine && this.set({ ...this.current, listing: { kind: "failed", text: failureText(error) } }),
     );
@@ -137,7 +145,7 @@ export class TreeController {
     if (this.disposed || l.kind !== "ready" || l.nextCursor === undefined || l.more === "loading") return;
     const mine = this.gen;
     this.set({ ...this.current, listing: { ...l, more: "loading" } });
-    this.ctx.daemon.request("axis.files/1", "list", { target: { workspaceId: this.workspaceId }, path: this.current.path, cursor: l.nextCursor }, { signal: this.folder.signal }).then(
+    this.calls.list({ target: { workspaceId: this.workspaceId }, path: this.current.path, cursor: l.nextCursor }, this.folder.signal).then(
       (page) => {
         const now = this.current.listing;
         if (this.gen === mine && now.kind === "ready") this.set({ ...this.current, listing: this.ready([...now.entries, ...(page as Page).entries], page as Page) });
@@ -165,7 +173,7 @@ export class TreeController {
     }
     const latest = () => this.lastRead === seq;
     this.set({ ...this.current, shown: { kind: "loading" }, file: entry.displayName });
-    this.ctx.daemon.request("axis.files/1", "read", { target: { workspaceId: this.workspaceId }, path: action.path }, { signal: this.reading.signal }).then(
+    this.calls.read({ target: { workspaceId: this.workspaceId }, path: action.path }, this.reading.signal).then(
       (read) => latest() && this.set({ ...this.current, shown: shownOf(read as Read) }),
       (error: unknown) => latest() && this.set({ ...this.current, shown: { kind: "failed", text: failureText(error) } }),
     );
