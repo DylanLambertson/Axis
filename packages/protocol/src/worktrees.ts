@@ -85,7 +85,11 @@ export const workspaceNameSchema = z
     message: "no leading or trailing whitespace, no control or invisible characters",
   });
 
-export const workspaceStateSchema = z.enum(["READY", "FINALISED", "CLEANED"]);
+/**
+ * A workspace's state on the wire. `REMOVING` (DC-4f): a removal that stopped (its budget, a failure after git's removal,
+ * a crash): not cleaned yet; the user runs `remove` again (a fresh confirmation and a NEW idempotency key) to continue it.
+ */
+export const workspaceStateSchema = z.enum(["READY", "FINALISED", "REMOVING", "CLEANED"]);
 export type WorkspaceState = z.infer<typeof workspaceStateSchema>;
 
 export const finaliseOutcomeSchema = z.enum(["merged", "archived", "abandoned"]);

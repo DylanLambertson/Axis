@@ -81,6 +81,9 @@ test("a removal stopped at its budget answers REMOVING (not an error), and only 
   assert.equal(r.journal.getWorkspace(id)?.state, "REMOVING");
   assert.equal(existsSync(String(r.journal.getWorkspace(id)?.worktreePath)), false, "git's removal is done");
   assert.equal(blobs(r).length, 2, "nothing erased yet");
+  // list shows the stopped removal as REMOVING (not as FINALISED, not dropped).
+  const listed = (await user.call(WT, "list", { projectId: String(r.journal.getWorkspace(id)?.projectId) })).result as { worktrees: Array<{ id?: string; state?: string }> };
+  assert.equal(listed.worktrees.find((w) => w.id === id)?.state, "REMOVING", "listed as a removal in progress");
   // The old approval is spent; a new call needs its own confirmation, whose line says the removal is in progress.
   assert.equal((await retry(user, id, i.c.challengeId, newKey())).ok, false);
   const again = await challenge(r, user, { id });

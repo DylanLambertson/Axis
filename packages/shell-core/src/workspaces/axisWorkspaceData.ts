@@ -14,7 +14,18 @@ export interface IAxisProjectInfo {
 	readonly trusted: boolean;
 }
 
-export type AxisWorkspaceState = 'READY' | 'FINALISED' | 'CLEANED';
+export type AxisWorkspaceState = 'READY' | 'FINALISED' | 'REMOVING' | 'CLEANED';
+
+/**
+ * The closed text a client shows for a workspace's state. `REMOVING` is a removal that stopped: the user runs it again
+ * (a fresh confirmation and a NEW idempotency key) to continue it.
+ */
+export const WORKSPACE_STATE_TEXT: Readonly<Record<AxisWorkspaceState, string>> = Object.freeze({
+	READY: 'Ready',
+	FINALISED: 'Finalised',
+	REMOVING: 'Removal in progress. Run it again to continue.',
+	CLEANED: 'Removed',
+});
 
 /** `axis.worktrees/1` WorktreeInfo. */
 export interface IAxisWorktreeInfo {

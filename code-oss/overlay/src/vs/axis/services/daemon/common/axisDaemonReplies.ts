@@ -30,7 +30,7 @@ const TIMESTAMP_MAX = 64;
 const RUN_STATES = ['QUEUED', 'RUNNING', 'REVIEWING', 'BLOCKED', 'COMPLETED', 'FAILED', 'CANCELLED'];
 const RUN_STATUSES = ['starting', 'running', 'quiet', 'finished', 'failed', 'killed', 'interrupted', 'stopping'];
 const SNAPSHOTS = ['pending', 'ok', 'drift', 'unknown'];
-const WORKSPACE_STATES = ['READY', 'FINALISED', 'CLEANED'];
+const WORKSPACE_STATES = ['READY', 'FINALISED', 'REMOVING', 'CLEANED'];
 /** Control, format (bidi, zero-width) and line-separator characters, NUL included. */
 const UNSAFE_PATH_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 /** POSIX absolute, a drive path, or a UNC path. */
@@ -118,7 +118,7 @@ function readWorktree(item: unknown): IAxisWorktreeInfo {
 		...(w.id !== undefined && { id: id(w.id) }),
 		origin: oneOf(w.origin, ['axis', 'external'] as const),
 		projectId: id(w.projectId),
-		...(w.state !== undefined && { state: oneOf(w.state, WORKSPACE_STATES as ('READY' | 'FINALISED' | 'CLEANED')[]) }),
+		...(w.state !== undefined && { state: oneOf(w.state, WORKSPACE_STATES as ('READY' | 'FINALISED' | 'REMOVING' | 'CLEANED')[]) }),
 		branch: nullable(w.branch, v => cleanDisplayText(text(v, MAX_REF), MAX_REF)),
 		...(w.baseRef !== undefined && { baseRef: cleanDisplayText(text(w.baseRef, MAX_REF), MAX_REF) }),
 		...(w.baseSha !== undefined && { baseSha: typeof w.baseSha === 'string' && SHA.test(w.baseSha) ? w.baseSha : invalid() }),

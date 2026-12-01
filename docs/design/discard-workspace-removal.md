@@ -46,7 +46,10 @@ the `REMOVING` workspace, under its OWN fresh tier-4 confirmation (never the fir
 git's removal unless it is PROVEN done (the recorded path absent AND git no longer listing it; a worktree that merely
 cannot be located needs attention and nothing is erased), then the rest of the erase. A failure goes back to
 `FINALISED` only when it came before the erase started (git's removal refused, say); once the erase has started the
-workspace stays `REMOVING`, whatever else is true.
+workspace stays `REMOVING`, whatever else is true. `list` shows such a workspace with the state `REMOVING` (the wire
+state set is `READY`, `FINALISED`, `REMOVING`, `CLEANED`), and a client shows the same closed text for it. The clients'
+parsers are strict (an unknown state rejects the list), so the protocol, the daemon, shell-core and the Code OSS overlay's
+mirror change together; an older client rejects a list holding `REMOVING` by design (none is deployed).
 
 ## 3. The removal token
 

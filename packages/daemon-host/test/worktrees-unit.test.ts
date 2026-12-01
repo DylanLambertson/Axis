@@ -219,3 +219,8 @@ test("remove's hook binds the count AND the bytes it read into the digest (each 
   assert.notEqual(bytes, base, "the bytes alone");
   assert.notEqual(count, base, "the count alone");
 });
+
+test("the wire state: a stopped removal is sent as REMOVING; the journal-only states are not sent", async () => {
+  const { wireState } = await import("../src/worktrees/info.js");
+  assert.deepEqual(["CREATING", "READY", "FINALISED", "REMOVING", "REMOVED", "FAILED"].map((s) => wireState(s as never)), [undefined, "READY", "FINALISED", "REMOVING", "CLEANED", undefined]);
+});
