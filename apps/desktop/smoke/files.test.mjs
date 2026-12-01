@@ -35,6 +35,11 @@ async function result() {
     await build({ ...rendererBuildOptions(fixture, join(here, "files-boundary-page.tsx")), logLevel: "silent" });
     copyFileSync(join(appDir, "renderer", "index.html"), join(fixture, "index.html"));
     copyFileSync(join(appDir, "renderer", "shell.css"), join(fixture, "shell.css"));
+    // The per-call cancel in Chromium's realm (cancel-chromium-page.ts), with the product's page and CSP.
+    const cancel = join(fixture, "cancel");
+    await build({ ...rendererBuildOptions(cancel, join(here, "cancel-chromium-page.ts")), logLevel: "silent" });
+    copyFileSync(join(appDir, "renderer", "index.html"), join(cancel, "index.html"));
+    copyFileSync(join(appDir, "renderer", "shell.css"), join(cancel, "shell.css"));
     const env = { ...process.env };
     delete env.ELECTRON_RUN_AS_NODE;
     const out = await new Promise((resolve, reject) => {
@@ -71,7 +76,7 @@ test("the files module in both themes: every state renders with a screenshot and
   const r = await result();
   for (const theme of THEMES) {
     const t = r[theme];
-    for (const k of ["pick", "narrow", "root", "hostile", "readme", "sensitive", "binary", "cut", "paged", "long", "many", "nofiles", "busy", "busyAfter", "boom", "afterBoom", "slowThen"]) clean(t[k], `${k} ${theme}`, theme);
+    for (const k of ["pick", "narrow", "root", "hostile", "readme", "sensitive", "binary", "cut", "paged", "long", "many", "nofiles", "busy", "rapid", "boom", "afterBoom", "slowThen"]) clean(t[k], `${k} ${theme}`, theme);
     for (const k of ["pick", "root", "readme", "sensitive", "long", "nofiles", "busy", "boom"]) assert.ok(t[k].bytes > 10_000, `${k} ${theme}: a real screenshot`);
     assert.deepEqual(t.reports, [], `${theme}: CSP and Trusted Types stay quiet`);
   }
@@ -123,15 +128,16 @@ test("paging: the next page joins the folder (the unaddressable name is cleaned 
   }
 });
 
-test("no axis.files in the welcome is 'Files are not available on this system'; the in-flight cap is the busy sentence", async () => {
+test("no axis.files in the welcome is 'Files are not available on this system'; the daemon's busy answer is the busy sentence; files clicked in a row never pile up", async () => {
   for (const theme of THEMES) {
     const t = (await result())[theme];
     assert.ok(t.nofiles.text.includes("Files are not available on this system."));
     assert.doesNotMatch(t.nofiles.text, /E_[A-Z_]+|\berror\b|unsupported/i, "never an error text");
-    assert.ok(t.busy.text.includes("Busy: another list or file is still loading. Try again in a moment."));
+    assert.ok(t.busy.text.includes("Busy right now. Try again in a moment."));
     assert.doesNotMatch(t.busy.text, /E_[A-Z_]+|\berror\b/i, "never an error text");
     assert.ok(t.busy.text.includes("README.md"), "the folder stays");
-    assert.ok(t.busyAfter.text.includes("The file behind a hostile name."), "the reads in flight still answer after the cap (their order rules: test/tree-order.test.ts)");
+    assert.ok(t.rapid.text.includes("The file behind a hostile name."), "the last file clicked is shown");
+    assert.equal(t.rapid.busySeen, false, "each new file cancels the read before it: the reads never reach the core's cap (OS-3.2b)");
     assert.ok(t.nofiles.text.includes("Try again"), "a refused listing can be asked again");
   }
 });
@@ -161,8 +167,19 @@ test("accessibility: where the page is and which file, focus after a folder chan
     assert.equal(t.readme.status, "File shown.");
     assert.equal(t.sensitive.status, "Sensitive file: not shown.");
     assert.equal(t.root.status, "Folder shown.");
-    assert.equal(t.busy.status, "Busy: another list or file is still loading. Try again in a moment.");
+    assert.equal(t.busy.status, "Busy right now. Try again in a moment.");
     assert.ok(t.narrow.go.length >= 2 && t.narrow.go.every((b) => b.h <= 34 && b.w >= 40 && b.name === "Open"), JSON.stringify(t.narrow.go));
     assert.ok(t.narrow.bytes > 10_000);
   }
+});
+
+test("Chromium: a real abort sends one cancel frame; a Proxy around a signal is refused; another realm's signal is handled as documented", async () => {
+  const c = (await result()).cancel;
+  assert.equal(c.state, "active", JSON.stringify(c));
+  assert.equal(c.plain, "ok");
+  assert.equal(c.aborted, "E_CANCELLED");
+  assert.equal(c.cancelFrames, 1, "exactly one cancel frame for the aborted call");
+  assert.equal(c.proxy, "E_INVALID_ARGUMENT", "Chromium's brand check refuses a Proxy around a real signal");
+  assert.deepEqual([c.crossRealm, c.crossRealmCancels], ["E_CANCELLED", 1], "an about:blank frame's signal passes Chromium's cross-realm brand check, and its abort cancels the call with one frame");
+  assert.equal(c.connected, true);
 });

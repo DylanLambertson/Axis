@@ -47,7 +47,7 @@ const M = [
   ["t", "T1 the in-flight cap is an error, not busy", '    if (code === "E_BACKPRESSURE")\n        return TEXT.busy;\n', ""],
   ["t", "T2 no axis.files in the welcome is an error", '    if (code === "E_VERSION_UNSUPPORTED")\n        return TEXT.notAvailable;\n', ""],
   ["t", "T3 any object's code is trusted", "error instanceof DaemonError || error instanceof ModuleError ? error.code : undefined", "error?.code"],
-  ["t", "T4 not connected is an error", 'if (code === "E_UNAVAILABLE" || code === "unavailable")', 'if (code === "E_UNAVAILABLE")'],
+  ["t", "T4 not connected is an error", '    if (code === "unavailable")\n', '    if (code === "not-unavailable")\n'],
   // Opening an entry and what a read shows.
   ["c", "W1 a cut text is shown", 'read.kind === "text" && read.complete ?', 'read.kind === "text" ?'],
   ["c", "W2 a symlink is followed", ' || entry.kind === "symlink" || entry.kind === "other")\n        return { kind: "none" };', ' || entry.kind === "other")\n        return { kind: "none" };'],
@@ -75,7 +75,7 @@ const M = [
   ["c", "O8 retry asks nothing", "        this.go(this.current.path, this.current.trail);", ""],
   ["c", "O9 a sensitive file keeps the read in flight", "const seq = ++this.lastRead;", "const seq = this.lastRead;"],
   // Source pins.
-  ["cs", "S1 the reveal parameter sent (source)", "path: action.path })", "path: action.path, reveal: true })"],
+  ["cs", "S1 the reveal parameter sent (source)", "path: action.path }, {", "path: action.path, reveal: true }, {"],
   ["ws", "S2 the name shown (source)", 'onClick={() => onOpen(entry)}>\n      {entry.displayName}', 'onClick={() => onOpen(entry)}>\n      {entry.name}'],
   ["ws", "S3 a second <pre> (source)", '<p className="axis-files__state">{TEXT.loading}</p>;\n    case "sensitive"', '<pre className="axis-files__state">{TEXT.loading}</pre>;\n    case "sensitive"'],
   // The module import rule: react exactly.
@@ -91,6 +91,19 @@ const M = [
   // Staging.
   ["st", "G1 module packages staged", "    if (isModulePackageDir(e.name)) continue;\n", ""],
   ["st", "G2 more than module packages left out", "/^module-[a-z][a-z0-9-]{0,30}$/.test(name)", "/^(module-[a-z][a-z0-9-]{0,30}|ui)$/.test(name)"],
+  // OS-3.2b PR B: the calls no longer wanted are cancelled; the daemon's unavailable answer is the neutral sentence.
+  ["c", "C30 a new folder keeps the old listing", "        this.folder.abort();\n        this.reading.abort();\n        this.folder = new AbortController();\n", "        this.reading.abort();\n        this.folder = new AbortController();\n"],
+  ["c", "C31 a new folder keeps the read", "        this.folder.abort();\n        this.reading.abort();\n        this.folder = new AbortController();\n", "        this.folder.abort();\n        this.folder = new AbortController();\n"],
+  ["c", "C32 a page without the folder's signal", "cursor: l.nextCursor }, { signal: this.folder.signal })", "cursor: l.nextCursor })"],
+  ["c", "C33 a new file keeps the earlier read", "        this.reading.abort();\n        this.reading = new AbortController();\n", "        this.reading = new AbortController();\n"],
+  ["c", "C34 dispose cancels nothing", "        this.disposed = true;\n        this.folder.abort();\n        this.reading.abort();\n", "        this.disposed = true;\n"],
+  ["pk", "P30 no retry on Busy", '|| tries >= PICK_RETRIES || !live())', '|| true || !live())'],
+  ["pk", "P31 a retry on any error", 'if (!(error instanceof DaemonError) || error.code !== "E_BACKPRESSURE" || tries', 'if (!(error instanceof DaemonError) || tries'],
+  ["pk", "P32 a closed page keeps asking", '|| tries >= PICK_RETRIES || !live())', '|| tries >= PICK_RETRIES)'],
+  ["pk", "P33 no wait between retries", "            await wait(PICK_RETRY_MS);\n", ""],
+  ["pk", "P34 a page closed during the wait asks again", "            if (!live())\n                throw error; // closed while it waited: ask nothing more\n", ""],
+  ["t", "T30 the daemon's unavailable as not connected", '    if (code === "E_UNAVAILABLE")\n        return TEXT.unavailableNow;\n', ""],
+  ["t", "T31 this side's unavailable as the neutral sentence", '    if (code === "unavailable")\n        return TEXT.notConnected;\n', ""],
 ];
 M.push(
   ["st", "G3 any module-* directory left out, malformed included", "/^module-[a-z][a-z0-9-]{0,30}$/.test(name)", 'name.startsWith("module-")'],

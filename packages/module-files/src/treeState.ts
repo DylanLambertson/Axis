@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // The tree's state and its calls (OS-14a), apart from React so its order rules are tested with replies settled by hand:
 //
-// - Each folder shown is one generation: a page that answers after the folder changed (or the view closed) is dropped.
-// - Only the latest file asked for is shown: an earlier read that answers later is dropped; a sensitive file or a new
-//   folder also ends any read in flight.
+// - Each folder shown is one generation: a page that answers after the folder changed (or the view closed) is dropped,
+//   and its call is cancelled (the per-call signal: one cancel reaches the daemon and frees the slot).
+// - Only the latest file asked for is shown: an earlier read is cancelled, and dropped if it answers anyway; a sensitive
+//   file or a new folder also cancels any read in flight.
 // - One next-page call at a time; a refused listing can be asked again (`retry`); a folder keeps at most
 //   AXIS_FILES_MAX_ENTRIES entries (then a closed note and no next page).
 // - Where the view is (the folders' display names) and which file is shown (its display name) are the core's cleaned text.
@@ -83,6 +84,9 @@ export class TreeController {
   private lastRead = 0;
   private disposed = false;
   private current: TreeState = EMPTY;
+  /** The shown folder's listing and pages, and the shown file's read: aborted when they are no longer wanted. */
+  private folder = new AbortController();
+  private reading = new AbortController();
 
   constructor(
     private readonly ctx: Pick<ModuleContext, "daemon">,
@@ -106,8 +110,11 @@ export class TreeController {
     if (this.disposed) return;
     const mine = ++this.gen;
     this.lastRead++;
+    this.folder.abort();
+    this.reading.abort();
+    this.folder = new AbortController();
     this.set({ path, trail, listing: { kind: "loading" }, shown: { kind: "none" } });
-    this.ctx.daemon.request("axis.files/1", "list", { target: { workspaceId: this.workspaceId }, path }).then(
+    this.ctx.daemon.request("axis.files/1", "list", { target: { workspaceId: this.workspaceId }, path }, { signal: this.folder.signal }).then(
       (page) => this.gen === mine && this.set({ ...this.current, listing: this.ready((page as Page).entries, page as Page) }),
       (error: unknown) => this.gen === mine && this.set({ ...this.current, listing: { kind: "failed", text: failureText(error) } }),
     );
@@ -130,7 +137,7 @@ export class TreeController {
     if (this.disposed || l.kind !== "ready" || l.nextCursor === undefined || l.more === "loading") return;
     const mine = this.gen;
     this.set({ ...this.current, listing: { ...l, more: "loading" } });
-    this.ctx.daemon.request("axis.files/1", "list", { target: { workspaceId: this.workspaceId }, path: this.current.path, cursor: l.nextCursor }).then(
+    this.ctx.daemon.request("axis.files/1", "list", { target: { workspaceId: this.workspaceId }, path: this.current.path, cursor: l.nextCursor }, { signal: this.folder.signal }).then(
       (page) => {
         const now = this.current.listing;
         if (this.gen === mine && now.kind === "ready") this.set({ ...this.current, listing: this.ready([...now.entries, ...(page as Page).entries], page as Page) });
@@ -150,21 +157,25 @@ export class TreeController {
       return;
     }
     const seq = ++this.lastRead;
+    this.reading.abort();
+    this.reading = new AbortController();
     if (action.kind === "sensitive") {
       this.set({ ...this.current, shown: { kind: "sensitive" }, file: entry.displayName });
       return;
     }
     const latest = () => this.lastRead === seq;
     this.set({ ...this.current, shown: { kind: "loading" }, file: entry.displayName });
-    this.ctx.daemon.request("axis.files/1", "read", { target: { workspaceId: this.workspaceId }, path: action.path }).then(
+    this.ctx.daemon.request("axis.files/1", "read", { target: { workspaceId: this.workspaceId }, path: action.path }, { signal: this.reading.signal }).then(
       (read) => latest() && this.set({ ...this.current, shown: shownOf(read as Read) }),
       (error: unknown) => latest() && this.set({ ...this.current, shown: { kind: "failed", text: failureText(error) } }),
     );
   }
 
-  /** The view closed: every answer still in flight is dropped, and nothing more is sent or taken. */
+  /** The view closed: every call still in flight is cancelled, and nothing more is sent or taken. */
   dispose(): void {
     this.disposed = true;
+    this.folder.abort();
+    this.reading.abort();
     this.gen++;
     this.lastRead++;
   }

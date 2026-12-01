@@ -6,6 +6,10 @@ import { AxisDaemonCallError, isUsable, type AxisCallErrorCode, type AxisDaemonS
 import { type AxisDaemonApi } from '../daemon/axisDaemonApi.js';
 import { type IAxisApprovalCard } from '../approvals/axisApprovals.js';
 import { MAX_POLLED_PROJECTS } from './axisDaemonNotice.js';
+
+/** The poll's projects go in groups of this many, with this pause between groups (axisRateBudget.ts: the shell is not budgeted). */
+export const POLL_GROUP = 10;
+export const POLL_PAUSE_MS = 150;
 import { type IAxisAttentionInfo, type IAxisCliRun, type IAxisComposerRun, type IAxisProjectInfo, type IAxisWorkerInfo, type IAxisWorktreeInfo } from './axisWorkspaceData.js';
 import { attentionOf, orderEntries, type IAxisWorkspaceEntry } from './axisWorkspaceModel.js';
 import { displayName, lastPathSegment } from './displayText.js';
@@ -128,7 +132,11 @@ export class AxisSnapshotLoader {
 	/** The last snapshot read from the daemon, kept while the daemon stays usable. */
 	private lastDaemon: IAxisSnapshot | undefined;
 
-	constructor(private readonly api: AxisDaemonApi) { }
+	/**
+	 * `pace` waits between groups of POLL_GROUP projects (real timers by default), so a poll of MAX_POLLED_PROJECTS (about 3P+4
+	 * calls) leaves in groups spread over its tick, never as one burst against the daemon's flood guard.
+	 */
+	constructor(private readonly api: AxisDaemonApi, private readonly pace: (ms: number) => Promise<void> = (ms) => new Promise(resolve => setTimeout(resolve, ms))) { }
 
 	async load(status: AxisDaemonStatus): Promise<IAxisSnapshot> {
 		if (!isUsable(status)) {
@@ -159,7 +167,10 @@ export class AxisSnapshotLoader {
 		const all = await this.api.listProjects();
 		const projects = all.slice(0, MAX_POLLED_PROJECTS);
 		const worktrees = new Map<string, readonly IAxisWorktreeInfo[]>();
-		for (const project of projects) {
+		for (const [i, project] of projects.entries()) {
+			if (i > 0 && i % POLL_GROUP === 0) {
+				await this.pace(POLL_PAUSE_MS);
+			}
 			worktrees.set(project.id, await this.api.listWorktrees(project.id, { includeLocal: true }));
 		}
 		const ids = [...worktrees.values()].flat().map(w => w.id).filter((id): id is string => id !== undefined);
@@ -180,7 +191,10 @@ export class AxisSnapshotLoader {
 		});
 		const workers: IAxisProjectSection<readonly IAxisWorkerInfo[]>[] = [];
 		const attention: IAxisProjectSection<IAxisAttentionInfo>[] = [];
-		for (const project of projects) {
+		for (const [i, project] of projects.entries()) {
+			if (i > 0 && i % POLL_GROUP === 0) {
+				await this.pace(POLL_PAUSE_MS);
+			}
 			// A project's two reads at once; projects one after another, so a poll never sends more than two at a time.
 			const [w, a] = await Promise.all([section(() => this.api.listWorkers(project.id)), section(() => this.api.attentionOf(project.id))]);
 			workers.push({ projectId: project.id, section: w });

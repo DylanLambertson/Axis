@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // The development entry (OS-8): the same frame as main.tsx, on the fake daemon of `@axis/shell-core/testing` with a scenario
-// chosen by `?scenario=` (demo, empty, capped, hostile, unavailable, stale, nofiles, slow). It is bundled on its own into dist/dev-app
+// chosen by `?scenario=` (demo, empty, capped, hostile, unavailable, stale, nofiles, slow, busy). It is bundled on its own into dist/dev-app
 // (scripts/bundle.mjs --dev) and never into the production renderer (pinned by test/bundle.test.mjs). A banner on every
 // screen says the data is sample data.
 import { useEffect } from "react";
@@ -31,6 +31,8 @@ const SETUPS: Readonly<Record<string, { readonly scenario: string; readonly opti
   nofiles: { scenario: "demo", options: { contracts: AXIS_FAKE_CONTRACTS_WITHOUT_FILES } },
   // Every reply waits 1.5 s, so a fifth call in flight meets the core's cap: the files module says it is busy.
   slow: { scenario: "demo", options: { latencyMs: 1500 } },
+  // A file read the daemon answers at its own limit (E_BACKPRESSURE): the files module's closed Busy sentence.
+  busy: { scenario: "demo", setup: (fake) => fake.setFailure("axis.files/1 read", "E_BACKPRESSURE") },
 };
 
 function applyTokens(theme: ThemeKind): void {
