@@ -16,6 +16,7 @@ import { assertNoActiveRun, closeWorkspaceTerminals, liveWorkspace, type Workspa
 import { externalInfo, localInfo, workspaceInfo, type LocalInfo, type WorktreeInfo } from "./info.js";
 import type { ProjectMutex } from "./project-mutex.js";
 import { reconcileWorktrees } from "./reconcile.js";
+import { gitRemovalDone } from "./removal-proof.js";
 import type { ManagerShape } from "./shapes.js";
 import { workspaceSlug } from "./slug.js";
 
@@ -291,9 +292,12 @@ export function createWorktreesService(deps: WorktreesServiceDeps): WorktreesRun
           // A discard or restore still running in this workspace refuses the removal before anything changes.
           if (deps.discardRemoval?.busy(ws.id) === true) throw worktreeFailure("E_CONFLICT", "operation_busy");
           await closeWorkspaceTerminals(deps.terminals, ws.id, ctx.signal);
-          const ref = await locator.locate(ws.id).catch((e: unknown) => {
-            if (ws.state === "REMOVING") return undefined; // git's removal is done: only the erase is left
-            throw e;
+          // A resumed removal skips git's removal ONLY on positive proof that it is done (the recorded path absent and git no
+          // longer listing it); a worktree that merely cannot be located needs attention, and nothing is erased.
+          const ref = await locator.locate(ws.id).catch(async (e: unknown) => {
+            if (ws.state !== "REMOVING") throw e;
+            if (await gitRemovalDone({ journal, manager }, ws)) return undefined;
+            throw worktreeFailure("E_UNAVAILABLE", "needs_attention");
           });
           // Journal first: REMOVING is written (and audited by the transition record) before the repository changes. In the
           // same transaction, the discard backups are counted again against what the user confirmed (the content hook's
@@ -306,11 +310,13 @@ export function createWorktreesService(deps: WorktreesServiceDeps): WorktreesRun
             }
             if (ws.state === "FINALISED") journal.transitionWorkspace(ws.id, "REMOVING", { actor, reason: "REMOVE_REQUESTED", expectedFrom: "FINALISED" });
           });
+          let erasing = false;
           try {
             return await withLockRecord(ws.id, actor, async () => {
               const done = ref === undefined ? undefined : await manager.remove({ path: ref.workTree, expectedWorktree: { path: ref.workTree, id: ws.id }, deleteBranch: req.deleteBranch === true, discardConfirmation: ctx.confirmation });
               // AFTER git's removal (docs/design/discard-workspace-removal.md section 2): the discard backups, which a
               // refused git removal therefore never loses. Its progress is committed as it goes; at its budget it stops.
+              erasing = true; // from here a failure never sends the workspace back: backups may already be erased
               const erased = deps.discardRemoval === undefined ? { done: true, releasedCount: 0, prunedCount: 0 } : await deps.discardRemoval.erase(ws.id, ctx.signal);
               if (!erased.done) return { id: ws.id, state: "REMOVING" as const, reason: "removal_in_progress" as const };
               deps.transact(() => {
@@ -327,10 +333,10 @@ export function createWorktreesService(deps: WorktreesServiceDeps): WorktreesRun
               return { id: ws.id, state: "CLEANED" as const, ...(done === undefined || done.backupRef === null ? {} : { backupRef: done.backupRef }) };
             });
           } catch (e) {
-            // Refused or failed with the worktree still in place: back to where it started (no backup was erased: the erase
-            // runs after git's removal). If the directory is gone the removal may have half happened, so the row stays
-            // REMOVING for the next remove, recovery and reconcile.
-            const intact = await locator.locate(ws.id).then(() => true, () => false);
+            // Back to FINALISED only when the failure came before the erase started (git's removal refused, or anything
+            // before it) and the worktree is still in place: then no backup was erased. Once the erase has started, the
+            // workspace stays REMOVING (for the next remove, recovery and reconcile), whatever the locator says.
+            const intact = !erasing && (await locator.locate(ws.id).then(() => true, () => false));
             if (intact) {
               try {
                 journal.transitionWorkspace(ws.id, "FINALISED", { actor, reason: "REMOVE_REFUSED", expectedFrom: "REMOVING" });

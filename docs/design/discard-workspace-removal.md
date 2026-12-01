@@ -43,7 +43,10 @@ nothing. A crash between git's removal and the erase leaves `REMOVING` with no w
 progress committed operation by operation. With more left it answers `{ id, state: "REMOVING", reason:
 "removal_in_progress" }`: not an error, shown as "Removal in progress. Run it again to continue." The next `remove` of
 the `REMOVING` workspace, under its OWN fresh tier-4 confirmation (never the first call's), continues where it stopped:
-git's removal only if the worktree is still there, then the rest of the erase.
+git's removal unless it is PROVEN done (the recorded path absent AND git no longer listing it; a worktree that merely
+cannot be located needs attention and nothing is erased), then the rest of the erase. A failure goes back to
+`FINALISED` only when it came before the erase started (git's removal refused, say); once the erase has started the
+workspace stays `REMOVING`, whatever else is true.
 
 ## 3. The removal token
 
@@ -57,7 +60,9 @@ The approval hook of each release in R2 is a **removal token**:
 - **invalid once the removal ends**, by success, failure or crash: the flow deletes it from the set in a `finally`.
 
 **Recovery after a crash mints no token.** A restart finds the workspace `REMOVING`, and when its git removal is done (its
-worktree can no longer be located) re-runs R1 to R3 under that state alone, then records `REMOVED` with its row. A
+recorded path is absent AND git no longer lists it; not merely "cannot be located") re-runs R1 to R3 under that state
+alone, then records `REMOVED` with its row. Each workspace is recovered on its own: one that fails is logged with a
+closed word and left for the next start, and the others go on. A
 `REMOVING` workspace whose worktree is still in place is left alone (git's removal did not happen, so nothing is erased):
 reconcile reports it, and the next `remove` resumes it. What authorises recovery's releases is the removal's own journal state: `REMOVING` was written only after main's
 tier-4 confirmation was consumed (section 4), and it is the only record of that consent. The recovery path is the only

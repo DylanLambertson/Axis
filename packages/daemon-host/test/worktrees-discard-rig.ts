@@ -20,10 +20,14 @@ export async function discardStack(dir: string, db: DatabaseSync, journal: Journ
   const removal = createDiscardRemoval({ journal, settlement, release, running });
   await settlement.start();
   // The erase's budget per call (changeable mid-test), and what `remove` reads as the backups now (a delta: a disagreement).
-  const knobs = { budgetMs: o.budgetMs, countsDelta: o.countsDelta ?? 0 };
+  const knobs = { budgetMs: o.budgetMs, countsDelta: o.countsDelta ?? 0, eraseThrowsAfter: false };
   const wired = {
     ...removal,
-    erase: (ws: string, signal: AbortSignal) => removal.erase(ws, signal, knobs.budgetMs),
+    erase: async (ws: string, signal: AbortSignal) => {
+      const out = await removal.erase(ws, signal, knobs.budgetMs);
+      if (knobs.eraseThrowsAfter) throw Object.assign(new Error("EIO after the erase did its work"), { code: "EIO" });
+      return out;
+    },
     counts: (ws: string) => {
       const c = removal.counts(ws);
       return { operations: c.operations + knobs.countsDelta, bytes: c.bytes };

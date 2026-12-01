@@ -41,7 +41,7 @@ for (const point of ["before-erase", "after-intent", "after-blob", "in-prune"]) 
     for (const restart of [1, 2]) {
       const r = await removalRig(dir, { workspace });
       const log = new AuditLog(r.db, { payloadAllowlist: WORKTREE_PAYLOAD_ALLOWLIST });
-      const report = await recoverRemovals({ journal: r.journal, removal: r.removal, locate: async () => Promise.reject(new Error("gone")), mutex: new ProjectMutex(), transact: r.transact, audit: { append: (e) => log.append(e) } }, new AbortController().signal);
+      const report = await recoverRemovals({ journal: r.journal, removal: r.recovery, gitRemovalDone: async () => true, mutex: new ProjectMutex(), transact: r.transact, audit: { append: (e) => log.append(e) } }, new AbortController().signal);
       assert.deepEqual(report.recovered, restart === 1 ? [workspace] : [], `restart ${restart}: recovered once`);
       assert.equal(r.journal.getWorkspace(workspace)?.state, "REMOVED", `restart ${restart}`);
       assert.deepEqual(r.journal.discardReads.list(workspace).items, [], `restart ${restart}: no history`);
