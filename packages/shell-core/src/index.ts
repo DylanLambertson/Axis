@@ -17,6 +17,7 @@ export * from "./approvals/axisApprovalText.js";
 export * from "./changes/axisListFocus.js";
 export * from "./changes/axisOrderedChildren.js";
 export * from "./daemon/axisDaemonApi.js";
+export * from "./daemon/axisCannotConnect.js";
 export * from "./daemon/axisDaemonClient.js";
 export * from "./daemon/axisDaemonReconnect.js";
 export { AxisRendererPortClient, type IAxisRendererPort } from "./daemon/axisRendererPortClient.js";

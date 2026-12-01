@@ -30,6 +30,7 @@ suite('Axis daemon notice and changes label', () => {
 			['f-config', notice({ kind: 'failed', reason: 'bad_config' })],
 			['f-pty', notice({ kind: 'failed', reason: 'pty_required' })],
 			['f-pty-unavailable', notice({ kind: 'failed', reason: 'pty_unavailable' })],
+			['f-cannot-connect', notice({ kind: 'failed', reason: 'cannot_connect' })],
 			['stale', notice({ kind: 'ready' }, { staleError: 'E_TIMEOUT' })],
 			['no-data', notice({ kind: 'ready' }, { staleError: 'E_TIMEOUT', hasRows: false })],
 			['not-registered', notice({ kind: 'ready' }, { notRegistered: true })],
@@ -39,6 +40,7 @@ suite('Axis daemon notice and changes label', () => {
 		assert.match(texts.get('f-crash')!, /crashed repeatedly/);
 		assert.match(texts.get('f-degraded')!, /degraded mode/);
 		assert.match(texts.get('f-pty')!, /terminal host/);
+		assert.match(texts.get('f-cannot-connect')!, /cannot connect/);
 		assert.match(texts.get('down')!, /is not connected/);
 		assert.match(texts.get('not-registered')!, /No repository is registered/);
 		assert.match(texts.get('stale')!, /timed out/);
