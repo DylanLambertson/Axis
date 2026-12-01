@@ -44,6 +44,8 @@ export const PAGE_BOUNDARY = `(async () => {
   const axis = window.axis;
   r.axisFrozen = typeof axis === "object" && axis !== null && Object.isFrozen(axis);
   r.axisKeys = axis ? Object.keys(axis).sort().join(",") : "";
+  // The product entry made the document's one handoff first: the preload's private() gives a later caller nothing.
+  r.privateSpent = axis && typeof axis.private === "function" ? String(axis.private()) : "no private";
   r.nodeGlobals = typeof require !== "undefined" || typeof process !== "undefined" || typeof module !== "undefined";
   r.openExternalScheme = JSON.stringify(await axis.openExternal("javascript:alert(1)"));
   r.openExternalFile = JSON.stringify(await axis.openExternal("file:///etc/passwd"));

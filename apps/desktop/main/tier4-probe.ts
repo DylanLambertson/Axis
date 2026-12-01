@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-// The tier-4 probe (smoke/tier4.test.mjs, OS-3.2b E1 and E2): with AXIS_DESKTOP_SMOKE=tier4 in an UNPACKAGED build, main drives the
-// app window's page through its own preload API only (`window.axis`): no main-side hook, no test anchor. It needs a real secret
+// The tier-4 probe (smoke/tier4.test.mjs, OS-3.2b E1 and E2): with AXIS_DESKTOP_SMOKE=tier4 in an UNPACKAGED probe app (the probe
+// page: smoke/probe-app.mjs), main drives the window's page through its own preload API only (`window.axis`, with the document's
+// own private port handoff, connect-probe.ts PROBE_PRIVATE): no main-side hook, no test anchor. It needs a real secret
 // service (the advisory keyring job): without one the anchor store refuses safeStorage's basic_text backend, the daemon runs
 // degraded and serves no tier 4, and the probe reports the backend so the test fails loudly instead of passing empty.
 //
@@ -11,20 +12,20 @@
 // - "close" (E1): main closes the window; the dialog is aborted and answered false; main then quits.
 // Main prints one line `AXIS_DESKTOP_TIER4 <json>`.
 
-import { HOLD_BRIDGE_CLOSE } from "./connect-probe.js";
+import { PROBE_PRIVATE } from "./connect-probe.js";
 
 export const TIER4_MARKER = "AXIS_DESKTOP_TIER4";
 
 /** Evaluated in the page: connect, hello with axis.messages, then one request; resolves its answer (or why there is none). */
 export const pageRequest = (nonce: string, method: string): string => `new Promise((res) => {
   const n = ${JSON.stringify(nonce)};
-  ${HOLD_BRIDGE_CLOSE}
-  const t = setTimeout(() => (release(undefined), res({ timeout: true })), 20000);
-  addEventListener("message", (e) => {
-    const d = e.data;
-    if (!d || d.channel !== "axis:connectResult" || !d.data || d.data.nonce !== n) return;
-    const port = e.ports[0];
-    release(port);
+  ${PROBE_PRIVATE}
+  const t = setTimeout(() => res({ timeout: true }), 20000);
+  answers.addEventListener("answer", function on(e) {
+    const d = e.detail;
+    if (d.channel !== "axis:connectResult" || !d.data || d.data.nonce !== n) return;
+    answers.removeEventListener("answer", on);
+    const port = d.ports[0];
     if (!port) { clearTimeout(t); res({ connect: d.data.error === undefined ? "no_port" : d.data.error }); return; }
     window.__axisTier4Port = port;
     port.onmessage = (m) => {

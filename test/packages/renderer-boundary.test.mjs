@@ -110,6 +110,8 @@ test("R1 and R4: no file but the one bridge reaches the preload global or a mess
     "the preload's axis global",
     "the global object aliased",
     "the global object used as a value",
+    "new MessageChannel",
+    "postMessage",
     'a "message" listener',
     'a "message" listener',
     "postMessage",
@@ -140,11 +142,12 @@ test("R3: the daemon layer's readers pass on free text only in the pinned fields
   assert.deepEqual([...all.checked].sort(), [...READER_CHECKED_FIELDS]);
 });
 
-test("OS-20 part 2 (OS-3.2b): only the bridge holds the daemon connection; it has one window listener and one port listener", () => {
+test("OS-20 part 2 (OS-3.2b, D3): only the bridge holds the daemon connection; no window listener, one listener on the private port and one on the daemon port", () => {
   const bridge = read(PORT_MODULES[0]);
-  assert.equal(bridge.match(/\bw\.addEventListener\("message"/g)?.length, 1, "one window message listener, for both result channels");
-  assert.equal(bridge.match(/\bport\.addEventListener\("message"/g)?.length, 1, "one listener on the daemon port");
+  assert.equal(bridge.match(/\bw\.addEventListener\(|\bwindow\.addEventListener\(/g), null, "no window listener: main's answers come on the private port only");
+  assert.equal(bridge.match(/\bport\.addEventListener\("message"/g)?.length, 2, "one listener on the private port (handoff), one on the daemon port (wrapPort)");
   assert.equal(bridge.match(/addEventListener\("message"/g)?.length, 2);
+  assert.equal(bridge.match(/\bw\.postMessage\(/g)?.length, 1, "one window post: the handoff");
   // The connected client, the port client and the port: named in the shell's renderer only by the bridge (shell-core defines
   // them). The app gets the reconnecting client from the bridge as an IAxisDaemonClient; modules reach it only through the
   // host's per-module pair check. A name check, not a type check: a computed namespace access (`ns["Axis" + "..."]`) would get
@@ -153,6 +156,6 @@ test("OS-20 part 2 (OS-3.2b): only the bridge holds the daemon connection; it ha
   const outside = FILES.filter((f) => !f.startsWith("packages/shell-core/src/") && f !== PORT_MODULES[0] && NAMES.test(read(f)));
   assert.deepEqual(outside, []);
   assert.ok(NAMES.test(bridge), "the bridge does name them (the check is not vacuous)");
-  assert.match(bridge, /export function preloadDaemonClient\(\): IAxisDaemonClient \| undefined/, "the bridge's surface is the daemon client interface, not the port client");
+  assert.match(bridge, /export function preloadDaemonClient\(link: Link \| undefined\): IAxisDaemonClient \| undefined/, "the bridge's surface is the daemon client interface, not the port client");
   assert.deepEqual(FILES.filter((f) => /\bpreloadDaemonClient\b/.test(read(f))), ["apps/desktop/renderer/data/bridge.ts", "apps/desktop/renderer/main.tsx"]);
 });

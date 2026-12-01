@@ -1,12 +1,16 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-// Renderer entry: applies the colour tokens for the OS theme, sets the title from the brand module, installs the key
-// handling and mounts the frame.
+// Renderer entry: hands the preload its private port first (data/bridge.ts `handoff`: main's answers then never travel as window
+// messages), then applies the colour tokens for the OS theme, sets the title from the brand module, installs the key handling
+// and mounts the frame. The handoff MUST stay the first statement, before any module chunk can load, and this file's static
+// imports must add no window listener and import no module package (pinned: test/entry-handoff.test.mjs).
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { CommandRegistry, cssVariables, windowTitle, type ThemeKind } from "@axis/ui";
 import { App } from "./App.js";
-import { preloadDaemonClient, preloadProjectClient } from "./data/bridge.js";
+import { handoff, preloadDaemonClient, preloadProjectClient } from "./data/bridge.js";
 import { installKeyboard, platformOf } from "./frame/keyboard.js";
+
+const link = handoff();
 
 function applyTokens(theme: ThemeKind): void {
   const root = document.documentElement;
@@ -22,10 +26,10 @@ const platform = platformOf(navigator);
 const commands = new CommandRegistry(platform);
 installKeyboard(window, commands, platform);
 // The project actions go to main through the one bridge; each request's nonce is 16 random bytes.
-const projects = preloadProjectClient();
+const projects = preloadProjectClient(link);
 // The daemon connection (OS-3.2b): the reconnecting client over the port main brokers; the app hands it to its screens and
 // to the module host.
-const client = preloadDaemonClient();
+const client = preloadDaemonClient(link);
 
 /** Marks the page once React has committed the frame (the smoke test waits for it). */
 function Root() {

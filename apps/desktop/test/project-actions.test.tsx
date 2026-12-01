@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-// OS-9: the project actions in the renderer. The one bridge passes on only this page's own answers on the project channel;
+// OS-9: the project actions in the renderer. The one bridge passes on only the project answers on its private port;
 // Trust and Stop trusting are open-then-act, the second sent only on `opened`; nothing on screen changes ahead of the next
 // snapshot; the buttons follow the daemon's flag and are off while an action runs or the rows are stale.
 import { test } from "node:test";
@@ -9,63 +9,53 @@ import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AxisDaemonApi, AxisOwnProjectClient, AxisSnapshotLoader, homeViewOf, ownProjectSentence, screenStateOf, type IAxisSnapshot } from "@axis/shell-core";
 import { AxisFakeDaemonClient, AxisFakeProjectBridge, DEMO_SCENARIO } from "@axis/shell-core/testing";
-import { PROJECT_RESULT_CHANNEL, preloadProjectBridge } from "../renderer/data/bridge.js";
+import { handoff, preloadProjectBridge } from "../renderer/data/bridge.js";
+import { fakePage, fakePort, onPage } from "./fake-private-page.js";
 import { RouteScreen } from "../renderer/frame/Screens.js";
 import { HomeScreen, TrustAction } from "../renderer/home/HomeScreen.js";
 import { ProjectActions, announcementOf, knownProjects, runProjectAction, type IProjectActions } from "../renderer/projects/useProjectActions.js";
 
 const bytes = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 
-/** A page with a preload: records projectAction calls and delivers message events to the bridge's listener. */
-function fakePage() {
-  const calls: unknown[][] = [];
-  const listeners = new Set<(e: unknown) => void>();
-  const page: any = {
-    axis: { projectAction: (...a: unknown[]) => void calls.push(a) },
-    location: { origin: "axis-app://shell" },
-    addEventListener: (type: string, l: (e: unknown) => void) => type === "message" && listeners.add(l),
-    removeEventListener: (type: string, l: (e: unknown) => void) => type === "message" && listeners.delete(l),
-  };
-  const post = (event: unknown) => listeners.forEach((l) => l(event));
-  return { page, calls, post, listeners };
-}
-
-async function withWindow<T>(page: unknown, body: () => Promise<T> | T): Promise<T> {
-  const g = globalThis as { window?: unknown };
-  const before = g.window;
-  g.window = page;
-  try {
-    return await body();
-  } finally {
-    g.window = before;
-  }
-}
-
-test("the bridge: no preload, no bridge; requests go out as the preload's arguments; only this page's own answers pass", async () => {
-  await withWindow({ location: { origin: "axis-app://shell" } }, () => assert.equal(preloadProjectBridge(), undefined));
-  await withWindow({ axis: { get projectAction() { throw new Error("getter"); } }, location: { origin: "x" } }, () => assert.equal(preloadProjectBridge(), undefined, "an accessor is not run"));
-  const { page, calls, post, listeners } = fakePage();
-  await withWindow(page, async () => {
-    const bridge = preloadProjectBridge()!;
+test("the bridge: no preload, no bridge; requests go out as the preload's arguments; only the private port's project answers pass", async () => {
+  await onPage({ page: { location: { origin: "axis-app://shell" } } }, () => assert.equal(preloadProjectBridge(handoff()), undefined));
+  const f = fakePage();
+  await onPage(f, async () => {
+    const bridge = preloadProjectBridge(handoff())!;
     const client = new AxisOwnProjectClient(bridge, bytes);
     const pending = client.run("open", "proj-billing", new Set(["proj-billing"]));
-    assert.equal(calls.length, 1);
-    const [nonce, action, projectId] = calls[0] as [string, string, string];
-    assert.deepEqual([action, projectId, calls[0]!.length], ["open", "proj-billing", 3]);
+    assert.equal(f.projectCalls.length, 1);
+    const [nonce, action, projectId] = f.projectCalls[0] as [string, string, string];
+    assert.deepEqual([action, projectId, f.projectCalls[0]!.length], ["open", "proj-billing", 3]);
     const data = { nonce, outcome: "opened" };
-    const other = {};
-    post({ source: other, origin: "axis-app://shell", data: { channel: PROJECT_RESULT_CHANNEL, data } });
-    post({ source: page, origin: "https://evil.example", data: { channel: PROJECT_RESULT_CHANNEL, data } });
-    post({ source: page, origin: "axis-app://shell", data: { channel: "axis:connectResult", data } });
-    post({ source: page, origin: "axis-app://shell", data: { get channel() { throw new Error("x"); }, data } });
-    post({ source: page, origin: "axis-app://shell", data: null });
-    assert.equal(client.busy, true, "another window, another origin, another channel and an unreadable message settle nothing");
-    post({ source: page, origin: "axis-app://shell", data: { channel: PROJECT_RESULT_CHANNEL, data } });
+    const carried = fakePort();
+    f.post({ channel: "axis:connectResult", data }, [carried]);
+    f.post({ get channel() { throw new Error("x"); }, data });
+    f.post(null);
+    assert.equal(client.busy, true, "another channel and an unreadable message settle nothing");
+    assert.equal(carried.closed, 1, "a stray connect answer's port is closed");
+    const withPort = fakePort();
+    f.project(data, [withPort]);
+    assert.equal(withPort.closed, 1, "a project answer's port is closed");
     assert.deepEqual(await pending, { outcome: "opened" });
     void client.run("add");
-    assert.equal((calls[1] as unknown[]).length, 2, "add goes out without a project id");
+    assert.equal((f.projectCalls[1] as unknown[]).length, 2, "add goes out without a project id");
     client.dispose();
-    assert.equal(listeners.size, 0, "dispose removes the listener");
+    assert.equal(f.windowListeners, 0, "no window listener, ever");
+  });
+});
+
+test("a window that cannot connect answers every project action unavailable itself, and never asks main", async () => {
+  const f = fakePage({ private: () => undefined });
+  await onPage(f, async () => {
+    const link = handoff();
+    assert.equal(link?.kind, "cannot");
+    const client = new AxisOwnProjectClient(preloadProjectBridge(link)!, bytes);
+    assert.deepEqual(await client.run("add"), { outcome: "unavailable" });
+    assert.deepEqual(await client.run("open", "proj-billing", new Set(["proj-billing"])), { outcome: "unavailable" });
+    assert.deepEqual(f.projectCalls, [], "main is never asked");
+    assert.equal(f.windowPosts.length, 0);
+    client.dispose();
   });
 });
 

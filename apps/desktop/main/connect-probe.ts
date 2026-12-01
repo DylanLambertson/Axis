@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-// The connect probe (smoke/connect.test.mjs, OS-3.2): with AXIS_DESKTOP_SMOKE=connect in an UNPACKAGED build, main drives the
-// app window's page through its own preload API only (`window.axis`, from the page's main world): no main-side connect hook.
+// The connect probe (smoke/connect.test.mjs, OS-3.2): with AXIS_DESKTOP_SMOKE=connect in an UNPACKAGED probe app (a smoke
+// bundle whose renderer is the probe page: smoke/probe-app.mjs), main drives the window's page through its own preload API only
+// (`window.axis`, from the page's main world, with the document's own private port handoff): no main-side connect hook.
 // It connects and speaks the protocol's hello over the port; reloads the window while the OLD document asks to connect from its
 // pagehide (which must be dropped as a stale document); asks for a terminal port and a project action (both not available until
 // their tickets); crashes the renderer (which must end the epoch and send window.gone) and connects again from the new
@@ -9,44 +10,35 @@
 export const CONNECT_MARKER = "AXIS_DESKTOP_CONNECT";
 
 /**
- * Page code shared by the probes that take a raw connect port (this one and tier4-probe.ts): while the probe's own connect
- * waits, every MessagePort close in the page is held and counted (__axisBridgeClosed); `release(mine)` keeps the probe's port
- * and lets every other held close happen.
+ * Page code shared by the probes (this one, tier4-probe.ts, projects-probe.ts). They run on the probe page (smoke/probe-page.ts),
+ * which makes no handoff of its own: the first probe script in a document makes the document's one handoff, as the product
+ * entry does (the preload's one-shot `private()`, a MessageChannel, port2 posted to the window on `axis:private`), and keeps
+ * port1. Main's answers arrive on it only; each is re-dispatched as an `answer` event ({ channel, data, ports }) on
+ * `window.__axisAnswers`, which every probe script in the document listens on. A reload is a new document and a new handoff.
  */
-export const HOLD_BRIDGE_CLOSE = `if (window.__axisRealClose === undefined) {
-    const real = MessagePort.prototype.close;
-    window.__axisRealClose = real;
-    window.__axisHeld = new Set();
-    window.__axisBridgeClosed = 0;
-    MessagePort.prototype.close = function () {
-      if (window.__axisHold) { window.__axisHeld.add(this); window.__axisBridgeClosed++; return; }
-      return real.call(this);
-    };
+export const PROBE_PRIVATE = `if (window.__axisAnswers === undefined) {
+    const nonce = window.axis.private();
+    const channel = new MessageChannel();
+    const answers = new EventTarget();
+    channel.port1.onmessage = (e) => answers.dispatchEvent(new CustomEvent("answer", { detail: { channel: e.data && e.data.channel, data: e.data && e.data.data, ports: [...e.ports] } }));
+    window.postMessage({ channel: "axis:private", nonce }, window.location.origin, [channel.port2]);
+    window.__axisAnswers = answers;
   }
-  window.__axisHold = true;
-  const release = (mine) => {
-    window.__axisHold = false;
-    for (const p of window.__axisHeld) if (p !== mine) window.__axisRealClose.call(p);
-    window.__axisHeld.clear();
-  };`;
+  const answers = window.__axisAnswers;`;
 
 /**
- * Evaluated in the page's main world: one connect and the protocol's hello over the port it brings. The production page
- * connects by itself (OS-3.2b), and its bridge closes every connect port that is not its own (its listener runs first:
- * Electron 45 calls a window's listeners in the order they were added, capture or not, measured). The probe is another
- * script in the page: while its own connect waits it holds every MessagePort close (counting them in __axisBridgeClosed),
- * keeps its own port open, and lets every other held close happen. So the smoke also shows the bridge closing a port that
- * is not its own.
+ * Evaluated in the probe page's main world: one connect and the protocol's hello over the port it brings, read on the
+ * document's private port (PROBE_PRIVATE).
  */
 export const pageConnect = (nonce: string, keep = false): string => `new Promise((res) => {
   const n = ${JSON.stringify(nonce)};
-  ${HOLD_BRIDGE_CLOSE}
-  const t = setTimeout(() => (release(undefined), res({ timeout: true })), 15000);
-  addEventListener("message", (e) => {
-    const d = e.data;
-    if (!d || d.channel !== "axis:connectResult" || !d.data || d.data.nonce !== n) return;
-    const port = e.ports[0];
-    release(port);
+  ${PROBE_PRIVATE}
+  const t = setTimeout(() => res({ timeout: true }), 15000);
+  answers.addEventListener("answer", function on(e) {
+    const d = e.detail;
+    if (d.channel !== "axis:connectResult" || !d.data || d.data.nonce !== n) return;
+    answers.removeEventListener("answer", on);
+    const port = d.ports[0];
     if (!port) { clearTimeout(t); res({ error: d.data.error === undefined ? "no_port" : d.data.error }); return; }
     port.onmessage = (m) => {
       clearTimeout(t);
@@ -64,10 +56,11 @@ export const pageConnect = (nonce: string, keep = false): string => `new Promise
 /** Evaluated in the page: the terminal channel (closed until DC-3b) and a project status (OS-3b: an unbound window has no folder). */
 export const PAGE_CLOSED_CHANNELS = `new Promise((res) => {
   const got = {};
+  ${PROBE_PRIVATE}
   const t = setTimeout(() => res(got), 5000);
-  addEventListener("message", (e) => {
-    const d = e.data;
-    if (!d || !d.data) return;
+  answers.addEventListener("answer", (e) => {
+    const d = e.detail;
+    if (!d.data) return;
     if (d.channel === "axis:terminalPortResult" && d.data.nonce === "t1") got.terminalPort = d.data.error;
     if (d.channel === "axis:projectActionResult" && d.data.nonce === "p1") got.projectAction = d.data.outcome ?? d.data.error;
     if (got.terminalPort !== undefined && got.projectAction !== undefined) { clearTimeout(t); res(got); }
@@ -115,12 +108,9 @@ export async function runConnectProbe(deps: ConnectProbeDeps): Promise<Record<st
   };
   const loaded = (): Promise<void> => new Promise<void>((resolve) => void contents.once("did-finish-load", () => resolve()));
   r.daemonReady = await until(deps.daemonReady, 60_000);
-  // OS-3.2b: the production page connects by itself (on each load and each epoch end), and the daemon host limits connects per
-  // window (a burst of 5, then 1 every 6 s: daemon-host control/connect-limiter.ts). The page and this probe share the window,
-  // so the probe paces its own connects inside that budget instead of being closed unanswered.
+  // The daemon host limits connects per window (a burst of 5, then 1 every 6 s: daemon-host control/connect-limiter.ts): the
+  // probe paces its connects inside that budget instead of being closed unanswered. The probe page connects by nothing of its own.
   const pace = (): Promise<void> => wait(6_500);
-  await until(() => deps.events().some((e) => e["kind"] === "ipc" && e["event"] === "connected"), 30_000);
-  await pace();
   // Review S2: a navigation that starts and is abandoned before it commits. The live document keeps its page, its old-epoch
   // connection must be closed by the daemon (window.gone), and it connects again in the new epoch.
   r.kept = await contents.executeJavaScript(pageConnect("kept", true));
@@ -168,7 +158,6 @@ export async function runConnectProbe(deps: ConnectProbeDeps): Promise<Record<st
   await again;
   await pace();
   r.afterCrash = await contents.executeJavaScript(pageConnect("third"));
-  r.bridgeClosed = await contents.executeJavaScript(`window.__axisBridgeClosed`);
   await wait(300);
   r.events = deps.events();
   return r;

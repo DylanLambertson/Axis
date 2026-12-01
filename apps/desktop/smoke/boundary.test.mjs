@@ -65,7 +65,8 @@ test("the renderer has no network, no inline or eval script, no frames, no new w
     assert.equal(r.geolocation, "refused");
     // The one frozen global, its four functions, and no Node.
     assert.equal(r.axisFrozen, true);
-    assert.equal(r.axisKeys, "connect,openExternal,projectAction,terminalPort");
+    assert.equal(r.axisKeys, "connect,openExternal,private,projectAction,terminalPort");
+    assert.equal(r.privateSpent, "undefined", "the product entry took the one-shot handoff nonce before any other script could");
     assert.equal(r.nodeGlobals, false);
     // EL-5 in main, over IPC from the registered window.
     assert.deepEqual(JSON.parse(r.openExternalScheme), { ok: false, reason: "scheme" });

@@ -3,8 +3,8 @@ import { projectIdSchema } from "@axis/protocol";
 
 /**
  * The fixed preload contract (ADR 0011 Decision 2, "One preload, fixed and small"). The preload (`apps/desktop/preload`, second PR)
- * exposes exactly one frozen global, `PRELOAD_GLOBAL`, with exactly the functions in `PRELOAD_FUNCTIONS`, and each sends one fixed
- * channel of `IPC_CHANNELS`. There is no generic `ipcRenderer`, no channel argument and no `send`; ADR 0003 D7's "no new
+ * exposes exactly one frozen global, `PRELOAD_GLOBAL`, with exactly the functions in `PRELOAD_FUNCTIONS`; each but `private` sends one
+ * fixed channel of `IPC_CHANNELS`, and `private` sends nothing. There is no generic `ipcRenderer`, no channel argument and no `send`; ADR 0003 D7's "no new
  * `contextBridge` globals" becomes "exactly this one", pinned by a source test of the preload.
  *
  * Main parses every payload here before anything else looks at it (after the sender checks of window-registry.ts). A payload is
@@ -13,11 +13,23 @@ import { projectIdSchema } from "@axis/protocol";
  */
 
 export const PRELOAD_GLOBAL = "axis";
-export const PRELOAD_FUNCTIONS = Object.freeze(["connect", "projectAction", "terminalPort", "openExternal"] as const);
+export const PRELOAD_FUNCTIONS = Object.freeze(["connect", "projectAction", "terminalPort", "openExternal", "private"] as const);
 export type PreloadFunction = (typeof PRELOAD_FUNCTIONS)[number];
+/** The functions that send to main; `private` sends nothing (it hands the page its one-shot handoff nonce). */
+export type PreloadSendFunction = Exclude<PreloadFunction, "private">;
+
+/**
+ * The private port handoff (docs/design/renderer-lockdown.md): the renderer entry posts `{ channel: PRIVATE_CHANNEL, nonce }`
+ * to its own window with one port, the nonce `private()` gave it (16 random bytes, hex: `PRIVATE_NONCE`). Main's answers then
+ * travel only on that port; until it is adopted at most `PRIVATE_WAITING_MAX` wait, and the ports of any beyond are closed.
+ * The preload repeats these literals (it imports nothing but electron); test/preload-pin.test.mjs holds them equal.
+ */
+export const PRIVATE_CHANNEL = "axis:private";
+export const PRIVATE_NONCE = /^[0-9a-f]{32}$/;
+export const PRIVATE_WAITING_MAX = 8;
 
 /** Renderer to main. Each function sends only its own channel. */
-export const IPC_CHANNELS: Readonly<Record<PreloadFunction, string>> = Object.freeze({
+export const IPC_CHANNELS: Readonly<Record<PreloadSendFunction, string>> = Object.freeze({
   connect: "axis:connect",
   projectAction: "axis:projectAction",
   terminalPort: "axis:terminalPort",
