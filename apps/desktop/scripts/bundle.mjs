@@ -130,7 +130,7 @@ export async function bundle(out = join(appDir, "dist", "app"), { smoke = false,
     const defines = name === "pty" ? { define: { __AXIS_NATIVE_TERMINAL__: nativeTerminal ? "true" : "false", __AXIS_NATIVE_LIST__: JSON.stringify(nativeList(readManifest(manifestPath), `${platform}-${arch}`)) }, minifySyntax: true } : {};
     meta[`${name}Entry`] = (await build({ ...node, entryPoints: [join(appDir, dir, `${name}-entry.ts`)], outfile: join(out, `${name}-entry.cjs`), ...defines })).metafile;
   }
-  // `rendererEntry`: the bundle test's refused-name case, and the probe smokes' probe page (smoke/probe-app.mjs, a temporary app).
+  // `rendererEntry` is for the bundle test's refused-name case only.
   meta.renderer = (await build(rendererBuildOptions(join(out, "renderer"), rendererEntry ?? join(appDir, "renderer", dev ? "dev-main.tsx" : "main.tsx")))).metafile;
   const unservable = unservableRendererFiles(meta.renderer, join(out, "renderer"));
   if (unservable.length > 0) {
