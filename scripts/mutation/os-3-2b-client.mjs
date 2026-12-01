@@ -92,6 +92,9 @@ const M = [
   ["i", "I2 the leftover count never written at close", "            if (entry.pending > 0)", "            if (false)"],
   // OS-3.2b PR B: a due answer is forgotten only by its timer, and the connection's message budget.
   ["p", "P18 a due answer never forgotten", "this.#abandoned.set(id, this.#timers.set(() => this.#abandoned.delete(id), ", "this.#abandoned.set(id, this.#timers.set(() => undefined, "],
+  ["p", "P20 a due answer's timer kept", "                this.#timers.clear(this.#abandoned.get(answer.id));\n", ""],
+  ["p", "P21 the close keeps the due timers", "        for (const timer of this.#abandoned.values()) {\n            this.#timers.clear(timer);\n        }\n", ""],
+  ["p", "P22 the oldest due answer forgotten past 64", "this.#abandoned.set(id, this.#timers.set(() => this.#abandoned.delete(id), this.#welcome.maxTimeoutMs + AXIS_PORT_ANSWER_MARGIN_MS));", "this.#abandoned.set(id, this.#timers.set(() => this.#abandoned.delete(id), this.#welcome.maxTimeoutMs + AXIS_PORT_ANSWER_MARGIN_MS)); if (this.#abandoned.size > AXIS_PORT_MAX_PENDING) this.#abandoned.delete(this.#abandoned.keys().next().value);"],
   ["p", "P19 no connection message budget", "        if (!this.#budget.take(AXIS_MESSAGES_PER_CALL)) {", "        if (false) {"],
   ["q", "Q1 a clock going back refills", "        if (t > this.#last) {", "        if (t !== this.#last) {", "the refill is linear in time: a step back subtracts what the step forward to the same time adds back, so the tokens at any later time are the same; what the guard keeps is that a clock going back refills nothing, which holds either way"],
   ["q", "Q2 a refill past the burst", "this.#tokens = Math.min(this.burst, this.#tokens + ((t - this.#last) * this.perSecond) / 1000);", "this.#tokens = this.#tokens + ((t - this.#last) * this.perSecond) / 1000;"],

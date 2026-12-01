@@ -88,6 +88,7 @@ const M = [
   ["x", "X1 any field passes text", 'export const READER_TEXT_FIELDS = Object.freeze(["baseRef", "branch", "createdAt", "displayName", "endedAt", "name", "path", "startedAt", "targetSummary", "text"]);', 'export const READER_TEXT_FIELDS = Object.freeze(["baseRef", "branch", "createdAt", "displayName", "endedAt", "name", "path", "startedAt", "targetSummary", "text", "version"]);'],
   // OS-3.2b PR B: a module's message budget, and its slot freed once on an abort.
   ["s", "S30 no module message budget", "if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.take(AXIS_MESSAGES_PER_CALL)) {", "if (inFlight >= AXIS_MODULE_IN_FLIGHT) {"],
+  ["s", "S34 the budget spent on a call the cap refuses", "if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.take(AXIS_MESSAGES_PER_CALL)) {", "if (!budget.take(AXIS_MESSAGES_PER_CALL) || inFlight >= AXIS_MODULE_IN_FLIGHT) {"],
   ["s", "S31 the slot held after an abort", "            cancel.cancel();\n            release();\n", "            cancel.cancel();\n"],
   ["s", "S32 the slot freed twice", "            if (held) {", "            if (true) {"],
   ["s", "S33 the slot freed before the cancel ran", "            cancel.cancel();\n            release();\n", "            release();\n            cancel.cancel();\n"],

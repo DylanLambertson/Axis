@@ -179,6 +179,35 @@ suite('Axis module send (OS-14a)', () => {
 		c.dispose();
 	});
 
+	test('a call refused for the cap of 4 spends nothing of the module\'s budget', async () => {
+		const c = client();
+		const releases: (() => void)[] = [];
+		(c as { request: unknown }).request = () => new Promise(resolve => releases.push(() => resolve({ entries: [] })));
+		const send = createModuleSend(c, ALL, { now: () => 0 });
+		const go = () => send('axis.files/1', 'list', { target, path: '' }, signal());
+		const first = Array.from({ length: 4 }, go);
+		await Promise.resolve();
+		for (let i = 0; i < 30; i++) {
+			assert.deepStrictEqual(await go(), { ok: false, code: 'E_BACKPRESSURE' });
+		}
+		for (const r of releases.splice(0)) {
+			r();
+		}
+		await Promise.all(first);
+		let sent = 0;
+		for (let round = 0; round < 5; round++) {
+			const batch = Array.from({ length: 4 }, go);
+			await Promise.resolve();
+			sent += releases.length;
+			for (const r of releases.splice(0)) {
+				r();
+			}
+			await Promise.all(batch);
+		}
+		assert.strictEqual(sent, 16, 'the 30 refused calls took no tokens: 40 - 8 leaves 16 calls');
+		c.dispose();
+	});
+
 	test('an aborted signal cancels the call', async () => {
 		let token: { isCancellationRequested: boolean } | undefined;
 		const c = client();

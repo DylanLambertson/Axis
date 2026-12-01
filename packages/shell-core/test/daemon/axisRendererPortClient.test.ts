@@ -389,4 +389,45 @@ suite('Axis renderer port client (OS-3.2b)', () => {
 		await Promise.all(many);
 		assert.strictEqual(closes(), 0);
 	});
+
+	test('cancelling the waiting calls takes the due answers past 64: none forgotten, none counted; each due id\'s timer is cleared by its answer or the close', async () => {
+		const { client, deliver, closes, timers, clock } = await opened();
+		for (let i = 0; i < 60; i++) {
+			clock.t += 1000;
+			const ac = new AbortController();
+			const call = client.call('axis.projects', 'list', {}, { signal: ac.signal });
+			ac.abort();
+			await call.catch(() => undefined);
+		}
+		clock.t += 10_000;
+		const acs = Array.from({ length: 16 }, () => new AbortController());
+		const calls = acs.map(ac => client.call('axis.projects', 'list', {}, { signal: ac.signal }));
+		for (const ac of acs) {
+			ac.abort();
+		}
+		assert.deepStrictEqual(await Promise.all(calls.map(code)), new Array(16).fill('E_CANCELLED'), '16 calls waited while 60 answers were due');
+		assert.strictEqual(await code(client.call('axis.projects', 'list', {})), 'E_BACKPRESSURE', '76 answers due: busy');
+		assert.strictEqual(timers.size(), 76, 'one forgetting timer per due id, and none left for the settled calls');
+		for (let i = 1; i <= 76; i++) {
+			deliver({ v: 1, id: `c${i}`, ok: false, error: { code: 'E_CANCELLED' } });
+		}
+		assert.strictEqual(closes(), 0, 'all 76 expected');
+		assert.strictEqual(timers.size(), 0, 'each answer cleared its id\'s timer');
+		for (let i = 0; i < AXIS_PORT_MAX_DROPPED; i++) {
+			deliver({ v: 1, id: `c${i + 1}`, ok: true, result: {} });
+		}
+		assert.strictEqual(closes(), 0, 'a second answer for each counts: 64 is the cap, not past it');
+		deliver({ v: 1, id: 'c1', ok: true, result: {} });
+		assert.strictEqual(closes(), 1);
+		const other = await opened();
+		for (let i = 0; i < 3; i++) {
+			const ac = new AbortController();
+			const call = other.client.call('axis.projects', 'list', {}, { signal: ac.signal });
+			ac.abort();
+			await call.catch(() => undefined);
+		}
+		assert.strictEqual(other.timers.size(), 3);
+		other.client.close();
+		assert.strictEqual(other.timers.size(), 0, 'the close clears every due id\'s timer');
+	});
 });
