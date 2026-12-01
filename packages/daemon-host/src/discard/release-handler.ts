@@ -74,12 +74,15 @@ export function createReleaseHandler(deps: ReleaseHandlerDeps): Handler {
         // Called once, inside the intent's transaction, after the journal's refusals and the start row.
         consume: (op: string): boolean => {
           if (op !== operationId || typeof spend !== "function") return false;
+          let covered: { readonly method: string };
           try {
-            spend();
+            covered = spend();
           } catch (e) {
             refusedSpend = true;
             throw e;
           }
+          // What the spent approval covers: this method (its request digest bound the workspace and the operation).
+          if (covered.method !== "releaseBackup") return false;
           // Spent: if anything fails from here (the commit, the deletion), the key is kept outcome-unknown.
           context.effectPossible?.();
           return true;

@@ -27,7 +27,7 @@ export function releaseRig(r: HandlerRig) {
     return c.challengeId;
   };
   /** One release call as the pipeline makes it: the gate's deferred spend around the handler. */
-  const call = async (operationId: string, challengeId: string, o: { actor?: string; signal?: AbortSignal; afterSpend?: () => void } = {}): Promise<unknown> => {
+  const call = async (operationId: string, challengeId: string, o: { actor?: string; signal?: AbortSignal; afterSpend?: () => void; beforeSpend?: () => void } = {}): Promise<unknown> => {
     const input = { tier: 4, actor: "user", connectionId: CONN, contract: "axis.worktrees", contractVersion: 1, method: "releaseBackup", args: argsOf(operationId), identity: { clientKind: "desktop" } } as unknown as ApprovalInput;
     return executeDeferred(
       { manager, beforeSpend: () => ({ issuedAt: 4 }), forget: () => undefined, issuedTiers: new Set<string>(), toGateError: (e) => e as Error },
@@ -37,6 +37,7 @@ export function releaseRig(r: HandlerRig) {
       async (deferred) => {
         const base = r.context(o.signal, o.actor) as unknown as Record<string, unknown>;
         const spendApproval = () => {
+          o.beforeSpend?.();
           const covered = deferred.spend();
           o.afterSpend?.();
           return covered;

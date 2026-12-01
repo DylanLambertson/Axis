@@ -15,8 +15,8 @@ import { closed, discardError } from "./errors.js";
 import { removalActor } from "./removal-token.js";
 
 /**
- * The approval of ONE release call, given by DC-4f's tier-4 path (packages/challenge/src/manager.ts:114,
- * packages/daemon-host/src/gate/approvals.ts:269). Called at most once per call, inside the intent's transaction, with the
+ * The approval of ONE release call, given by DC-4f's tier-4 path (`ChallengeManager.prepare` and its spend,
+ * `executeDeferred` in packages/daemon-host/src/gate/approvals-deferred.ts). Called at most once per call, inside the intent's transaction, with the
  * operation it releases; anything but `true` (or a throw) refuses the call and records nothing.
  */
 export interface ReleaseApproval {

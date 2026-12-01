@@ -139,7 +139,8 @@ every refusal the journal can make, so a release that cannot proceed costs the u
   that answers `released: true` with no second intent (spec 10.3).
 - **The pipeline** (`daemon/src/approval.ts`): for the flagged method it calls the gate's `executeDeferred` instead of
   `execute`. The handler gets `ctx.spendApproval` (no `ctx.approved`), which marks the request spent only when called,
-  so a cancel before it still withdraws the approval. A handler that answers success without spending is `E_INTERNAL`.
+  so a cancel before it still withdraws the approval. A spend counts only once it RETURNED: a handler that answers
+  success without a spend that returned (none, or a refused one it swallowed) is `E_INTERNAL` (`approval_not_spent`).
   A replay from another connection spends its own approval at once and returns the stored reply, as on the gate's own
   path; the handler never runs again.
 - **The gate** (`gate/approvals-deferred.ts`): `execute`'s own checks before any spend, tier 4 only, then the manager's
@@ -148,12 +149,18 @@ every refusal the journal can make, so a release that cannot proceed costs the u
 - **The manager** (`challenge/src/spend.ts`): `prepare` runs exactly `consume`'s checks (and `consume` is now `prepare`,
   `spend`, the action, the completion: the state-machine table test pins the same answers and audit rows). A deferred
   `spend` re-reads the record: the same object, its generation unchanged since `prepare` (bumped on every change of
-  state, token or presence), CONFIRMED, for the same caller, request and challenge digests, its token unexpired.
+  state, token or presence), CONFIRMED, for the same caller, request and challenge digests, its token unexpired. It does
+  not recompute the CONTENT: neither stored digest can change between `prepare` and `spend`, so the content's own
+  check rests on the method's content lock, which the pipeline holds across `prepare`, the handler and the spend.
 - **The audit, atomically:** the challenge's audit sink writes to the journal's own database, so the `authorised` row is
   part of the release's intent transaction. A commit that fails after the spend rolls both back (nothing happened); the
   challenge stays CONSUMED (burned, the fail-safe side), and the gate writes the completion row with outcome `error`,
   which names the consumed challenge by its `ref`. A daemon killed between the spend and the commit leaves no release, no
   row, and its intact backup (a challenge never survives a restart).
+- **A spend REFUSED inside the intent** (the approval withdrawn, expired or used between `prepare` and the spend): the
+  manager's refusal row is written inside the intent's transaction, which then rolls back. So the gate writes a closing
+  `tier4.execute` row after the action, outcome `denied`, phase `spend_refused` with the reason, outside any
+  transaction, once. A refusal is therefore always in the audit.
 
 ## 8. How DC-4f attaches
 

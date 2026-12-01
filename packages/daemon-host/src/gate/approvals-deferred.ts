@@ -55,6 +55,7 @@ export async function executeDeferred<T>(
     );
   } catch (error) {
     handle.close();
+    handle.recordRefusal(); // a refused spend's row went down with the handler's transaction
     if (!handle.spent) throw error; // nothing was spent: the challenge stays confirmed for a retry
     spentNow();
     let failure: unknown;
@@ -66,7 +67,10 @@ export async function executeDeferred<T>(
     throw parts.toGateError(failure);
   }
   handle.close();
-  if (!handle.spent) return result; // the pipeline refuses an outcome that spent nothing
+  handle.recordRefusal();
+  // Nothing spent: no completion row. The pipeline refuses a success whose handler never spent (its own count of a spend
+  // that returned), so a handler that swallowed a refused spend is refused too.
+  if (!handle.spent) return result;
   spentNow();
   try {
     handle.succeeded();

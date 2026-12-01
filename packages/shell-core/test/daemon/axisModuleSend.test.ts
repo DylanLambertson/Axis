@@ -7,6 +7,7 @@ import { suite, test } from 'node:test';
 import { AxisDaemonCallError } from '../../src/daemon/axisDaemonClient.js';
 import { AXIS_FILES_TEXT_BYTES, readFilesList, readFilesRead, readFilesStat } from '../../src/daemon/axisFilesReplies.js';
 import { AXIS_MODULE_IN_FLIGHT, AXIS_MODULE_PAIRS, createModuleSend } from '../../src/daemon/axisModuleSend.js';
+import { AXIS_MODULE_MESSAGE_BURST, AXIS_MODULE_MESSAGES_PER_SECOND, AXIS_MODULES_MESSAGE_BURST, AXIS_MODULES_MESSAGES_PER_SECOND, AxisRateBudget, createModulesBudget } from '../../src/daemon/axisRateBudget.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../testing.js';
 import { FakeDaemonClient } from './axisDaemonFixtures.js';
 
@@ -104,6 +105,142 @@ suite('Axis module send (OS-14a)', () => {
 		release();
 		await pending;
 		assert.strictEqual(listeners.size, 0, 'the listener is removed');
+		c.dispose();
+	});
+
+	test('an abort frees its slot at once, after the cancel ran, and exactly once', async () => {
+		const c = client();
+		const calls: { token: { isCancellationRequested: boolean; onCancellationRequested(l: () => void): { dispose(): void } }; release(): void }[] = [];
+		const seen: string[] = [];
+		(c as { request: unknown }).request = (_c: never, _m: string, _p: object, token: (typeof calls)[number]['token']) =>
+			new Promise(resolve => calls.push({ token, release: () => resolve({ entries: [] }) }));
+		const send = createModuleSend(c, ALL);
+		const ctl = new AbortController();
+		const first = send('axis.files/1', 'list', { target, path: '' }, ctl.signal);
+		const rest = Array.from({ length: 3 }, () => send('axis.files/1', 'list', { target, path: '' }, signal()));
+		await Promise.resolve();
+		assert.strictEqual(calls.length, 4);
+		// While the cancel runs, the slot is still held: a call made from inside it is busy.
+		const sub = calls[0]!.token.onCancellationRequested(() => void send('axis.files/1', 'list', { target, path: '' }, signal()).then(r => seen.push(r.ok ? 'ok' : r.code)));
+		ctl.abort();
+		sub.dispose();
+		const fifth = send('axis.files/1', 'list', { target, path: '' }, signal());
+		await Promise.resolve();
+		assert.deepStrictEqual(seen, ['E_BACKPRESSURE'], 'held while the cancel ran');
+		assert.strictEqual(calls.length, 5, 'free right after the abort: a call in the same tick is sent');
+		calls[0]!.release();
+		await first;
+		assert.deepStrictEqual(await send('axis.files/1', 'list', { target, path: '' }, signal()), { ok: false, code: 'E_BACKPRESSURE' }, 'the settle of the aborted call frees nothing more');
+		for (const x of calls.slice(1)) {
+			x.release();
+		}
+		await Promise.all([...rest, fifth]);
+		c.dispose();
+	});
+
+	test('a module\'s budget: one per request, one more per cancel (into debt); a request/abort loop sends 15, then about 7.5 a second; all modules share 20 a second', async () => {
+		assert.deepStrictEqual([AXIS_MODULE_MESSAGES_PER_SECOND, AXIS_MODULE_MESSAGE_BURST, AXIS_MODULES_MESSAGES_PER_SECOND, AXIS_MODULES_MESSAGE_BURST], [15, 30, 20, 40]);
+		const c = client();
+		let requests = 0;
+		(c as { request: unknown }).request = (_c: never, _m: string, _p: object, t: { onCancellationRequested(l: () => void): { dispose(): void } }) =>
+			new Promise((_resolve, reject) => {
+				requests++;
+				const sub = t.onCancellationRequested(() => (sub.dispose(), reject(new AxisDaemonCallError('E_CANCELLED'))));
+			});
+		const clock = { t: 5_000 };
+		const now = () => clock.t;
+		const shared = createModulesBudget(now);
+		const looping = createModuleSend(c, ALL, { now, shared });
+		const other = createModuleSend(c, ALL, { now, shared });
+		const loop = async (send: typeof looping, n: number) => {
+			const before = requests;
+			for (let i = 0; i < n; i++) {
+				const ctl = new AbortController();
+				const p = send('axis.files/1', 'list', { target, path: '' }, ctl.signal);
+				ctl.abort();
+				await p;
+			}
+			return requests - before;
+		};
+		assert.strictEqual(await loop(looping, 30), 15, 'the burst: 30 messages, 15 requests with their cancels');
+		assert.strictEqual(await loop(other, 30), 5, 'the shared budget had 10 left: another module gets 5 calls, not its own 15');
+		clock.t += 1_000;
+		assert.strictEqual(await loop(looping, 30), 8, 'a second later: 15 tokens, 8 requests (the last cancel goes into debt)');
+		c.dispose();
+	});
+
+	test('the budget: a clock step back re-anchors (no credit, the normal refill after it); a cancel goes into debt, at most one burst', () => {
+		const clock = { t: 1_000 };
+		const b = new AxisRateBudget(10, 20, () => clock.t);
+		assert.ok(b.take(20) && !b.take(1));
+		clock.t -= 3_600_000;
+		assert.strictEqual(b.has(1), false, 'no credit for the step back');
+		clock.t += 500;
+		assert.ok(b.take(5) && !b.take(1), 'half a second after it: 5 tokens, not frozen for the hour');
+		b.charge(100);
+		clock.t += 2_000;
+		assert.strictEqual(b.has(1), false, 'debt is at most one burst: 20 owed, 20 refilled, none left');
+		clock.t += 100;
+		assert.ok(b.take(1));
+		clock.t += 60_000;
+		assert.ok(b.take(20) && !b.take(1), 'a long idle refills to the burst, not past it');
+		assert.strictEqual(typeof new AxisRateBudget(1, 1).has(1), 'boolean', 'the default clock is the monotonic performance.now');
+	});
+
+	test('a call that settled before its abort is charged no cancel', async () => {
+		const c = client();
+		const releases: (() => void)[] = [];
+		(c as { request: unknown }).request = () => new Promise(resolve => releases.push(() => resolve({ entries: [] })));
+		const own = new AxisRateBudget(1000, 1000, () => 0);
+		const send = createModuleSend(c, ALL, { now: () => 0, shared: own });
+		for (let i = 0; i < 10; i++) {
+			const ctl = new AbortController();
+			const p = send('axis.files/1', 'list', { target, path: '' }, ctl.signal);
+			await Promise.resolve();
+			releases.shift()?.();
+			await p;
+			ctl.abort();
+		}
+		let sent = 0;
+		for (let i = 0; i < 40; i++) {
+			const p = send('axis.files/1', 'list', { target, path: '' }, signal());
+			await Promise.resolve();
+			if (releases.length > 0) {
+				sent++;
+			}
+			releases.shift()?.();
+			await p;
+		}
+		assert.strictEqual(sent, 20, 'the module had 30, the 10 settled calls took 10 and no cancel: 20 left');
+		c.dispose();
+	});
+
+	test('a call refused for the cap of 4 spends nothing of the module\'s budget', async () => {
+		const c = client();
+		const releases: (() => void)[] = [];
+		(c as { request: unknown }).request = () => new Promise(resolve => releases.push(() => resolve({ entries: [] })));
+		const send = createModuleSend(c, ALL, { now: () => 0 });
+		const go = () => send('axis.files/1', 'list', { target, path: '' }, signal());
+		const first = Array.from({ length: 4 }, go);
+		await Promise.resolve();
+		for (let i = 0; i < 30; i++) {
+			assert.deepStrictEqual(await go(), { ok: false, code: 'E_BACKPRESSURE' });
+		}
+		for (const r of releases.splice(0)) {
+			r();
+		}
+		await Promise.all(first);
+		let sent = 0;
+		for (let round = 0; round < 10; round++) {
+			const batch = Array.from({ length: 4 }, go);
+			await Promise.resolve();
+			sent += releases.length;
+			for (const r of releases.splice(0)) {
+				r();
+			}
+			await Promise.all(batch);
+		}
+		assert.strictEqual(sent, 26, 'the 30 refused calls took no tokens: 30 - 4 leaves 26 calls');
 		c.dispose();
 	});
 

@@ -125,7 +125,7 @@ export interface RigOptions {
  * would), spend and succeed, spend and then fail (as a failed commit would), succeed without spending (a handler bug),
  * or spend twice.
  */
-export type DeferMode = "refuse" | "spend" | "spend-then-fail" | "no-spend" | "spend-twice" | "refuse-keep";
+export type DeferMode = "refuse" | "spend" | "spend-then-fail" | "no-spend" | "spend-twice" | "refuse-keep" | "swallow" | "keep-success";
 type ApprovalsDescribe = NonNullable<Parameters<typeof createApprovals>[0]["describe"]>;
 
 /** The attestation is "<actor>#<connection>#<window>" or "<actor>#<connection>#<window>#<window epoch>". */
@@ -198,7 +198,18 @@ export async function rig(options: RigOptions = {}) {
     const mode = deferModes.shift() ?? "spend";
     runs.push({ id: (p as { id: string }).id, approved: c.approved === undefined ? undefined : { ...c.approved }, payload: p });
     for (const g of gates.splice(0)) await g();
-    if (mode === "refuse-keep" && typeof c.spendApproval === "function") kept.push(c.spendApproval);
+    if ((mode === "refuse-keep" || mode === "keep-success") && typeof c.spendApproval === "function") kept.push(c.spendApproval);
+    if (mode === "keep-success") return { done: true }; // keeps the spend for later and answers success without spending
+    if (mode === "swallow") {
+      // The token expires before the spend, which is refused; the handler swallows the refusal and answers success.
+      clock.advance(31_000);
+      try {
+        c.spendApproval?.();
+      } catch (e) {
+        spends.push({ spent: false, error: String((e as { code?: unknown }).code) });
+      }
+      return { done: true };
+    }
     if (mode === "refuse" || mode === "refuse-keep") throw new DaemonError("E_CONFLICT", "refused", { reason: "busy" });
     if (mode === "no-spend") return { done: true };
     if (typeof c.spendApproval !== "function") throw new Error("no deferred spend");

@@ -65,8 +65,8 @@ caller allowed to release on `REMOVING` without a token; it is not reachable fro
 
 ## 4. Tier semantics and what the user is told
 
-The removal's tier-4 native confirmation (`packages/challenge/src/manager.ts:114`, `tier >= 4`;
-`packages/daemon-host/src/gate/approvals.ts:269`) is what authorises the erase of **all** of the workspace's backups.
+The removal's tier-4 native confirmation (`ChallengeManager.issue` in `packages/challenge/src/manager.ts`: `native = tier >= 4`;
+`createApprovals` `issue` in `packages/daemon-host/src/gate/approvals.ts`: the native step) is what authorises the erase of **all** of the workspace's backups.
 - **The text.** Main's remove dialog shows the daemon's summary line. When the workspace has backups, the line STARTS with
   "N discard backups will be permanently erased (M bytes)." (counts only, never a path), then the existing dirty counts;
   the rest is cut at its own end so the count is never cut (the line gets the summary's full 192 units). A resumed
@@ -154,12 +154,14 @@ DC-4c-3b checks only that a release with a token-style approval works for a `FIN
 The release (`packages/daemon-host/src/discard/release.ts`) takes its approval as `ReleaseApproval.consume(operationId)`:
 synchronous, called at most once per call, inside the intent's transaction, after the journal's own refusals and after the
 start row. DC-4f wires it under these rules:
-- **A synchronous spend in the transaction.** `ChallengeManager.consume` (`packages/challenge/src/manager.ts:114`) is
-  asynchronous and runs an action callback; wiring it as `manager.consume(..., () => releaseBackup(id, { consume: () =>
-  true }))` would spend the approval BEFORE the journal can refuse and put an always-true hook in production. DC-4f
-  provides a synchronous spend that runs inside the intent's transaction (`approvals.ts:269` checks the tier), or proves
-  that its shape keeps both properties: no approval spent for a call the journal refuses, and no hook true by default.
-- **No always-true hook outside tests.** A source pin refuses `consume: () => true` (and any constant-true hook) in shipped
+- **A synchronous spend in the transaction (done).** `ChallengeManager.consume` spends before its action runs, so the
+  release would lose an approval the journal then refuses. DC-4f's second part split it: `ChallengeManager.prepare` makes
+  every check and spends nothing; its handle's synchronous `spend()` runs inside the release's intent transaction, after
+  the journal's refusals and the start row (the gate's `executeDeferred`, for `releaseBackup` only, the
+  `approvalSpend: "in-handler"` flag; `discard-handler.md` section 7). A release the journal refuses spends nothing, and
+  no hook is true by default. The removal keeps the gate's own spend (section 4.2): its refusals come first, in its
+  content hook.
+- **No always-true hook outside tests (pinned).** A source pin refuses `consume: () => true` (and any constant-true hook) in shipped
   code; a test double is never reachable from production. The hook never re-enters the release (the release refuses
   re-entry: it starts only at the top level of the journal's handle).
 - **The workspace binding.** `releaseBackup(operationId, approval)` takes no workspace, so the handler checks that the

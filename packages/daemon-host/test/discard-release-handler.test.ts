@@ -187,3 +187,58 @@ test("the release runs inside the running registry, and refuses another workspac
   assert.equal(r.running.has(r.workspaceId), false, "and left after");
   await r.close();
 });
+
+test("a spend refused inside the intent: nothing recorded, the key left free, and a closing row for the refusal", { skip }, async () => {
+  const { r, op, rel } = await discarded();
+  const id = rel.approve(op);
+  const effects = r.effects.count;
+  // The token expires between prepare and the spend (inside the intent's transaction, which then rolls back).
+  assert.equal(await answer(rel.call(op, id, { beforeSpend: () => void (rel.clock.mono += 31_000) })), "E_CONFLICT");
+  assert.equal(r.effects.count, effects, "effectPossible is never called before the spend");
+  assert.equal(released(r, op), "none");
+  assert.deepEqual(releaseRows(r), []);
+  assert.deepEqual(rel.challengeRows().map((x) => `${x.outcome}:${String(x.phase)}`), ["denied:spend_refused"], "the in-transaction row rolled back; the closing row stays");
+  await r.close();
+});
+
+test("the release hook answers false when the call has no spend, and records nothing", { skip }, async () => {
+  const { r, op, rel } = await discarded();
+  const base = r.context() as unknown as Record<string, unknown>;
+  assert.equal(await answer(rel.handler(base as never, { id: r.workspaceId, operationId: op } as never)), "E_INTERNAL");
+  assert.equal(released(r, op), "none");
+  assert.deepEqual(releaseRows(r), []);
+  await r.close();
+});
+
+test("no shipped approval hook is constant true (a test double never reaches production)", async () => {
+  const { readdirSync, readFileSync, statSync } = await import("node:fs");
+  const { join, relative } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const root = fileURLToPath(new URL("../../..", import.meta.url));
+  const walk = (d: string): string[] => readdirSync(d).flatMap((n) => {
+    const p = join(d, n);
+    return statSync(p).isDirectory() ? walk(p) : p.endsWith(".ts") && !p.endsWith(".d.ts") ? [p] : [];
+  });
+  const shipped = readdirSync(root).flatMap((pkg) => {
+    const src = join(root, pkg, "src");
+    try {
+      return statSync(src).isDirectory() ? walk(src) : [];
+    } catch {
+      return [];
+    }
+  });
+  assert.ok(shipped.length > 100, "the packages' sources were found");
+  const constantTrue = /\bconsume\s*(?::\s*(?:async\s*)?\([^)]*\)\s*=>\s*\(?\s*true\b|\([^)]*\)\s*(?::\s*\w+\s*)?\{\s*return\s+true\s*;?\s*\})/;
+  assert.deepEqual(shipped.filter((f) => constantTrue.test(readFileSync(f, "utf8"))).map((f) => relative(root, f)), []);
+  assert.ok(constantTrue.test("{ consume: () => true }") && constantTrue.test("consume: async (op) => true") && constantTrue.test("consume(op) { return true; }"), "the pin matches the shapes it refuses");
+});
+
+test("the hook uses what the spend covers: an approval that covers another method releases nothing", { skip }, async () => {
+  const { r, op, rel } = await discarded();
+  const base = r.context() as unknown as Record<string, unknown>;
+  const other = () => ({ method: "remove", target: "workspace:x", requester: "user" });
+  assert.equal(await answer(rel.handler({ ...base, spendApproval: other } as never, { id: r.workspaceId, operationId: op } as never)), "E_INTERNAL");
+  assert.equal(released(r, op), "none");
+  assert.deepEqual(releaseRows(r), []);
+  await r.close();
+});
