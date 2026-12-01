@@ -19,10 +19,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { createRequire } from "node:module";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { appDir } from "../scripts/bundle.mjs";
+import { probeApp } from "./probe-app.mjs";
 
 const keyring = process.env.AXIS_SMOKE_KEYRING === "unlocked";
 const skip = process.platform !== "linux" ? "Linux-only" : keyring ? false : "needs an unlocked secret service (AXIS_SMOKE_KEYRING=unlocked): the keyring job";
+// The probe app: a smoke bundle whose renderer is the probe page (the probe makes the document's handoff itself).
+const app = skip ? undefined : await probeApp();
+test.after(() => app && rmSync(app, { recursive: true, force: true }));
 const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: "Axis Smoke", GIT_AUTHOR_EMAIL: "smoke@example.invalid", GIT_COMMITTER_NAME: "Axis Smoke", GIT_COMMITTER_EMAIL: "smoke@example.invalid", GIT_CONFIG_NOSYSTEM: "1" };
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" });
 
@@ -58,7 +61,7 @@ test("the project actions' tier-4 cases: untrusted no dialog, trusted reaches it
     const repos = { untrusted: repo(join(root, "repos", "untrusted")), trusted: repo(join(root, "repos", "trusted"), bare) };
     const env = { ...process.env, AXIS_DESKTOP_SMOKE: "projects", AXIS_DESKTOP_PROJECTS: JSON.stringify(repos), XDG_DATA_HOME: join(root, "data") };
     delete env.ELECTRON_RUN_AS_NODE;
-    const r = spawnSync(electron, [appDir, `--user-data-dir=${join(root, "profile")}`], { env, encoding: "utf8", timeout: 240_000 });
+    const r = spawnSync(electron, [app, `--user-data-dir=${join(root, "profile")}`], { env, encoding: "utf8", timeout: 240_000 });
     const line = r.stdout.split("\n").find((x) => x.startsWith("AXIS_DESKTOP_PROJECTS "));
     const out = `${r.stdout}\n${r.stderr}`.slice(-6000);
     assert.ok(line, `no probe report\n${out}`);

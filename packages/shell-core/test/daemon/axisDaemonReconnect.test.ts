@@ -252,7 +252,7 @@ suite('Axis renderer daemon client (PV-E0)', () => {
 	});
 
 	test('F2: main\'s stopped_<reason> is failed{reason} at once and it keeps retrying; any other refusal stays generic', async () => {
-		assert.deepStrictEqual(['stopped_lock_held', 'stopped_bad_config', 'stopped_degraded', 'stopped_crash_loop', 'stopped_pty_unavailable'].map(m => stoppedReason(new Error(m))), ['lock_held', 'bad_config', 'degraded', 'crash_loop', 'pty_unavailable']);
+		assert.deepStrictEqual(['stopped_lock_held', 'stopped_bad_config', 'stopped_degraded', 'stopped_crash_loop', 'stopped_pty_unavailable', 'stopped_cannot_connect'].map(m => stoppedReason(new Error(m))), ['lock_held', 'bad_config', 'degraded', 'crash_loop', 'pty_unavailable', 'cannot_connect']);
 		for (const other of [new Error('not_ready'), new Error('stopped_pty_required'), new Error('stopped_'), new Error('xstopped_crash_loop'), 'stopped_crash_loop', undefined, { message: 'stopped_crash_loop' }]) {
 			assert.strictEqual(stoppedReason(other), undefined, String(other));
 		}

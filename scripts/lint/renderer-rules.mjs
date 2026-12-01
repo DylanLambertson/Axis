@@ -4,7 +4,7 @@
 // runs every evasion the rules know and the negatives; scripts/mutation/renderer-rules.mjs
 // mutates the rules themselves. Every scan first requires the file to parse without errors.
 //
-//   R1 preload and ports (this file): only PORT_MODULES (the one bridge file) may reach the preload's
+//   R1 preload and ports (this file): only PORT_MODULES (the bridge and its import-free handoff module) may reach the preload's
 //      `axis` global or a message port. The page's global object is `window`, `globalThis`, `self`, `top`, `parent` or
 //      `frames` when no non-ambient binding of an enclosing scope declares that name, `win` always (the shell's name for a
 //      received window), any of these on it, and `.defaultView` or `.contentWindow` on any object (`.view` too, for reads).
@@ -54,7 +54,7 @@ export { READER_CHECKED_FIELDS, READER_TEXT_FIELDS, scanReaderFields } from "./r
  * The one file that may reach the preload global or a message port: the renderer's bridge (OS-9 created it for the project
  * actions; the connect path, OS-3.2b, extends it and adds no second entry).
  */
-export const PORT_MODULES = Object.freeze(["apps/desktop/renderer/data/bridge.ts"]);
+export const PORT_MODULES = Object.freeze(["apps/desktop/renderer/data/bridge.ts", "apps/desktop/renderer/data/handoff.ts"]);
 
 const PORT_KEYS = new Set(["postMessage", "onmessage", "onmessageerror"]);
 const MESSAGE_EVENTS = new Set(["message", "messageerror"]);

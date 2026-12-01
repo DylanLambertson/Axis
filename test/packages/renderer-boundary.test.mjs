@@ -83,8 +83,8 @@ test("daemon calls: the allow-list match is exact: a prefix, a longer name, anot
 });
 
 /** The files among `files` that import or re-export the bridge (any relative specifier resolving to it, with or without .js). */
-function bridgeImporters(files, text = read) {
-  const target = PORT_MODULES[0].replace(/\.ts$/, "");
+function bridgeImporters(files, text = read, module = PORT_MODULES[0]) {
+  const target = module.replace(/\.ts$/, "");
   return files.filter((f) => {
     const dir = f.split("/").slice(0, -1).join("/");
     return [...text(f).matchAll(/\b(?:import|export)\b[^;"']*?["']([^"']+)["']|import\(\s*["']([^"']+)["']/g)].some((m) => {
@@ -101,19 +101,25 @@ function bridgeImporters(files, text = read) {
 }
 
 test("R1 and R4: no file but the one bridge reaches the preload global or a message port; none reaches the network or a navigation", () => {
-  assert.deepEqual([...PORT_MODULES], ["apps/desktop/renderer/data/bridge.ts"], "exactly one bridge file: the connect path extends it, with review");
-  assert.ok(FILES.includes(PORT_MODULES[0]), "the bridge file exists and is walked");
+  assert.deepEqual([...PORT_MODULES], ["apps/desktop/renderer/data/bridge.ts", "apps/desktop/renderer/data/handoff.ts"], "exactly the bridge and its import-free handoff module (D3): another port file needs a review");
+  assert.ok(PORT_MODULES.every((f) => FILES.includes(f)), "both files exist and are walked");
+  assert.deepEqual(scanPortReach(PORT_MODULES[1], read(PORT_MODULES[1])).map((f) => f.replace(/^[^:]+:\d+: /, "")), [
+    "the preload's axis global",
+    "the global object aliased",
+    "the global object used as a value",
+    "new MessageChannel",
+    "postMessage",
+    'a "message" listener',
+  ], "the handoff's exact reach: the preload's nonce, one channel, one post, one listener on port1");
+  assert.deepEqual(scanSinks(PORT_MODULES[1], read(PORT_MODULES[1])), [], "the handoff is held to R2");
+  assert.deepEqual(bridgeImporters(FILES, read, PORT_MODULES[1]), ["apps/desktop/renderer/data/bridge.ts", "apps/desktop/renderer/main.tsx"], "only the entry (first) and the bridge import the handoff module");
   assert.notDeepEqual(scanPortReach(PORT_MODULES[0], read(PORT_MODULES[0])), [], "the bridge does reach the preload (so its exemption is not vacuous)");
   // The exemption is exact (OS-3.2b): what the bridge may do is this list, so a new reach (a second listener, another
   // global, a channel) fails here and needs a review.
   assert.deepEqual(scanPortReach(PORT_MODULES[0], read(PORT_MODULES[0])).map((f) => f.replace(/^[^:]+:\d+: /, "")), [
-    "the preload's axis global",
-    "the global object aliased",
-    "the global object used as a value",
-    'a "message" listener',
     'a "message" listener',
     "postMessage",
-  ]);
+  ], "the bridge's exact reach: the daemon port's listener and post, in wrapPort (the preload is read through the handoff module)");
   assert.deepEqual(scanSinks(PORT_MODULES[0], read(PORT_MODULES[0])), [], "the bridge is still held to R2");
   assert.deepEqual(bridgeImporters(FILES), ["apps/desktop/renderer/main.tsx"], "only the renderer entry imports the bridge: any other importer could send main a bare request");
   assert.deepEqual(bridgeImporters(["apps/desktop/renderer/App.tsx"], () => 'import { preloadProjectClient } from "./data/bridge.js";\n'), ["apps/desktop/renderer/App.tsx"], "the importer check sees an import");
@@ -140,19 +146,23 @@ test("R3: the daemon layer's readers pass on free text only in the pinned fields
   assert.deepEqual([...all.checked].sort(), [...READER_CHECKED_FIELDS]);
 });
 
-test("OS-20 part 2 (OS-3.2b): only the bridge holds the daemon connection; it has one window listener and one port listener", () => {
+test("OS-20 part 2 (OS-3.2b, D3): only the bridge holds the daemon connection; no window listener; one listener on the private port (the handoff module's) and one on the daemon port", () => {
   const bridge = read(PORT_MODULES[0]);
-  assert.equal(bridge.match(/\bw\.addEventListener\("message"/g)?.length, 1, "one window message listener, for both result channels");
-  assert.equal(bridge.match(/\bport\.addEventListener\("message"/g)?.length, 1, "one listener on the daemon port");
-  assert.equal(bridge.match(/addEventListener\("message"/g)?.length, 2);
+  const handoff = read(PORT_MODULES[1]);
+  for (const [name, text] of [["bridge", bridge], ["handoff", handoff]]) assert.equal(text.match(/\bw\.addEventListener\(|\bwindow\.addEventListener\(/g), null, `${name}: no window listener: main's answers come on the private port only`);
+  assert.equal(handoff.match(/\bport\.addEventListener\("message"/g)?.length, 1, "one listener on the private port (port1)");
+  assert.equal(bridge.match(/\bport\.addEventListener\("message"/g)?.length, 1, "one listener on the daemon port (wrapPort)");
+  assert.equal(handoff.match(/\bw\.postMessage\(/g)?.length, 1, "one window post: the handoff");
+  assert.equal(bridge.match(/\b(w|window)\.postMessage\(/g), null, "the bridge posts no window message");
   // The connected client, the port client and the port: named in the shell's renderer only by the bridge (shell-core defines
   // them). The app gets the reconnecting client from the bridge as an IAxisDaemonClient; modules reach it only through the
   // host's per-module pair check. A name check, not a type check: a computed namespace access (`ns["Axis" + "..."]`) would get
   // past it; R1 and review cover that, as for every source pin here.
   const NAMES = /\b(AxisRendererPortClient|AxisReconnectingDaemonClient|IAxisRendererPort|IAxisConnectedClient|connectOnce)\b/;
   const outside = FILES.filter((f) => !f.startsWith("packages/shell-core/src/") && f !== PORT_MODULES[0] && NAMES.test(read(f)));
+  assert.doesNotMatch(handoff, NAMES, "the handoff module holds no connection");
   assert.deepEqual(outside, []);
   assert.ok(NAMES.test(bridge), "the bridge does name them (the check is not vacuous)");
-  assert.match(bridge, /export function preloadDaemonClient\(\): IAxisDaemonClient \| undefined/, "the bridge's surface is the daemon client interface, not the port client");
+  assert.match(bridge, /export function preloadDaemonClient\(link: Link \| undefined\): IAxisDaemonClient \| undefined/, "the bridge's surface is the daemon client interface, not the port client");
   assert.deepEqual(FILES.filter((f) => /\bpreloadDaemonClient\b/.test(read(f))), ["apps/desktop/renderer/data/bridge.ts", "apps/desktop/renderer/main.tsx"]);
 });

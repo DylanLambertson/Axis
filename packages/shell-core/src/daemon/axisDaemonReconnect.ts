@@ -41,8 +41,11 @@ export const AXIS_SHELL_CONTRACTS: ReadonlyArray<{ readonly id: AxisReadContract
 	(['axis.projects', 'axis.worktrees', 'axis.cli-runs', 'axis.approvals', 'axis.agents', 'axis.runs', 'axis.attention', 'axis.audit', 'axis.files'] as const).map(id => Object.freeze({ id, versions: Object.freeze([1]) })),
 );
 
-/** Main's `stopped_<reason>` refusals (`CONNECT_REFUSALS` of @axis/daemon-host's connect broker; equal by test). */
-const STOPPED: ReadonlySet<string> = new Set<AxisDaemonFailureReason>(['lock_held', 'bad_config', 'degraded', 'crash_loop', 'pty_unavailable']);
+/**
+ * Main's `stopped_<reason>` refusals (`CONNECT_REFUSALS` of @axis/daemon-host's connect broker; equal by test), and the window's
+ * own `stopped_cannot_connect` (the preload never acknowledged the private port handoff; the bridge never passes it on from main).
+ */
+const STOPPED: ReadonlySet<string> = new Set<AxisDaemonFailureReason>(['lock_held', 'bad_config', 'degraded', 'crash_loop', 'pty_unavailable', 'cannot_connect']);
 
 /**
  * Main's refusal of a connect, read through a closed map (PV-E0 F2): `stopped_<reason>` names a supervisor that stopped for good.

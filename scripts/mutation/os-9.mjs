@@ -14,6 +14,7 @@ const A = `${root}/apps/desktop/dist/tsc`;
 const F = {
   c: `${C}/src/projects/axisOwnProjectActions.js`,
   b: `${A}/renderer/data/bridge.js`,
+  p: `${A}/renderer/data/handoff.js`,
   u: `${A}/renderer/projects/useProjectActions.js`,
   s: `${A}/renderer/frame/Screens.js`,
   h: `${A}/renderer/home/HomeScreen.js`,
@@ -24,6 +25,7 @@ const F = {
 const T = {
   c: [`${C}/test/projects/axisOwnProjectActions.test.js`],
   b: [`${A}/test/project-actions.test.js`],
+  p: [`${A}/test/project-actions.test.js`],
   u: [`${A}/test/project-actions.test.js`],
   s: [`${A}/test/project-actions.test.js`],
   h: [`${A}/test/project-actions.test.js`],
@@ -40,9 +42,10 @@ const M = [
   ["c", "C6 a project id on any outcome", "            if (!WITH_PROJECT.includes(o) || ", "            if ("],
   ["c", "C7 an accessor's value read", "    return d !== undefined && 'value' in d ? d.value : undefined;", "    return value[key];"],
   ["c", "C8 a short nonce", "this.randomBytes(16)", "this.randomBytes(8)"],
-  ["b", "B1 a message from another window passes", "if (event.source !== w || event.origin !== origin)", "if (event.origin !== origin)"],
-  ["b", "B2 a message from another origin passes", "if (event.source !== w || event.origin !== origin)", "if (event.source !== w)"],
-  ["b", "B3 any channel passes", "            if (channel === PROJECT_RESULT_CHANNEL)", "            if (true)"],
+  ["p", "B1 a connect answer taken as a project answer", "        if (name === PROJECT_RESULT_CHANNEL)", "            if (name === PROJECT_RESULT_CHANNEL || name === CONNECT_RESULT_CHANNEL)"],
+  ["b", "B2 a window that cannot connect asks main", "    if (routes === undefined || projectAction === undefined) {", "    if (false) {"],
+  ["b", "B4 a window that cannot connect answers other than unavailable", 'outcome: "unavailable" });', 'outcome: "opened" });'],
+  ["p", "B3 any channel passes", "        if (name === PROJECT_RESULT_CHANNEL)", "        if (true)"],
   ["u", "U1 trust sent whatever open answered", '    if (opened.outcome !== "opened")', "    if (false)"],
   ["h", "H1 the row button live while busy or stale", "disabled: actions.busy || stale,", "disabled: false,"],
   ["h", "H2 the row button's ask inverted", 'project.trusted ? "Stop trusting" : "Trust to run…"', 'project.trusted ? "Trust to run…" : "Stop trusting"'],
@@ -66,6 +69,6 @@ const M = [
   ["s", "S1 Add project live while busy", "    if (actions.busy)", "    if (false)"],
   ["r", "R2 a computed key on document allowed", 'flag(n, "a computed key on document, navigator, location or ownerDocument");', "void 0;"],
   ["a", "A1 another file imports the bridge", 'import { announcementOf, useProjectActions } from "./projects/useProjectActions.js";', 'import { announcementOf, useProjectActions } from "./projects/useProjectActions.js";\nimport "./data/bridge.js";'],
-  ["r", "R1 a second bridge file", 'export const PORT_MODULES = Object.freeze(["apps/desktop/renderer/data/bridge.ts"]);', 'export const PORT_MODULES = Object.freeze(["apps/desktop/renderer/data/bridge.ts", "apps/desktop/renderer/App.tsx"]);'],
+  ["r", "R1 a third port file", 'export const PORT_MODULES = Object.freeze(["apps/desktop/renderer/data/bridge.ts", "apps/desktop/renderer/data/handoff.ts"]);', 'export const PORT_MODULES = Object.freeze(["apps/desktop/renderer/data/bridge.ts", "apps/desktop/renderer/data/handoff.ts", "apps/desktop/renderer/App.tsx"]);'],
 ];
 runMutants({ root, files: F, tests: T, mutants: M });

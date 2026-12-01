@@ -17,10 +17,13 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { appDir } from "../scripts/bundle.mjs";
+import { probeApp } from "./probe-app.mjs";
 
 const keyring = process.env.AXIS_SMOKE_KEYRING === "unlocked";
 const skip = process.platform !== "linux" ? "Linux-only" : keyring ? false : "needs an unlocked secret service (AXIS_SMOKE_KEYRING=unlocked): the keyring job";
+// The probe app: a smoke bundle whose renderer is the probe page (the probe makes the document's handoff itself).
+const app = skip ? undefined : await probeApp();
+test.after(() => app && rmSync(app, { recursive: true, force: true }));
 
 function run(variant) {
   const electron = createRequire(import.meta.url)("electron");
@@ -30,7 +33,7 @@ function run(variant) {
   try {
     const env = { ...process.env, AXIS_DESKTOP_SMOKE: "tier4", AXIS_DESKTOP_TIER4: variant, XDG_DATA_HOME: join(root, "data") };
     delete env.ELECTRON_RUN_AS_NODE;
-    const r = spawnSync(electron, [appDir, `--user-data-dir=${join(root, "profile")}`], { env, encoding: "utf8", timeout: 150_000 });
+    const r = spawnSync(electron, [app, `--user-data-dir=${join(root, "profile")}`], { env, encoding: "utf8", timeout: 150_000 });
     const line = (marker) => {
       const l = r.stdout.split("\n").find((x) => x.startsWith(`${marker} `));
       return l === undefined ? undefined : JSON.parse(l.slice(marker.length + 1));

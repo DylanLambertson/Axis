@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // The project actions' tier-4 probe (smoke/projects.test.mjs, OS-3b §8 and §9), built ONLY into the smoke bundle (smoke-modes.ts):
 // with AXIS_DESKTOP_SMOKE=projects in an unpackaged smoke build. It needs the keyring job (an unlocked secret service), like the
-// tier-4 probe, and drives the page through its own preload API only (`window.axis`).
+// tier-4 probe, and drives the probe page (smoke/probe-app.mjs) through its own preload API only (`window.axis`, with the
+// document's own private port handoff, connect-probe.ts PROBE_PRIVATE).
 //
 // The SCRIPTED DIALOG PORT replaces only the drawing: the folder picker, the project dialogs' and the native confirmation's
 // `showMessageBox`. The queue, the life and binding checks, main's realpath, the button mapping, the sender checks and the daemon
@@ -13,7 +14,7 @@
 // draws no dialog (an observation: its delivery is not proven here; the accept guard is pinned at unit level); (c) a push whose
 // confirmation was SPENT asks main's trust.check after the spend, main answers false once the epoch ended, and the gate refuses
 // the call E_CONFLICT untrusted. Main prints one line `AXIS_DESKTOP_PROJECTS <json>`.
-import { HOLD_BRIDGE_CLOSE } from "./connect-probe.js";
+import { PROBE_PRIVATE } from "./connect-probe.js";
 
 
 export const PROJECTS_MARKER = "AXIS_DESKTOP_PROJECTS";
@@ -77,28 +78,27 @@ export type ScriptedDialogs = ReturnType<typeof createScriptedDialogs>;
 
 /** Evaluated in the page: one project action, resolving its answer. */
 const pageAction = (nonce: string, action: string, projectId?: string): string => `new Promise((res) => {
+  ${PROBE_PRIVATE}
   const t = setTimeout(() => res({ timeout: true }), 30000);
-  addEventListener("message", function on(e) {
-    const d = e.data;
-    if (!d || d.channel !== "axis:projectActionResult" || !d.data || d.data.nonce !== ${JSON.stringify(nonce)}) return;
-    clearTimeout(t); removeEventListener("message", on); res(d.data);
+  answers.addEventListener("answer", function on(e) {
+    const d = e.detail;
+    if (d.channel !== "axis:projectActionResult" || !d.data || d.data.nonce !== ${JSON.stringify(nonce)}) return;
+    clearTimeout(t); answers.removeEventListener("answer", on); res(d.data);
   });
   window.axis.projectAction(${JSON.stringify(nonce)}, ${JSON.stringify(action)}${projectId === undefined ? "" : `, ${JSON.stringify(projectId)}`});
 })`;
 
 /** Evaluated in the page: connect once and keep the port as `window.__axisP`, with the contracts the probe calls. */
-// The production page connects by itself (OS-3.2b) and its bridge closes every connect port that is not its own; the probe
-// holds that close for its own port (HOLD_BRIDGE_CLOSE, connect-probe.ts).
+// Main's answers arrive on the document's private port (PROBE_PRIVATE, connect-probe.ts); the probe page has no bridge.
 const PAGE_CONNECT = `new Promise((res) => {
   const n = "pj-" + Math.random().toString(36).slice(2, 10);
-  ${HOLD_BRIDGE_CLOSE}
-  const t = setTimeout(() => (release(undefined), res({ timeout: true })), 20000);
-  addEventListener("message", function on(e) {
-    const d = e.data;
-    if (!d || d.channel !== "axis:connectResult" || !d.data || d.data.nonce !== n) return;
-    removeEventListener("message", on);
-    const port = e.ports[0];
-    release(port);
+  ${PROBE_PRIVATE}
+  const t = setTimeout(() => res({ timeout: true }), 20000);
+  answers.addEventListener("answer", function on(e) {
+    const d = e.detail;
+    if (d.channel !== "axis:connectResult" || !d.data || d.data.nonce !== n) return;
+    answers.removeEventListener("answer", on);
+    const port = d.ports[0];
     if (!port) { clearTimeout(t); res({ connect: d.data.error || "no_port" }); return; }
     window.__axisP = port; window.__axisWait = new Map();
     port.onmessage = (m) => {

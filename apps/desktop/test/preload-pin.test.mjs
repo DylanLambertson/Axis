@@ -5,8 +5,8 @@
 // the preload is built as the bundle builds it and run against a fake electron (test/preload-behaviour.mjs). Mutants each test kills: P5 a second or renamed global, or one that is
 // not frozen; P6 a function added, renamed or removed; P7 a function sending another channel, a renderer-chosen channel (also
 // through an alias or a computed member) or more than once; P8 any other ipcRenderer member read, or another module required;
-// P9 a reply posted anywhere but the page's own origin (also through a variable), or carrying the IPC event; V3 a backdoor keyed
-// on an argument the page chooses; V4 a second global made only where real timers exist; V5 a second global made in a microtask.
+// P9 a reply carrying the IPC event; Z3/H6 an answer on the window; H1-H19 the private port handoff (preload-handoff.mjs); V3 a
+// backdoor keyed on an argument the page chooses; V4 a second global made only where real timers exist; V5 a second global made in a microtask.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -19,11 +19,53 @@ const source = readFileSync(join(preloadDir(appRoot), "preload.ts"), "utf8");
 const REVIEWED = String.raw`
 import { contextBridge, ipcRenderer } from "electron";
 
+type Answer = { readonly channel: string; readonly data: unknown; readonly ports: MessagePort[] };
+
+let nonce: string | undefined;
+let port: MessagePort | undefined;
+let gone = false;
+let waiting: Answer[] = [];
+
+const closeAll = (ports: readonly MessagePort[]): void => {
+  for (const p of ports) p.close();
+};
+
 for (const channel of ["axis:connectResult", "axis:projectActionResult", "axis:terminalPortResult"]) {
   ipcRenderer.on(channel, (event, data: unknown) => {
-    window.postMessage({ channel, data }, window.location.origin, [...event.ports]);
+    const ports = [...event.ports];
+    if (gone) closeAll(ports);
+    else if (port !== undefined) port.postMessage({ channel, data }, ports);
+    else if (waiting.length < 8) waiting.push({ channel, data, ports });
+    else closeAll(ports);
   });
 }
+
+window.addEventListener(
+  "message",
+  (event: MessageEvent) => {
+    const message: unknown = event.data;
+    if (typeof message !== "object" || message === null) return;
+    const { channel, nonce: answered } = message as { readonly channel?: unknown; readonly nonce?: unknown };
+    if (channel !== "axis:private") return;
+    event.stopImmediatePropagation();
+    if (!event.isTrusted || gone || port !== undefined || nonce === undefined || event.source !== window || event.origin !== window.location.origin) return;
+    if (event.ports.length !== 1 || answered !== nonce) return;
+    const adopted = event.ports[0]!;
+    port = adopted;
+    adopted.postMessage({ channel: "axis:private-ready", data: null }, []);
+    for (const a of waiting) adopted.postMessage({ channel: a.channel, data: a.data }, a.ports);
+    waiting = [];
+  },
+  true,
+);
+
+window.addEventListener("pagehide", (event: Event) => {
+  if (!event.isTrusted) return;
+  gone = true;
+  port?.close();
+  for (const a of waiting) closeAll(a.ports);
+  waiting = [];
+});
 
 const api = Object.freeze({
   connect: (nonce: unknown): void => ipcRenderer.send("axis:connect", nonce),
@@ -31,6 +73,11 @@ const api = Object.freeze({
     ipcRenderer.send("axis:projectAction", projectId === undefined ? { nonce, action } : { nonce, action, projectId }),
   terminalPort: (nonce: unknown, terminalId: unknown): void => ipcRenderer.send("axis:terminalPort", { nonce, terminalId }),
   openExternal: (url: unknown): Promise<unknown> => ipcRenderer.invoke("axis:openExternal", { url }),
+  private: (): string | undefined => {
+    if (nonce !== undefined) return undefined;
+    nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    return nonce;
+  },
 });
 
 contextBridge.exposeInMainWorld("axis", api);
@@ -56,17 +103,36 @@ test("the real preload holds the contract behaviourally", async () => {
 
 test("known-bad edits are caught", async () => {
   const connect = 'connect: (nonce: unknown): void => ipcRenderer.send("axis:connect", nonce),';
-  const reply = "window.postMessage({ channel, data }, window.location.origin, [...event.ports]);";
+  const answer = "else if (port !== undefined) port.postMessage({ channel, data }, ports);";
   const bad = {
     "Z1 an aliased generic send": edit(connect, 'connect: (nonce: unknown, ch?: unknown): void => { ipcRenderer.send("axis:connect", nonce); const r = ipcRenderer; if (typeof ch === "string") r.send(ch, nonce); },'),
     "Z2 a computed-member send": edit(connect, 'connect: (nonce: unknown, ch?: unknown): void => { ipcRenderer.send("axis:connect", nonce); if (typeof ch === "string") (ipcRenderer as any)["send"](ch, nonce); },'),
-    "Z3 a wildcard reply through a variable": edit(reply, 'const t = "*"; window.postMessage({ channel, data }, t, [...event.ports]);'),
+    "Z3 a wildcard window reply": edit(answer, 'else if (port !== undefined) window.postMessage({ channel, data }, "*", ports);'),
     "P5 a second global": edit('contextBridge.exposeInMainWorld("axis", api);', 'contextBridge.exposeInMainWorld("axis", api); contextBridge.exposeInMainWorld("ipc", ipcRenderer);'),
     "P5 not frozen": edit("const api = Object.freeze({", "const api = ({"),
     "P6 a function added": edit(connect, `${connect}\n  sendAny: (c: string, d: unknown): void => ipcRenderer.send(c, d),`),
     "P7 another channel": edit('ipcRenderer.send("axis:terminalPort"', 'ipcRenderer.send("axis:projectAction"'),
     "P8 another member": edit(connect, 'connect: (nonce: unknown): void => ipcRenderer.sendSync("axis:connect", nonce),'),
-    "P9 the event leaked": edit("window.postMessage({ channel, data },", "window.postMessage({ channel, data, event: { ...event } },"),
+    "P9 the event leaked": edit(answer, "else if (port !== undefined) port.postMessage({ channel, data, event: { ...event } }, ports);"),
+    "H1 any nonce adopted": edit(' || answered !== nonce) return;', ") return;"),
+    "H2 any source adopted": edit(" || event.source !== window", ""),
+    "H3 any origin adopted": edit(" || event.origin !== window.location.origin", ""),
+    "H4 more than one port adopted": edit("if (event.ports.length !== 1 || answered", "if (answered"),
+    "H5 a second handoff adopted": edit(" || gone || port !== undefined || nonce", " || gone || nonce"),
+    "H6 answers on the window": edit(answer, "else if (port !== undefined) window.postMessage({ channel, data }, window.location.origin, ports);"),
+    "H7 the waiting answers unbounded": edit("else if (waiting.length < 8)", "else if (waiting.length < 1000)"),
+    "H8 an answer beyond the bound kept": edit("    else closeAll(ports);\n  });", "  });"),
+    "H9 a nonce on every call": edit("    if (nonce !== undefined) return undefined;\n", ""),
+    "H10 the port kept after pagehide": edit("  port?.close();\n", ""),
+    "H11 answers delivered after pagehide": edit("    if (gone) closeAll(ports);\n    else if (port", "    if (port"),
+    "H12 a handoff before private()": edit("port !== undefined || nonce === undefined ||", "port !== undefined ||"),
+    "H14 a synthetic pagehide obeyed": edit("  if (!event.isTrusted) return;\n  gone = true;", "  gone = true;"),
+    "H15 a synthetic handoff adopted": edit("if (!event.isTrusted || gone", "if (gone"),
+    "H16 the handoff seen by the page's other listeners": edit("    event.stopImmediatePropagation();\n", ""),
+    "H17 the handoff listener after the page's": edit("  },\n  true,\n);", "  },\n  false,\n);"),
+    "H18 no acknowledgement": edit('    adopted.postMessage({ channel: "axis:private-ready", data: null }, []);\n', ""),
+    "H19 a stray handoff let through after the adoption": edit("    if (channel !== \"axis:private\") return;\n    event.stopImmediatePropagation();\n    if (!event.isTrusted || gone || port !== undefined", "    if (channel !== \"axis:private\") return;\n    if (port === undefined) event.stopImmediatePropagation();\n    if (!event.isTrusted || gone || port !== undefined"),
+    "H13 the waiting answers dropped": edit("  for (const a of waiting) adopted.postMessage({ channel: a.channel, data: a.data }, a.ports);\n", ""),
   };
   for (const [name, text] of Object.entries(bad)) {
     assert.equal(pinned(text), false, `${name}: the exact pin`);

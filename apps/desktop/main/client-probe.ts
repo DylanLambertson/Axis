@@ -72,14 +72,15 @@ export async function runClientProbe(deps: ClientProbeDeps): Promise<Record<stri
     await contents.executeJavaScript(`location.hash = "#/m/files/pick"; true`);
     r.files = await until("the files start page read the daemon", (s) => /No projects yet\./.test(s.main), 15_000);
     // On a route (the URL now has a fragment): main still answers this page's project channel (the frame URL rule, OS-3.2b).
-    r.projectOnRoute = await contents.executeJavaScript(`new Promise((res) => {
-      const t = setTimeout(() => res("no_answer"), 5000);
-      addEventListener("message", (e) => {
-        const d = e.data;
-        if (d && d.channel === "axis:projectActionResult" && d.data && d.data.nonce === "route-probe-1") { clearTimeout(t); res(d.data.outcome ?? d.data.error); }
-      });
-      window.axis.projectAction("route-probe-1", "status");
-    })`);
+    // Main's answer goes on the page's private port, to the real bridge (no window message carries it: the private port
+    // delivery), so the probe reads main's own record of the request: answered (`project_action`), not dropped as bad_frame.
+    const beforeAction = deps.events().length;
+    await contents.executeJavaScript(`window.axis.projectAction("route-probe-1", "status"); true`);
+    const actionEvent = (): Record<string, unknown> | undefined => deps.events().slice(beforeAction).find((e) => e["kind"] === "ipc" && e["channel"] === "axis:projectAction");
+    const actionEnd = Date.now() + 5_000;
+    while (actionEvent() === undefined && Date.now() < actionEnd) await wait(100);
+    const ev = actionEvent();
+    r.projectOnRoute = ev === undefined ? "no_event" : ev["event"] === "project_action" ? "answered" : `${String(ev["event"])}:${String(ev["reason"])}`;
     r.urlOnRoute = await contents.executeJavaScript(`location.href`);
     // A reload: a new document connects again.
     const beforeReload = deps.events().length;

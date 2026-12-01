@@ -107,15 +107,23 @@ test("the ports: a window's modules share one message budget (20 a second, a bur
   const second = sampleModule();
   const reg = registerModules([sampleModule(), { ...second, manifest: { ...(second.manifest as Record<string, unknown>), id: "axis.second" } }], new Set(["axis.sample", "axis.second"]));
   const fake = new AxisFakeDaemonClient({ ...DEMO_SCENARIO, "axis.files/1 list": { entries: [] } }, { contracts: ["axis.projects", "axis.files"] });
-  const ports = modulePorts(reg, fake, new CommandRegistry("other"), () => {}, () => {});
+  // The budgets' clock is the test's: time moves only when the test moves it, however slow the machine is.
+  let t = 0;
+  const ports = modulePorts(reg, fake, new CommandRegistry("other"), () => {}, () => {}, () => t);
   const go = (id: string) => ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, id).then((r) => (r.ok ? "ok" : r.code));
-  const first: string[] = [];
-  for (let i = 0; i < 25; i++) first.push(await go("axis.sample"));
-  assert.deepEqual(first, new Array(25).fill("ok"));
-  const then: string[] = [];
-  for (let i = 0; i < 20; i++) then.push(await go("axis.second"));
+  const run = async (id: string, n: number) => {
+    const out: string[] = [];
+    for (let i = 0; i < n; i++) out.push(await go(id));
+    return out;
+  };
+  assert.deepEqual(await run("axis.sample", 25), new Array(25).fill("ok"));
+  const then = await run("axis.second", 20);
   assert.equal(then.filter((x) => x === "ok").length, 15, "the second module had only the shared budget's 15 left, not its own 30");
   assert.ok(then.slice(15).every((x) => x === "E_BACKPRESSURE"));
+  t += 1_000;
+  const later = await run("axis.second", 25);
+  assert.equal(later.filter((x) => x === "ok").length, 20, "a second later the shared budget refilled by 20, not the module's own 30");
+  assert.ok(later.slice(20).every((x) => x === "E_BACKPRESSURE"));
   fake.dispose();
 });
 

@@ -49,7 +49,7 @@ test("the production page's own client: connects, reads, reconnects after reload
     assert.match(r.home.main, /No projects yet/, "the home read the real daemon (an empty data directory)");
     assert.match(r.files.main, /No projects yet\./, "the files module read it through the module host");
     assert.equal(r.urlOnRoute, "axis-app://shell/index.html#/m/files/pick", "on a route: the URL carries the fragment");
-    assert.equal(r.projectOnRoute, "no_folder", `main answered the project channel from a route, not dropped as bad_frame${log}`);
+    assert.equal(r.projectOnRoute, "answered", `main answered the project channel from a route (on the page's private port), not dropped as bad_frame${log}`);
     assert.equal(r.afterReload.activity, "Connected", "a reload on that route connects again");
     assert.equal(r.goneAfterCrash, true, "main posted window.gone for the crashed renderer's epoch");
     assert.equal(r.afterCrash.activity, "Connected");
