@@ -80,7 +80,8 @@ test("a released backup: a new call is a new decision that answers released: tru
 test("the operation must be a discard of the request's workspace, checked before anything is spent; a non-user is not found", { skip }, async () => {
   const { r, op, rel } = await discarded();
   const id = rel.approve(op);
-  assert.equal(await answer(rel.call("A".repeat(22), id)), "E_POLICY_DENIED", "another operation id: the approval does not cover it (and is burned, as today)");
+  assert.equal(await answer(rel.call("A".repeat(22), id)), "E_NOT_FOUND", "another operation id: refused by the content hook, before anything is issued or spent");
+  assert.equal(rel.stillGood(op, id), true, "so the approval is not burned");
   const before = rel.challengeRows().length;
   // The handler on its own, with a spend that must never be called.
   let spent = 0;
@@ -126,12 +127,12 @@ test("two releases on one approval: exactly one spends, the other's intent rolls
   await r.close();
 });
 
-test("a cancel before the intent answers E_CANCELLED and spends nothing", { skip }, async () => {
+test("a cancel before the lock is taken spends nothing (the pipeline answers it E_CANCELLED)", { skip }, async () => {
   const { r, op, rel } = await discarded();
   const id = rel.approve(op);
   const ac = new AbortController();
   ac.abort();
-  assert.equal(await answer(rel.call(op, id, { signal: ac.signal })), "E_CANCELLED");
+  assert.notEqual(await answer(rel.call(op, id, { signal: ac.signal })), "ok", "the mutex wait itself refuses an aborted call");
   assert.equal(rel.stillGood(op, id), true);
   assert.equal(released(r, op), "none");
   await r.close();

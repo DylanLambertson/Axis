@@ -9,6 +9,7 @@ import type { Record_ } from "../src/types.js";
 import { CALLER, CHANGED, approve, code, internal, issue, run, setup } from "./helpers.js";
 
 type Setup = ReturnType<typeof setup>;
+
 /** The rows of a run, without what differs between two managers (the record's ref and the target hash are equal anyway). */
 const rows = (s: Setup): unknown[] => s.events.map((e) => ({ action: e.action, outcome: e.outcome, payload: { ...e.payload, ref: "-" } }));
 
@@ -208,27 +209,78 @@ test("a deferred spend refuses a record whose generation, caller, request or con
   assert.doesNotThrow(() => preparedSpend({ ...site({ ...base(), generation: 9 }), deferred: false }).spend());
 });
 
-test("every write of a record's state, token or presence bumps its generation (what a deferred spend relies on)", async () => {
-  const { readFileSync } = await import("node:fs");
-  const { fileURLToPath } = await import("node:url");
-  // The code without comments (a bump turned into a comment does not count).
-  const code = (f: string): string[] =>
-    readFileSync(fileURLToPath(new URL(`../../src/${f}`, import.meta.url)), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "").split("\n");
-  let writes = 0;
-  for (const f of ["manager.ts", "spend.ts", "types.ts", "quota.ts"]) { // tombstones.ts keeps its own map, of tombstones, not records
-    const lines = code(f);
-    const all = lines.join("\n");
-    // Only the plain forms are allowed, so each can be found: no bracket access, no Object.assign or defineProperty on a record.
-    assert.doesNotMatch(all, /\[\s*["'`](state|tokenExpiresAt|generation)["'`]\s*\]/, `${f}: a bracketed record field`);
-    assert.doesNotMatch(all, /Object\.(assign|defineProperty|defineProperties)\s*\(/, `${f}: a record written through Object`);
-    lines.forEach((line, i) => {
-      if (!/\.(state|tokenExpiresAt)\s*=(?!=)|#byRef\.delete\s*\(/.test(line)) return;
-      writes++;
-      const near = [lines[i - 3], lines[i - 2], lines[i - 1], lines[i + 1]].some((l) => l !== undefined && /\.generation\s*(\+\+|\+=\s*1\b)/.test(l));
-      assert.ok(near, `${f}:${i + 1} writes the record without a generation bump next to it: ${line.trim()}`);
-    });
-  }
-  assert.equal(writes, 7, `found ${writes} writes: a new write site must be listed here (and bump the generation)`);
+test("every state-changing path bumps the record's generation (a runtime proof through the test-only accessor)", async () => {
+  const { recordOf } = await import("../src/testing.js");
+  const WIN_CALLER = { actor: "user", windowId: "window-1" } as const;
+  /** Runs `change` on a fresh challenge brought to `from`, and answers whether its generation went up. */
+  const bumps = async (from: "pending" | "awaiting" | "confirmed", change: (s: ReturnType<typeof setup>, id: string, proof: string | null, digest: string) => unknown, tier: 3 | 4 = 4): Promise<boolean> => {
+    const s = setup({ ttl: 60_000 });
+    const i = issue(s.manager, { tier });
+    const id = i.challenge.challengeId;
+    if (from !== "pending") s.manager.resolve(WIN_CALLER, { challengeId: id, decision: "approve", digest: i.challenge.digest });
+    if (from === "confirmed" && i.nativeProof !== null) s.manager.confirmNative({ windowId: "window-1" }, { challengeId: id, proof: i.nativeProof, confirmed: true });
+    const view = recordOf(s.manager, id);
+    assert.ok(view !== undefined);
+    const before = view.generation;
+    try {
+      await change(s, id, i.nativeProof, i.challenge.digest);
+    } catch {
+      // a refusal still changes the state where it ends the challenge
+    }
+    return view.generation > before;
+  };
+  const paths: Array<[string, "pending" | "awaiting" | "confirmed", (s: ReturnType<typeof setup>, id: string, proof: string | null, digest: string) => unknown, (3 | 4)?]> = [
+    ["resolve approves (to AWAITING_NATIVE)", "pending", (s, id, _p, digest) => s.manager.resolve(WIN_CALLER, { challengeId: id, decision: "approve", digest })],
+    ["resolve approves a tier-3 challenge (confirm)", "pending", (s, id, _p, digest) => s.manager.resolve(WIN_CALLER, { challengeId: id, decision: "approve", digest }), 3],
+    ["resolve denies", "pending", (s, id, _p, digest) => s.manager.resolve(WIN_CALLER, { challengeId: id, decision: "deny", digest })],
+    ["resolve with another digest (burn)", "pending", (s, id) => s.manager.resolve(WIN_CALLER, { challengeId: id, decision: "approve", digest: "0".repeat(64) })],
+    ["native confirmation (confirm)", "awaiting", (s, id, proof) => s.manager.confirmNative({ windowId: "window-1" }, { challengeId: id, proof: String(proof), confirmed: true })],
+    ["native cancel (deny)", "awaiting", (s, id, proof) => s.manager.confirmNative({ windowId: "window-1" }, { challengeId: id, proof: String(proof), confirmed: false })],
+    ["native with a wrong proof (burn)", "awaiting", (s, id) => s.manager.confirmNative({ windowId: "window-1" }, { challengeId: id, proof: "x".repeat(43), confirmed: true })],
+    ["consume (spend)", "confirmed", (s, id) => s.manager.consume(id, CALLER, run, () => 1)],
+    ["prepare + spend", "confirmed", (s, id) => s.manager.prepare(id, CALLER, run).spend()],
+    ["consume of another request (burn)", "confirmed", (s, id) => s.manager.consume(id, CALLER, { ...run, method: "remove" }, () => 1)],
+    ["consume with changed content (burn)", "confirmed", (s, id) => s.manager.consume(id, CALLER, { ...run, currentContentDigest: CHANGED }, () => 1)],
+    ["prepare of a tier-3 challenge (burn)", "confirmed", (s, id) => s.manager.prepare(id, CALLER, run), 3],
+    ["the token expired at use", "confirmed", (s, id) => ((s.clock.t += 30_001), s.manager.consume(id, CALLER, run, () => 1))],
+    ["the token expired at the sweep", "confirmed", (s) => ((s.clock.t += 30_001), s.manager.outstanding())],
+    ["an open challenge expired at the sweep", "pending", (s) => ((s.clock.t += 60_001), s.manager.outstanding())],
+    ["withdraw (drop)", "pending", (s, id) => s.manager.withdraw(id, CALLER)],
+    ["withdraw of a confirmed one past its token", "confirmed", (s, id) => ((s.clock.t += 30_001), s.manager.withdraw(id, CALLER))],
+    ["the connection closed", "confirmed", (s) => s.manager.withdrawConnection("conn-1")],
+    ["the clock failed", "confirmed", (s) => {
+      const t = s.clock.t;
+      s.clock.t = Number.NaN;
+      try {
+        s.manager.outstanding();
+      } finally {
+        s.clock.t = t;
+      }
+    }],
+  ];
+  for (const [name, from, change, tier] of paths) assert.equal(await bumps(from, change, tier ?? 4), true, name);
+  // The sweep's drop of an ENDED record (two TTLs after its end) bumps too, though nothing can spend it any more.
+  const s = setup({ ttl: 60_000 });
+  const i = issue(s.manager);
+  s.manager.resolve(WIN_CALLER, { challengeId: i.challenge.challengeId, decision: "deny", digest: i.challenge.digest });
+  const view = recordOf(s.manager, i.challenge.challengeId);
+  const ended = view?.generation ?? -1;
+  s.clock.t += 120_001;
+  s.manager.outstanding();
+  assert.equal(recordOf(s.manager, i.challenge.challengeId), undefined, "dropped");
+  assert.ok((view?.generation ?? -1) > ended, "the drop bumped it");
+  // A read changes nothing: no bump without a state change.
+  const r = setup();
+  const k = issue(r.manager);
+  const kv = recordOf(r.manager, k.challenge.challengeId);
+  const g = kv?.generation;
+  r.manager.outstanding();
+  assert.equal(kv?.generation, g);
+});
+
+test("the test-only accessor is not part of the package's main entry", async () => {
+  const main = await import("../src/index.js");
+  for (const name of ["recordOf", "RECORDS", "generationOf"]) assert.equal(Object.hasOwn(main, name), false, name);
 });
 
 test("a completion only for a handle that spent, once: succeeded or failed without a spend, or failed twice, throw", () => {

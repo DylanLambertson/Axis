@@ -19,6 +19,7 @@ import {
   type ChallengeAuditSink,
 } from "./schemas.js";
 import { overQuota, type QuotaLimits } from "./quota.js";
+import { RECORDS } from "./internal.js";
 import { preparedSpend } from "./spend.js";
 import { Tombstones } from "./tombstones.js";
 import { limit, MAX_TTL, OPEN, type ChallengeManagerOptions, type ConfirmedAction, type PreparedSpend, type Record_, type ResolveResult, type State, type Subject, type WithdrawResult } from "./types.js";
@@ -48,6 +49,7 @@ export class ChallengeManager {
   readonly #tombs = new Tombstones();
 
   constructor(options: ChallengeManagerOptions) {
+    RECORDS.set(this, this.#byRef);
     this.#audit = options.audit;
     this.#now = options.now ?? Date.now;
     this.#clock = options.monotonic ?? (() => performance.now());
@@ -83,9 +85,8 @@ export class ChallengeManager {
   }
 
   /**
-   * Returns the renderer-visible challenge and nothing else, so serialising the
-   * result can never leak a secret. The native-confirmation proof is fetched
-   * separately with `takeNativeProof`.
+   * Returns the renderer-visible challenge and nothing else, so serialising the result can never leak a secret. The
+   * native-confirmation proof is fetched separately with `takeNativeProof`.
    */
   issue(input: z.input<typeof issueSchema>): Challenge {
     const parsed = issueSchema.safeParse(input);

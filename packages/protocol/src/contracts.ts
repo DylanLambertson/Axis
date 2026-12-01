@@ -196,17 +196,28 @@ export function lookupMethodIn(table: Table, contract: string, version: number, 
   const methods = Object.hasOwn(table, key) ? table[key] : undefined;
   if (methods === undefined || !Object.hasOwn(methods, method)) return undefined;
   const spec = methods[method];
-  if (spec === undefined || specProblem(spec) !== null) return undefined;
-  // Every field is a data property, so a frozen spec cannot change after the check; anything else is served as a frozen copy,
-  // the deferred-spend flag included (read as the data property `specProblem` just checked; anything else is refused).
-  if (Object.isFrozen(spec)) return spec;
-  const copy: Record<string, unknown> = { ...dataFields(spec) };
-  const flag = Object.getOwnPropertyDescriptor(spec, "approvalSpend");
-  if (flag !== undefined) {
-    if (!("value" in flag) || flag.value !== "in-handler") return undefined;
-    copy["approvalSpend"] = "in-handler";
+  if (spec === undefined) return undefined;
+  // A frozen spec cannot change after the check: it is served as it is.
+  if (Object.isFrozen(spec)) return specProblem(spec) === null ? spec : undefined;
+  // Anything else is read ONCE, every field as a data property (the deferred-spend flag included), and that one snapshot is
+  // both what is checked and what is served, frozen: no field is read twice, so nothing can answer differently in between.
+  const snap = snapshotOf(spec);
+  if (snap === null || specProblem(snap) !== null) return undefined;
+  return Object.freeze(snap) as unknown as MethodSpec;
+}
+
+/** One read of a spec's own fields (the six and `approvalSpend`), each a data property, or null. */
+function snapshotOf(spec: object): Record<string, unknown> | null {
+  const fields = dataFields(spec);
+  if (fields === null) return null;
+  try {
+    const flag = Object.getOwnPropertyDescriptor(spec, "approvalSpend");
+    if (flag === undefined) return { ...fields };
+    if (!("value" in flag)) return null;
+    return { ...fields, approvalSpend: flag.value };
+  } catch {
+    return null;
   }
-  return Object.freeze(copy as unknown as MethodSpec);
 }
 
 /** The method's spec, or undefined (the daemon answers E_METHOD_NOT_FOUND). */

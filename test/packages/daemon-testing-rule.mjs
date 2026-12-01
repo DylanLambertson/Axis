@@ -5,9 +5,17 @@
 // refused. Used by imports.test.mjs; mirrors the RESTRICTED_MODULES row for daemon/testing.ts in scripts/code-oss/stage-scan.mjs.
 
 export const DAEMON_TESTING = "@axis/daemon/testing";
+/** `@axis/challenge/testing` reads a manager's challenge records (DC-4f, the generation proof): tests only, too. */
+export const CHALLENGE_TESTING = "@axis/challenge/testing";
+const WHY = new Map([
+  [DAEMON_TESTING, "it marks identities as attested"],
+  [CHALLENGE_TESTING, "it reads the approval manager's private records"],
+]);
 
-/** A refusal when shipped code (`inSrc`) imports the test-only subpath; otherwise null. */
+/** A refusal when shipped code (`inSrc`) imports a test-only subpath; otherwise null. */
 export function daemonTestingVerdict(spec, inSrc) {
-  if (spec !== DAEMON_TESTING && !spec.startsWith(`${DAEMON_TESTING}/`)) return null;
-  return inSrc ? "only tests and test support may import @axis/daemon/testing (it marks identities as attested)" : null;
+  for (const [sub, why] of WHY) {
+    if (spec === sub || spec.startsWith(`${sub}/`)) return inSrc ? `only tests and test support may import ${sub} (${why})` : null;
+  }
+  return null;
 }
