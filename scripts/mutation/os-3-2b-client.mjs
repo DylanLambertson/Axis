@@ -41,12 +41,12 @@ const M = [
   ["p", "P6 a client-side code taken from the daemon", "typeof code === 'string' && code.startsWith('E_') ? code : undefined", "code"],
   // The port client: calls.
   ["p", "P7 an unselected contract sent", "        if (version === undefined) {\n            return Promise.reject(new AxisPortError('E_VERSION_UNSUPPORTED'));\n        }\n", ""],
-  ["p", "P8 no cap on waiting calls", "if (this.#waiting.size >= Math.min(AXIS_PORT_MAX_PENDING, this.#welcome.maxInFlight)) {", "if (false) {"],
+  ["p", "P8 no cap on waiting calls", "if (this.#waiting.size >= Math.min(AXIS_PORT_MAX_PENDING, this.#welcome.maxInFlight) || ", "if (false || "],
   ["p", "P9 no cancel sent on abort", "                    cancel();\n                    settle(new AxisPortError('E_CANCELLED'));", "                    settle(new AxisPortError('E_CANCELLED'));"],
   ["p", "P10 no timeout", "}, this.#welcome.maxTimeoutMs + AXIS_PORT_ANSWER_MARGIN_MS);", "}, 1e9);"],
   ["p", "P11 a call settled twice", "if (!this.#waiting.delete(id)) {", "if (!this.#waiting.delete(id) && false) {", "every path to settle first checks the waiting table (a duplicate answer is dropped in #receive, abort and the timer test #waiting.has), so a second settle is never reached; the guard is a second layer"],
-  ["p", "P13 a cancelled call's expected answer counted as dropped", "                this.#abandoned.add(id);\n", ""],
-  ["p", "P14 the expected answer taken more than once", "if (!this.#abandoned.delete(answer.id)) {", "if (!this.#abandoned.has(answer.id)) {"],
+  ["p", "P13 a cancelled call's expected answer counted as dropped", "                this.#abandoned.set(id, this.#timers.set(() => this.#abandoned.delete(id), this.#welcome.maxTimeoutMs + AXIS_PORT_ANSWER_MARGIN_MS));\n", ""],
+  ["p", "P14 the expected answer taken more than once", "                this.#abandoned.delete(answer.id);\n", ""],
   ["p", "P12 dropped frames never close the connection", "if (++this.#dropped > AXIS_PORT_MAX_DROPPED) {", "if (false) {"],
   // The reconnect core: a close before adoption.
   ["r", "R1 a dead connection adopted", "            if (closedEarly) {\n                releaseBound();\n                client.close();\n                this.failed();\n                return;\n            }\n", ""],
@@ -81,12 +81,17 @@ const M = [
   // The fold after review.
   ["p", "P15 strays never reset by a good answer", "        this.#dropped = 0; // a good answer: strays before it do not add up\n", ""],
   ["p", "P16 the welcome's maxInFlight ignored", "Math.min(AXIS_PORT_MAX_PENDING, this.#welcome.maxInFlight)", "AXIS_PORT_MAX_PENDING"],
-  ["p", "P17 the abandoned ids unbounded", "                    this.#abandoned.delete(this.#abandoned.values().next().value);\n", ""],
+  ["p", "P17 no cap on the answers still due", " || this.#abandoned.size >= AXIS_PORT_MAX_PENDING) {", ") {"],
   ["b", "B10 a refusal's ports left open", "            if (error !== undefined) {\n                closeAll(ports);", "            if (error !== undefined) {"],
   ["b", "B11 any length of reason passed on", "const REASON = /^[a-z_]{1,40}$/;", "const REASON = /^[a-z_]+$/;"],
   ["b", "B12 the attempt's timer left running after an answer", "            clearTimeout(timer);\n", ""],
   ["k", "K4 the rail hidden during the first connect", "const shown = useRef(true);", "const shown = useRef(false);"],
   ["m", "M7 the free bucket uncapped after idling", "b.free = Math.min(this.#freeBurst, b.free + Math.max(0, now - b.freeAt) / this.#freeRefillMs);", "b.free = b.free + Math.max(0, now - b.freeAt) / this.#freeRefillMs;"],
   ["i", "I2 the leftover count never written at close", "            if (entry.pending > 0)", "            if (false)"],
+  // OS-3.2b PR B: a due answer is forgotten only by its timer.
+  ["p", "P18 a due answer never forgotten", "this.#abandoned.set(id, this.#timers.set(() => this.#abandoned.delete(id), ", "this.#abandoned.set(id, this.#timers.set(() => undefined, "],
+  ["p", "P20 a due answer's timer kept", "                this.#timers.clear(this.#abandoned.get(answer.id));\n", ""],
+  ["p", "P21 the close keeps the due timers", "        for (const timer of this.#abandoned.values()) {\n            this.#timers.clear(timer);\n        }\n", ""],
+  ["p", "P22 the oldest due answer forgotten past 64", "this.#abandoned.set(id, this.#timers.set(() => this.#abandoned.delete(id), this.#welcome.maxTimeoutMs + AXIS_PORT_ANSWER_MARGIN_MS));", "this.#abandoned.set(id, this.#timers.set(() => this.#abandoned.delete(id), this.#welcome.maxTimeoutMs + AXIS_PORT_ANSWER_MARGIN_MS)); if (this.#abandoned.size > AXIS_PORT_MAX_PENDING) this.#abandoned.delete(this.#abandoned.keys().next().value);"],
 ];
 runMutants({ root, files: F, tests: T, mutants: M });

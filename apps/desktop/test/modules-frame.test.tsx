@@ -80,7 +80,7 @@ test("the ports: every module switched on (until OS-4), commands namespaced in t
   const commands = new CommandRegistry("other");
   const reports: unknown[] = [];
   const none = modulePorts(registration, undefined, commands, () => {}, (code, index) => reports.push([code, index]));
-  assert.deepEqual(await none.send("axis.files/1", "list", {}, new AbortController().signal, "axis.sample"), { ok: false, code: "E_UNAVAILABLE" }, "no client: E_UNAVAILABLE");
+  assert.deepEqual(await none.send("axis.files/1", "list", {}, new AbortController().signal, "axis.sample"), { ok: false, code: "unavailable" }, "no client: not connected (the client's own code, not the daemon's E_UNAVAILABLE)");
   const reg = none.registerCommand("axis.sample.reveal", "Reveal", undefined, () => {});
   assert.deepEqual(commands.list().map((c) => c.id), ["axis.sample.reveal"]);
   reg.dispose();
@@ -92,7 +92,23 @@ test("the ports: every module switched on (until OS-4), commands namespaced in t
   const ports = modulePorts(registration, fake, commands, () => {}, () => {});
   assert.deepEqual(await ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, "axis.sample"), { ok: true, value: { entries: [] } });
   assert.deepEqual(await ports.send("axis.projects/1", "list", {}, new AbortController().signal, "axis.sample"), { ok: false, code: "E_POLICY_DENIED" }, "in the core's table, not in this module's manifest");
-  assert.deepEqual(await ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, "axis.other"), { ok: false, code: "E_UNAVAILABLE" }, "an unknown module reaches nothing");
+  assert.deepEqual(await ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, "axis.other"), { ok: false, code: "unavailable" }, "an unknown module reaches nothing");
+  fake.dispose();
+});
+
+test("the ports: a window's modules share one message budget (20 a second, a burst of 40), besides each module's own 30", async () => {
+  const second = sampleModule();
+  const reg = registerModules([sampleModule(), { ...second, manifest: { ...(second.manifest as Record<string, unknown>), id: "axis.second" } }]);
+  const fake = new AxisFakeDaemonClient({ ...DEMO_SCENARIO, "axis.files/1 list": { entries: [] } }, { contracts: ["axis.projects", "axis.files"] });
+  const ports = modulePorts(reg, fake, new CommandRegistry("other"), () => {}, () => {});
+  const go = (id: string) => ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, id).then((r) => (r.ok ? "ok" : r.code));
+  const first: string[] = [];
+  for (let i = 0; i < 25; i++) first.push(await go("axis.sample"));
+  assert.deepEqual(first, new Array(25).fill("ok"));
+  const then: string[] = [];
+  for (let i = 0; i < 20; i++) then.push(await go("axis.second"));
+  assert.equal(then.filter((x) => x === "ok").length, 15, "the second module had only the shared budget's 15 left, not its own 30");
+  assert.ok(then.slice(15).every((x) => x === "E_BACKPRESSURE"));
   fake.dispose();
 });
 

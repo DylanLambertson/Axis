@@ -10,6 +10,7 @@ import { AXIS_FILES_MAX_ENTRIES, TreeController, parentOf, type Entry, type Tree
 interface Call {
   readonly method: string;
   readonly params: Record<string, unknown>;
+  readonly signal: AbortSignal | undefined;
   resolve(v: unknown): void;
   reject(e: unknown): void;
 }
@@ -19,10 +20,10 @@ function rig(maxEntries?: number) {
   const states: TreeState[] = [];
   const ctx = {
     daemon: {
-      request: (contract: string, method: string, params: object) =>
+      request: (contract: string, method: string, params: object, options?: { readonly signal?: AbortSignal }) =>
         new Promise((resolve, reject) => {
           assert.equal(contract, "axis.files/1");
-          calls.push({ method, params: params as Record<string, unknown>, resolve, reject });
+          calls.push({ method, params: params as Record<string, unknown>, signal: options?.signal, resolve, reject });
         }),
     },
   };
@@ -240,4 +241,30 @@ test("the trail of folder display names follows go, open and up; the file shown 
   tree.up();
   assert.deepEqual([last().path, last().trail], ["", []]);
   assert.equal(calls.filter((c) => c.method === "list").length, 6, "the root stays: up at the root sends nothing");
+});
+
+test("a call no longer wanted is cancelled: a new folder ends its list, page and read; a new file or a sensitive one ends the read; dispose ends all", async () => {
+  const { tree, calls } = rig();
+  const aborted = () => calls.map((c) => c.signal?.aborted);
+  tree.go("");
+  calls[0]!.resolve({ entries: [dir("a"), file("f1"), file("f2"), file("key", { sensitive: true })], nextCursor: "c1" });
+  await flush();
+  tree.more();
+  tree.open(file("f1"));
+  assert.deepEqual(calls.map((c) => c.method), ["list", "list", "read"]);
+  assert.ok(calls.every((c) => c.signal instanceof AbortSignal), "every call carries its signal");
+  assert.equal(calls[0]!.signal, calls[1]!.signal, "a folder's page shares its listing's signal");
+  tree.open(file("f2"));
+  assert.deepEqual(aborted(), [false, false, true, false], "the earlier read is cancelled, the folder's calls are not");
+  tree.open(file("key", { sensitive: true }));
+  assert.deepEqual(aborted(), [false, false, true, true], "a sensitive file ends the read in flight");
+  tree.open(file("f1"));
+  tree.go("a");
+  assert.deepEqual(aborted(), [true, true, true, true, true, false], "a new folder cancels the old folder's calls and the read");
+  tree.open(file("f2"));
+  tree.dispose();
+  assert.ok(aborted().every((a) => a === true), "dispose cancels everything in flight");
+  calls[5]!.reject(new DaemonError("E_CANCELLED"));
+  calls[6]!.reject(new DaemonError("E_CANCELLED"));
+  await flush();
 });

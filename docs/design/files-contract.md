@@ -311,8 +311,11 @@ descriptors have one owner, a fixed budget, and a settlement rule.
   (a workspace counts as its own project) holds at most **8** of them. A call over either limit refuses at once with
   `E_UNAVAILABLE` and opens nothing. The call's deadline or cancellation reaches admission as a signal: admission stops at
   its next step and refuses `E_UNAVAILABLE`. A system call already in flight cannot be interrupted, so its slot stays
-  charged until it returns; the per-project limit keeps one hung mount from taking every slot. So files holds at most 32 x 8 = 256 descriptors, whatever
-  the 16-per-connection and 64-connection limits allow.
+  charged until it returns; the per-project limit keeps one hung mount from taking every slot. So files holds at most
+  32 x 8 = 256 descriptors, whatever the 16-per-connection and 64-connection limits allow. The files module shows this
+  `E_UNAVAILABLE` (like any other from the daemon) as a neutral "not available right now, try again" sentence, true for
+  both causes; a distinct code for the budget would change an existing refusal, a new major version under ADR 0003 D2, not
+  an additive fix.
 - **No inheritance.** Node opens these descriptors close-on-exec. They are never passed as child stdio, and files runs no
   child process with them open. A test checks the flag in `/proc/self/fdinfo` and that an exec'd child does not inherit
   the anchor.
