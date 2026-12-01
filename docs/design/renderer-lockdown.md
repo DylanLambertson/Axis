@@ -129,6 +129,11 @@ The typed module rule (with the trust decision), then the private port delivery,
 main, then the freeze, then the per-module isolation ADR, then the shell's daemon-call rule. The daemon-call rule's premise
 ("only these places reach the client") holds only once the port is private and the prototypes are frozen.
 
+Module writes (`module-writes.md`) come after the private port delivery and the freeze, and need the freeze extended to the
+`Event` family, `Crypto`, `UserActivation` and `Navigator`, `IntersectionObserver`, `HTMLDialogElement`, `ShadowRoot` and
+`MutationObserver` (or each getter and method the write gate uses captured at boot). `axis.changes` stays out of the module
+table until then (`module-writes.md` Decision 8).
+
 ## Tests (for the freeze)
 
 - A unit test in the renderer package: after the freeze, an assignment to `Promise.prototype.then`, a `defineProperty` on
