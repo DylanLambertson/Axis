@@ -41,7 +41,7 @@ const M = [
   ["c", "C7 an accessor's value read", "    return d !== undefined && 'value' in d ? d.value : undefined;", "    return value[key];"],
   ["c", "C8 a short nonce", "this.randomBytes(16)", "this.randomBytes(8)"],
   ["b", "B1 a connect answer taken as a project answer", "            if (name === PROJECT_RESULT_CHANNEL)", "            if (name === PROJECT_RESULT_CHANNEL || name === CONNECT_RESULT_CHANNEL)"],
-  ["b", "B2 a window that cannot connect asks main", "    if (routes === undefined || projectAction === undefined) {", "    if (projectAction === undefined) {"],
+  ["b", "B2 a window that cannot connect asks main", "    if (routes === undefined || projectAction === undefined) {", "    if (false) {"],
   ["b", "B4 a window that cannot connect answers other than unavailable", 'outcome: "unavailable" });', 'outcome: "opened" });'],
   ["b", "B3 any channel passes", "            if (name === PROJECT_RESULT_CHANNEL)", "            if (true)"],
   ["u", "U1 trust sent whatever open answered", '    if (opened.outcome !== "opened")', "    if (false)"],
