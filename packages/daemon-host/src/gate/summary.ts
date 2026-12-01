@@ -24,3 +24,11 @@ export function nativeSummary(action: string, targetSummary: string, detail?: st
   if (prefix.length >= NATIVE_SUMMARY_MAX - 8) return shortenSummary(action, NATIVE_SUMMARY_MAX);
   return prefix + shortenSummary(safe, NATIVE_SUMMARY_MAX - prefix.length);
 }
+
+/**
+ * Methods whose native line is built only from values the daemon derived (counts and a workspace's display name), and so
+ * may take the rest of the summary (DC-4f): `remove`, whose first words are the discard backups' count, so a cut takes the
+ * branch part at the end and never the count.
+ */
+const WIDE_LINE: ReadonlySet<string> = new Set(["axis.worktrees/1.remove"]);
+export const detailWidth = (action: string): number | undefined => (WIDE_LINE.has(action) ? NATIVE_SUMMARY_MAX : undefined);

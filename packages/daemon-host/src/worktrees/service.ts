@@ -46,6 +46,22 @@ export interface WorktreesServiceDeps {
   readonly caseInsensitiveFs: boolean;
   /** Cap on the entries one reconcile keeps (default 1000); a test seam. */
   readonly maxReports?: number;
+  /**
+   * DC-4f: the counts `remove`'s content hook bound into the confirmation, handed over under the same project mutex the
+   * handler runs in; taken (and forgotten) by `remove`, which compares them with the journal again in the transaction that
+   * writes `REMOVING`.
+   */
+  readonly confirmedCounts?: { take(workspaceId: string): { readonly operations: number; readonly bytes: number } | undefined };
+  /**
+   * DC-4f: the erase of a removed workspace's discard backups (`discard/removal.ts`), run after git's removal under this
+   * call's mutex. Absent: nothing to erase (the discard methods are not composed).
+   */
+  readonly discardRemoval?: {
+    busy(workspaceId: string): boolean;
+    /** The workspace's discard backups now, by count and bytes (the journal's `retained`). */
+    counts(workspaceId: string): { readonly operations: number; readonly bytes: number };
+    erase(workspaceId: string, signal: AbortSignal): Promise<{ readonly done: boolean; readonly releasedCount: number; readonly prunedCount: number }>;
+  };
 }
 
 export interface WorktreesRuntime {
@@ -268,31 +284,52 @@ export function createWorktreesService(deps: WorktreesServiceDeps): WorktreesRun
         first.projectId,
         async () => {
           const ws = liveWorkspace(journal, req.id);
-          if (ws.state !== "FINALISED") throw worktreeFailure("E_CONFLICT", "not_finalised");
+          // FINALISED: a new removal. REMOVING: one that stopped (its budget, a failure after git's removal, a crash), resumed
+          // under this call's own tier-4 confirmation.
+          if (ws.state !== "FINALISED" && ws.state !== "REMOVING") throw worktreeFailure("E_CONFLICT", "not_finalised");
           assertNoActiveRun(journal, deps.runs, ws.id);
+          // A discard or restore still running in this workspace refuses the removal before anything changes.
+          if (deps.discardRemoval?.busy(ws.id) === true) throw worktreeFailure("E_CONFLICT", "operation_busy");
           await closeWorkspaceTerminals(deps.terminals, ws.id, ctx.signal);
-          const ref = await locator.locate(ws.id);
-          // Journal first: REMOVING is written (and audited by the transition record) before the repository changes.
-          journal.transitionWorkspace(ws.id, "REMOVING", { actor, reason: "REMOVE_REQUESTED", expectedFrom: "FINALISED" });
+          const ref = await locator.locate(ws.id).catch((e: unknown) => {
+            if (ws.state === "REMOVING") return undefined; // git's removal is done: only the erase is left
+            throw e;
+          });
+          // Journal first: REMOVING is written (and audited by the transition record) before the repository changes. In the
+          // same transaction, the discard backups are counted again against what the user confirmed (the content hook's
+          // own check is the first line; this one cannot be raced).
+          const confirmed = deps.confirmedCounts?.take(ws.id);
+          deps.transact(() => {
+            if (deps.discardRemoval !== undefined && confirmed !== undefined) {
+              const now = deps.discardRemoval.counts(ws.id);
+              if (now.operations !== confirmed.operations || now.bytes !== confirmed.bytes) throw worktreeFailure("E_CONFLICT", "backups_changed");
+            }
+            if (ws.state === "FINALISED") journal.transitionWorkspace(ws.id, "REMOVING", { actor, reason: "REMOVE_REQUESTED", expectedFrom: "FINALISED" });
+          });
           try {
             return await withLockRecord(ws.id, actor, async () => {
-              const done = await manager.remove({ path: ref.workTree, expectedWorktree: { path: ref.workTree, id: ws.id }, deleteBranch: req.deleteBranch === true, discardConfirmation: ctx.confirmation });
+              const done = ref === undefined ? undefined : await manager.remove({ path: ref.workTree, expectedWorktree: { path: ref.workTree, id: ws.id }, deleteBranch: req.deleteBranch === true, discardConfirmation: ctx.confirmation });
+              // AFTER git's removal (docs/design/discard-workspace-removal.md section 2): the discard backups, which a
+              // refused git removal therefore never loses. Its progress is committed as it goes; at its budget it stops.
+              const erased = deps.discardRemoval === undefined ? { done: true, releasedCount: 0, prunedCount: 0 } : await deps.discardRemoval.erase(ws.id, ctx.signal);
+              if (!erased.done) return { id: ws.id, state: "REMOVING" as const, reason: "removal_in_progress" as const };
               deps.transact(() => {
                 journal.transitionWorkspace(ws.id, "REMOVED", { actor, expectedFrom: "REMOVING" });
                 deps.audit.append({
                   actor, action: "worktree.remove", target: `workspace:${ws.id}`, outcome: "success",
                   payload: {
-                    workspaceId: ws.id, deleteBranch: done.branchDeleted, backupRef: done.backupRef, dirty: done.backupRef !== null,
-                    branchBackupRef: done.branchBackupRef, skippedLarge: done.skippedLarge.length, ignored: done.ignored.length,
-                    skippedUnsupported: done.skippedUnsupported.length,
+                    workspaceId: ws.id, deleteBranch: done?.branchDeleted ?? false, backupRef: done?.backupRef ?? null, dirty: (done?.backupRef ?? null) !== null,
+                    branchBackupRef: done?.branchBackupRef ?? null, skippedLarge: done?.skippedLarge.length ?? 0, ignored: done?.ignored.length ?? 0,
+                    skippedUnsupported: done?.skippedUnsupported.length ?? 0, releasedCount: erased.releasedCount, prunedCount: erased.prunedCount,
                   },
                 });
               });
-              return { id: ws.id, state: "CLEANED" as const, ...(done.backupRef === null ? {} : { backupRef: done.backupRef }) };
+              return { id: ws.id, state: "CLEANED" as const, ...(done === undefined || done.backupRef === null ? {} : { backupRef: done.backupRef }) };
             });
           } catch (e) {
-            // Refused or failed with the worktree still in place: back to where it started. If the directory is gone the
-            // removal may have half happened, so the row stays REMOVING for recovery and reconcile to report.
+            // Refused or failed with the worktree still in place: back to where it started (no backup was erased: the erase
+            // runs after git's removal). If the directory is gone the removal may have half happened, so the row stays
+            // REMOVING for the next remove, recovery and reconcile.
             const intact = await locator.locate(ws.id).then(() => true, () => false);
             if (intact) {
               try {

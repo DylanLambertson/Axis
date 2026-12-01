@@ -11,14 +11,16 @@ import { createApprovals, type Approvals, type ApprovalsDeps } from "./approvals
  * `worktreesCapability` runs inside the gate's approval action, AFTER the approval was spent, and binds the token to
  * what the user confirmed: the workspace named by `content.target`, the operation (the method) and the fingerprint
  * the content hook computed under the lock (`content.contentDigest`). The token lives 30 seconds on a monotonic
- * clock and the first `finalise` or `remove` that accepts it spends it. A call below tier 4 gets none (its approval had no native dialog). A method that discards nothing (anything
+ * clock and the first `finalise` or `remove` that accepts it spends it. `remove`'s content digest also covers the
+ * workspace's discard backups (DC-4f), so its token is bound to the dirty scan's own fingerprint, which the content hook
+ * recorded with that digest (`PreviewNotes`); an unknown one (evicted) mints no token, and a dirty removal then refuses. A call below tier 4 gets none (its approval had no native dialog). A method that discards nothing (anything
  * but `finalise` and `remove` of `axis.worktrees/1`) gets none, and a request whose `id` disagrees with its approved
  * target is refused (the action fails; the approval is already spent).
  */
 const TARGET = /^workspace:([A-Za-z0-9][A-Za-z0-9_-]{0,63})$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 
-export function worktreesCapability(input: ApprovalInput, content: ApprovalContent): unknown {
+export function worktreesCapability(input: ApprovalInput, content: ApprovalContent, fingerprint: string = content.contentDigest): unknown {
   if (input.contract !== "axis.worktrees" || input.contractVersion !== 1) return undefined;
   if (input.method !== "remove" && input.method !== "finalise") return undefined;
   // Only a challenge that had a NATIVE confirmation (tier 4 and above) may yield a token. A tier 3 challenge is approved
@@ -28,10 +30,10 @@ export function worktreesCapability(input: ApprovalInput, content: ApprovalConte
   const id = TARGET.exec(content.target)?.[1];
   const args = input.args;
   const named = typeof args === "object" && args !== null && !Array.isArray(args) ? args["id"] : undefined;
-  if (id === undefined || named !== id || !DIGEST.test(content.contentDigest)) {
+  if (id === undefined || named !== id || !DIGEST.test(content.contentDigest) || !DIGEST.test(fingerprint)) {
     throw new Error("the approved target does not match the request");
   }
-  return markDiscardConfirmed({ workspaceId: id, op: input.method, fingerprint: content.contentDigest });
+  return markDiscardConfirmed({ workspaceId: id, op: input.method, fingerprint });
 }
 
 const NOTES_MAX = 64;
@@ -42,16 +44,19 @@ const NOTES_MAX = 64;
  * only by the exact digest the challenge was issued with, so a stale note is never shown for different content.
  */
 export class PreviewNotes {
-  readonly #notes = new Map<string, string>();
+  readonly #notes = new Map<string, { readonly text: string; readonly fingerprint?: string }>();
 
-  record = (target: string, contentDigest: string, text: string): void => {
+  record = (target: string, contentDigest: string, text: string, fingerprint?: string): void => {
     const k = `${target}|${contentDigest}`;
     this.#notes.delete(k);
-    this.#notes.set(k, text);
+    this.#notes.set(k, fingerprint === undefined ? { text } : { text, fingerprint });
     if (this.#notes.size > NOTES_MAX) this.#notes.delete(this.#notes.keys().next().value as string);
   };
 
-  describe = (_input: ApprovalInput, content: ApprovalContent): string | undefined => this.#notes.get(`${content.target}|${content.contentDigest}`);
+  describe = (_input: ApprovalInput, content: ApprovalContent): string | undefined => this.#notes.get(`${content.target}|${content.contentDigest}`)?.text;
+
+  /** The dirty scan's fingerprint recorded with this digest, when it differs from the digest itself (remove's). */
+  fingerprint = (content: ApprovalContent): string | undefined => this.#notes.get(`${content.target}|${content.contentDigest}`)?.fingerprint;
 }
 
 export interface WorktreesApprovals extends Approvals {
@@ -71,7 +76,13 @@ export interface WorktreesApprovals extends Approvals {
  */
 export function createWorktreesApprovals(deps: Omit<ApprovalsDeps, "capability" | "describe">): WorktreesApprovals {
   const notes = new PreviewNotes();
-  const approvals = createApprovals({ ...deps, capability: worktreesCapability, describe: notes.describe });
+  const approvals = createApprovals({
+    ...deps,
+    // remove's digest covers more than the scan: its token needs the scan's own fingerprint, recorded with the digest.
+    // An unknown one (evicted) leaves the token bound to the digest, which no scan matches: a dirty removal then refuses.
+    capability: (input, content) => worktreesCapability(input, content, input.method === "remove" ? (notes.fingerprint(content) ?? content.contentDigest) : content.contentDigest),
+    describe: notes.describe,
+  });
   return Object.freeze({
     gate: approvals.gate,
     port: approvals.port,

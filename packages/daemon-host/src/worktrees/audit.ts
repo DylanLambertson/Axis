@@ -16,6 +16,9 @@ export const WORKTREE_PAYLOAD_ALLOWLIST: Readonly<Record<string, readonly string
     "skippedLarge",
     "ignored",
     "skippedUnsupported",
+    // DC-4f: what the removal's erase of the discard backups released and pruned (closed counts).
+    "releasedCount",
+    "prunedCount",
   ]),
   "worktree.restore": Object.freeze(["workspaceId", "runId", "fileCount", "backupRef"]),
 });

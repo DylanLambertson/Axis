@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
+import { createHash } from "node:crypto";
 import type { ApprovalContentHook } from "@axis/daemon";
 import type { Journal } from "@axis/journal";
 import type { RunsService } from "../ports/runs.js";
@@ -9,7 +10,7 @@ import type { ProjectMutex } from "./project-mutex.js";
 import type { ManagerShape } from "./shapes.js";
 
 export interface WorktreeHookDeps {
-  readonly journal: Pick<Journal, "getWorkspace" | "listRuns">;
+  readonly journal: Pick<Journal, "getWorkspace" | "listRuns"> & { readonly discardReads?: Pick<Journal["discardReads"], "retained"> };
   readonly runs: Pick<RunsService, "hasActiveRun">;
   readonly locator: WorktreeLocator;
   readonly manager: Pick<ManagerShape, "previewDiscard" | "assertNoDrift">;
@@ -21,7 +22,39 @@ export interface WorktreeHookDeps {
    * gate's `describe` callback shows it in the native dialog (`gate/worktrees-confirm.ts`). Display text only,
    * built from the branch the host named and counts, never from file names.
    */
-  readonly onPreview?: (target: string, contentDigest: string, text: string) => void;
+  readonly onPreview?: (target: string, contentDigest: string, text: string, fingerprint?: string) => void;
+  /** DC-4f: the counts bound into `remove`'s digest, handed to `remove` (`WorktreesServiceDeps.confirmedCounts`). */
+  readonly confirmCounts?: (workspaceId: string, counts: { readonly operations: number; readonly bytes: number }) => void;
+  /**
+   * DC-4f: a discard or restore of the workspace still running. `remove` refuses it here, before its approval is issued
+   * or spent (the gate spends before the handler runs), so the refusal costs the user nothing; `remove` checks again.
+   */
+  readonly discardBusy?: (workspaceId: string) => boolean;
+}
+
+/** The line's count of discard backups (DC-4f): first, so a cut line never loses it. Counts only. */
+export const backupsLine = (backups: number, bytes: number): string => `${backups} discard backups will be permanently erased (${bytes} bytes).`;
+
+/** The room the native summary leaves remove's line after its action prefix (`axis.worktrees/1.remove: `, 192 in all). */
+export const REMOVE_LINE_MAX = 192 - "axis.worktrees/1.remove: ".length;
+
+/**
+ * remove's line: the count whole, then the rest cut at ITS end to fit, so the summary (which cuts in the middle) never has
+ * to cut, and a cut can only ever take the branch part.
+ */
+export function removeLine(count: string, rest: string): string {
+  const room = REMOVE_LINE_MAX - count.length - 1;
+  if (room <= 1) return count;
+  return `${count} ${rest.length <= room ? rest : `${rest.slice(0, room - 1)}…`}`;
+}
+
+/**
+ * `remove`'s content digest (DC-4f): the dirty scan's fingerprint (or, with git's removal done, the removal in progress)
+ * AND the workspace's discard backups by count and bytes, so the manager's own content check at execute refuses a
+ * confirmation shown with other numbers.
+ */
+export function removeDigest(workspaceId: string, scan: string | "removing", backups: number, bytes: number): string {
+  return createHash("sha256").update(JSON.stringify({ workspaceId, scan, backups, bytes })).digest("hex");
 }
 
 /** What a workspace discard call would lose, as one short line of counts (no file names, nothing an agent wrote). */
@@ -49,6 +82,8 @@ export function createWorktreeContentHooks(deps: WorktreeHookDeps): { readonly f
   const check = (id: string, needs: "READY" | "FINALISED"): ReturnType<typeof liveWorkspace> => {
     const ws = liveWorkspace(deps.journal, id);
     if (deps.needsAttention(ws.id, needs === "READY" ? "finalise" : "remove")) throw worktreeFailure("E_UNAVAILABLE", "needs_attention");
+    // A removal that stopped (DC-4f) is resumed by a new `remove`, under its own confirmation.
+    if (needs === "FINALISED" && ws.state === "REMOVING") return ws;
     if (ws.state !== needs) throw worktreeFailure("E_CONFLICT", needs === "FINALISED" ? "not_finalised" : ws.state === "FINALISED" ? "already_finalised" : "not_ready");
     return ws;
   };
@@ -67,12 +102,31 @@ export function createWorktreeContentHooks(deps: WorktreeHookDeps): { readonly f
           async () => {
             const ws = check(id, needs);
             assertNoActiveRun(deps.journal, deps.runs, ws.id);
-            const ref = await deps.locator.locate(ws.id);
+            if (needs === "FINALISED" && deps.discardBusy?.(ws.id) === true) throw worktreeFailure("E_CONFLICT", "operation_busy");
+            const kept = needs === "FINALISED" ? deps.journal.discardReads?.retained(ws.id) : undefined;
+            // A removal whose git step is done (REMOVING, no worktree): only the backups are left to erase.
+            const ref = await deps.locator.locate(ws.id).catch((e: unknown) => {
+              if (ws.state === "REMOVING") return undefined;
+              throw e;
+            });
+            if (kept !== undefined) deps.confirmCounts?.(ws.id, kept);
+            if (ref === undefined) {
+              const digest = removeDigest(ws.id, "removing", kept?.operations ?? 0, kept?.bytes ?? 0);
+              deps.onPreview?.(target, digest, `Removal in progress: ${backupsLine(kept?.operations ?? 0, kept?.bytes ?? 0)}`);
+              return fn(digest);
+            }
             const expected = { path: ref.workTree, id: ws.id };
             await deps.manager.assertNoDrift(ref.workTree, expected);
             const scan = await deps.manager.previewDiscard(ref.workTree, expected);
-            deps.onPreview?.(target, scan.fingerprint, previewText(ws.branch, scan));
-            return fn(scan.fingerprint);
+            if (kept === undefined) {
+              deps.onPreview?.(target, scan.fingerprint, previewText(ws.branch, scan));
+              return fn(scan.fingerprint);
+            }
+            const digest = removeDigest(ws.id, scan.fingerprint, kept.operations, kept.bytes);
+            // The count first, and only when there are backups: a removal with none shows the line it always showed.
+            const line = kept.operations > 0 ? removeLine(backupsLine(kept.operations, kept.bytes), previewText(ws.branch, scan)) : previewText(ws.branch, scan);
+            deps.onPreview?.(target, digest, line, scan.fingerprint);
+            return fn(digest);
           },
           context.signal,
         ),

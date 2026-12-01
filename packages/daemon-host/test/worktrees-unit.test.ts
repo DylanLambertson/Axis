@@ -148,3 +148,23 @@ test("locator: unknown, removed, moved, symlinked and outside-the-root worktrees
   rmSync(dir);
   await assert.rejects(r.binding.locator.locate(id), (e: unknown) => e instanceof DaemonError && e.code === "E_NOT_FOUND");
 });
+
+test("remove's dialog line: the backups' count first and whole, the line within the summary, a cut only ever in the branch part", async () => {
+  const { nativeSummary, detailWidth, NATIVE_SUMMARY_MAX } = await import("../src/gate/summary.js");
+  const { backupsLine, removeLine } = await import("../src/worktrees/hooks.js");
+  const action = "axis.worktrees/1.remove";
+  const longest = `axis/${"w".repeat(40)}-abcdef`; // the longest branch a workspace gets (slug.ts: 40 + suffix)
+  const count = backupsLine(10_000, 10_000 * 16 * 1024 * 1024); // the history bound at the per-operation bound
+  // The literal the desktop's dialog test checks too (apps/desktop/test/native-dialog.test.ts).
+  const WORST = "axis.worktrees/1.remove: 10000 discard backups will be permanently erased (167772160000 bytes). axis/wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww-abcdef: 1000000 changed, 1000000 not backed up";
+  assert.equal(nativeSummary(action, "workspace:x", removeLine(count, `${longest}: 1000000 changed, 1000000 not backed up`), detailWidth(action)), WORST);
+  // Pathological counts: the rest is cut at its end, the count never.
+  for (const rest of [`${longest}: ${"9".repeat(60)} changed, ${"9".repeat(60)} not backed up`, "x".repeat(500)]) {
+    const s = nativeSummary(action, "workspace:x", removeLine(count, rest), detailWidth(action));
+    assert.ok(s.startsWith(`${action}: ${count} `), s);
+    assert.ok(s.length <= NATIVE_SUMMARY_MAX, String(s.length));
+    assert.ok(s.endsWith("…"), "the cut is at the end of the branch part");
+  }
+  // Every other method keeps the 80-unit detail.
+  assert.equal(detailWidth("axis.worktrees/1.finalise"), undefined);
+});

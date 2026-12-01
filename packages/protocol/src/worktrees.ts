@@ -196,11 +196,24 @@ export const removeRequestSchema = z.strictObject({
   /** Present on the retry after the user approved the challenge. */
   approval: challengeReferenceSchema.optional(),
 });
-export const removeResponseSchema = z.strictObject({
-  id: workspaceIdSchema,
-  state: z.literal("CLEANED"),
-  backupRef: z.string().max(256).optional(),
-});
+export const removeResponseSchema = z.discriminatedUnion("state", [
+  z.strictObject({
+    id: workspaceIdSchema,
+    state: z.literal("CLEANED"),
+    backupRef: z.string().max(256).optional(),
+  }),
+  /**
+   * DC-4f: the removal erases the workspace's discard backups after git's removal, and stops at its deadline with this
+   * closed answer when more remain. Not done and not a failure: the user runs `remove` again (a fresh tier-4
+   * confirmation) and it continues where it stopped. The text a client shows: "Removal in progress. Run it again to
+   * continue." It never carries `backupRef`.
+   */
+  z.strictObject({
+    id: workspaceIdSchema,
+    state: z.literal("REMOVING"),
+    reason: z.literal("removal_in_progress"),
+  }),
+]);
 
 // restoreFromRunBase (write, tier 2): policies section on diff review
 export const restoreFromRunBaseRequestSchema = z.strictObject({
