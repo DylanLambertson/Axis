@@ -102,6 +102,8 @@ const M = [
   ["pk", "P30 no retry on Busy", '|| tries >= PICK_RETRIES || !live())', '|| true || !live())'],
   ["pk", "P31 a retry on any error", 'if (!(error instanceof DaemonError) || error.code !== "E_BACKPRESSURE" || tries', 'if (!(error instanceof DaemonError) || tries'],
   ["pk", "P32 a closed page keeps asking", '|| tries >= PICK_RETRIES || !live())', '|| tries >= PICK_RETRIES)'],
+  ["pk", "P35 no total cap on asking again", " || now() + PICK_RETRY_MS > deadline)", ")"],
+  ["t", "T32 the Busy sentence changed", 'busy: "Busy right now. Try again in a moment.",', 'busy: "Busy: another list or file is still loading. Try again in a moment.",'],
   ["pk", "P33 no wait between retries", "            await wait(PICK_RETRY_MS);\n", ""],
   ["pk", "P34 a page closed during the wait asks again", "            if (!live())\n                throw error; // closed while it waited: ask nothing more\n", ""],
   ["t", "T30 the daemon's unavailable as not connected", '    if (code === "E_UNAVAILABLE")\n        return TEXT.unavailableNow;\n', ""],
