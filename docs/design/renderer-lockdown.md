@@ -1,6 +1,6 @@
 # Renderer lockdown: what a module shares with the shell's page
 
-Status: design note. The trust decision and the lint below are built; the private port delivery, the freeze and per-module
+Status: design note. The trust decision, the lint and the private port delivery below are built; the freeze and per-module
 isolation are not. Owner of the change: the shell renderer.
 
 ## Problem
@@ -18,11 +18,11 @@ with the shell in three ways:
 2. **The DOM prototypes are shared and writable.** The bridge calls `port.addEventListener(...)` and `port.postMessage(...)`
    on its daemon port (`bridge.ts`), so a module that wraps `MessagePort.prototype.postMessage` or
    `EventTarget.prototype.addEventListener` is called with `this` set to the shell's port.
-3. **The page's channels are shared.** The preload delivers the daemon port (on every connect and reconnect) and each
-   terminal's PTY port as a window `message` event (`apps/desktop/preload/preload.ts`,
-   `window.postMessage({ channel, data }, origin, [...event.ports])`). Every window `message` listener receives the same
-   `ports`. A module that names `addEventListener("message", ...)` or `onmessage` would receive the raw daemon port, below
-   its context and below `contract_not_allowed`, and every terminal port. React keeps its internals on the page's DOM nodes
+3. **The page's channels are shared.** Before the private port delivery (below, built), the preload delivered the daemon
+   port (on every connect and reconnect) and each terminal's PTY port as a window `message` event, and every window
+   `message` listener received the same `ports`: a module that named `addEventListener("message", ...)` or `onmessage`
+   would have received the raw daemon port, below its context and below `contract_not_allowed`, and every terminal port.
+   React keeps its internals on the page's DOM nodes
    (`__reactFiber$...`): from a node, `memoizedProps` gives every component's props, the module's own route props with its
    context among them. Storage, `document` listeners (every key typed in the shell) and the window's relatives
    (`top`, `parent`, `opener`) are shared too.
@@ -92,16 +92,42 @@ type and `.call`, and by enumerating it after a cast (`Object.entries(el as unkn
 whose `memoizedProps` hold every component's props). The closed list of DOM members, the DOM-cast refusal and the `.call`
 refusal close those routes in the lint. Each check still judges a value by its static type, and ownership by name is
 open-world, so the lint is not the boundary: a held DOM node is a path to the document, the window and React's internals,
-and until the private port delivery, the freeze and per-module realms land, a route the lint misses still reaches the
-prototypes, and through them the shell's port and client.
+and until the freeze and per-module realms land, a route the lint misses still reaches the prototypes, and through them the
+shell's port and client.
 
 ## The residual, and the structural fixes
 
-1. **Private port delivery (next).** The daemon and PTY ports must not travel as window `message` events in the shared
-   world. The shell entry creates a `MessageChannel` and hands one end to the preload through a one-shot, nonce-checked
-   first message before any module chunk can load; later ports travel only on that private channel. A real Electron smoke
-   shows that a window `message` listener registered by a module chunk never sees a port. This also protects the terminal's
-   PTY port, before the terminal is enabled.
+1. **Private port delivery (built).** Main's answers (the daemon port, each terminal's port, the project actions' outcomes)
+   never travel as window messages:
+   - the preload's fifth function, `private()`, returns a nonce (16 random bytes, hex) on its first call and nothing on any
+     later one; it sends nothing;
+   - the renderer entry's FIRST statement (`renderer/main.tsx`: `const link = handoff();`, in `renderer/data/bridge.ts`)
+     takes that nonce, makes a `MessageChannel`, and posts `{ channel: "axis:private", nonce }` to its own window with
+     port2. port1 never leaves `bridge.ts`;
+   - the preload's window listener, attached before any page script runs, adopts that port once: only from this window
+     and origin, only with exactly one port, only for its nonce; a second handoff is ignored;
+   - every answer then goes on that port with its ports. Until the port is adopted at most 8 answers wait; the ports of
+     any beyond are closed. `pagehide` closes the port and every waiting port, and nothing is delivered after it: a
+     reload is a new document, a new preload and a fresh handoff, and the old port is dead;
+   - fail closed: when the handoff cannot be made (no `private`, or it gives no well-formed nonce), the window cannot
+     connect, for good: the daemon client is down at once with the closed `cannot_connect` status (no retry, and
+     `axis.connect` is never called), and every project action is answered `unavailable` without asking main. `bridge.ts`
+     has no window `message` listener and posts no window message but the handoff: there is no fallback.
+
+   Pins: the entry's first statement (`apps/desktop/test/entry-handoff.test.mjs`); its static import graph, as the product
+   is built, adds no top-level listener, sets no top-level `onmessage`, starts no top-level dynamic import, holds no module
+   package's code but a manifest, and no unreviewed third-party package (`test/entry-graph.mjs`); the bridge's window
+   traffic (the same test); the preload's exact source and its behaviour, the handoff's refusals, the bound and `pagehide`
+   included (`test/preload-pin.test.mjs`, `test/preload-handoff.mjs`); and a real Electron smoke
+   (`smoke/private-port.test.mjs`) with the real preload, the product's web preferences and session: a hostile module-like
+   chunk's window listeners see no port and no answer, whether the chunk loads before the connect or evaluates while the
+   handoff and the answers are in flight; the same listeners do see a port posted on the window (the check is not vacuous);
+   a reload connects with a fresh nonce and the old document's port is closed. The probe smokes run on a probe page that
+   makes no handoff of its own (`smoke/probe-page.ts`, in their temporary apps only, never in the product or smoke bundle:
+   `test/probe-page-bundle.test.mjs`) and make the document's handoff themselves; the preload has no test branch.
+
+   What it does not do: a module that wraps a prototype the bridge then calls on its ports
+   (`MessagePort.prototype.addEventListener`, `postMessage`) still sees them. That is the freeze's job (below).
 2. **The freeze (after private delivery and the project actions).** The renderer entry freezes the intrinsics and the DOM
    prototypes before any module chunk can load:
    - `Object`, `Function`, `Array`, `Promise`, `RegExp`, `JSON`, `Reflect`, `Map`, `Set`, `WeakMap`, `WeakSet`, `Error` (and its
@@ -109,7 +135,19 @@ prototypes, and through them the shell's port and client.
      `Iterator`: each constructor, and its `prototype`;
    - the async and generator function prototypes and the iterator prototypes reached through them;
    - the DOM prototypes the shell's port and listeners use, in scope: `EventTarget`, `MessagePort`, `MessageEvent`,
-     `Node`, `Element`, `HTMLElement`, `Document` and `Window`'s, each `prototype` frozen.
+     `Node`, `Element`, `HTMLElement`, `Document` and `Window`'s, each `prototype` frozen;
+   - the event family, so a module cannot re-point a real trusted click or key (its `target`, `isTrusted` path) or forge a
+     user gesture: `Event`, `UIEvent`, `MouseEvent`, `KeyboardEvent` and `PointerEvent`'s prototypes, and
+     `UserActivation`'s;
+   - `Crypto` and `crypto` (`getRandomValues`, `randomUUID`), so a module cannot force a nonce or key to repeat;
+   - `IntersectionObserver`, `HTMLDialogElement` and `ShadowRoot`'s prototypes (what an approval surface relies on to be
+     seen and to hold focus).
+   Where a prototype cannot be frozen without breaking a library, the core captures the getters and methods it uses at boot
+   instead and calls only its captured copies.
+   The core's approval card and gate keep ALL their state in core closures, never in React state, refs or props: a module
+   can walk a DOM node's `__reactFiber$...` to the props and call the handlers directly, so a handler must not trust a
+   gesture object it is passed (a plain object is not a trusted gesture). And the core refuses a write (an approval, a
+   project action) at run time unless the lockdown is in place.
    Order: the freeze runs in the entry module after React, React DOM and the shell's own startup code have loaded (a
    library that patches a prototype at load would otherwise throw) and before the module table's first dynamic import. The
    change lists what React DOM sets on prototypes at load and checks that those stay frozen after it, with a test that every
@@ -125,8 +163,8 @@ Code from a string is closed at run time already: the renderer's content securit
 
 ## Order
 
-The typed module rule (with the trust decision), then the private port delivery, then the project actions through the real
-main, then the freeze, then the per-module isolation ADR, then the shell's daemon-call rule. The daemon-call rule's premise
+The typed module rule (with the trust decision), then the private port delivery (built), then the project actions through the
+real main, then the freeze, then the per-module isolation ADR, then the shell's daemon-call rule. The daemon-call rule's premise
 ("only these places reach the client") holds only once the port is private and the prototypes are frozen.
 
 ## Tests (for the freeze)
