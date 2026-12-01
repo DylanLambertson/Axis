@@ -331,4 +331,3 @@ test("the start page against an always-Busy daemon: exactly 1 + PICK_RETRIES ask
   assert.equal(got?.kind === "ready" ? got.rows.filter((r) => !Array.isArray(r.workspaces)).length : -1, 5, "past the cap each row is Busy at once, with its Try again");
   assert.equal(rowAsks, 5 + Math.floor(PICK_TOTAL_MS / PICK_RETRY_MS), "each row asked once, plus every wait the 10 s cap allows (33), then Busy at once");
 });
-
