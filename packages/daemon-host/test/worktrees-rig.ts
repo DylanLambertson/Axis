@@ -28,6 +28,7 @@ import {
 } from "../src/index.js";
 import { createWorktreesBindingForTest, type WorktreesTestSeams } from "../src/bindings/worktrees.js";
 import { discardStack, type DiscardStack } from "./worktrees-discard-rig.js";
+import { composeForRig, type ComposedServed } from "./worktrees-composed-rig.js";
 import { memoryChannelPair } from "../testing/memory-channel.js";
 import { memoryPair } from "@axis/daemon";
 import { Client, newKey, type Msg } from "./approvals-rig.js";
@@ -55,6 +56,7 @@ export function gitSkipReason(): string | undefined {
 export interface Rig {
   /** The discard pieces, when the rig was opened with `discard`. */
   readonly discard?: DiscardStack;
+  readonly composed?: ComposedServed;
   readonly tmp: string;
   readonly repo: string;
   readonly root: string;
@@ -125,6 +127,8 @@ export interface RigOptions {
   terminals?: { closeWorkspace(workspaceId: string): boolean; busy(workspaceId: string): boolean };
   /** DC-4f: the discard pieces over this rig's journal, and `remove`'s erase of the backups (its budget per call, ms). */
   discard?: { budgetMs?: number; countsDelta?: number };
+  /** DC-4f: the discard as the host composes it (`composeDiscard`), its five methods served on this daemon. */
+  composed?: boolean;
 }
 
 export async function worktreesRig(options: RigOptions = {}): Promise<Rig> {
@@ -188,8 +192,10 @@ export async function worktreesRig(options: RigOptions = {}): Promise<Rig> {
   });
   let manager: ManagerShape | undefined;
   const discard = options.discard === undefined ? undefined : await discardStack(tmp, db, journal, audit, options.discard);
+  const composed = options.composed === true ? composeForRig({ tmp, db, journal, audit: audit as never, monotonic: () => clock.monotonic() }) : undefined;
   const binding = createWorktreesBindingForTest({
-    ...(discard === undefined ? {} : { discardRemoval: discard.removal }),
+    ...(discard === undefined ? {} : { discardRemoval: discard.removal, discardReady: () => discard.knobs.readiness }),
+    ...(composed === undefined ? {} : composed.composition.worktreesDeps),
     journal,
     audit: { append: (e) => (options.failAudit?.(e) === true ? ((): never => { throw new Error("audit down"); })() : audit.append(e)) },
     transact: (fn) => withTransaction(db, fn),
@@ -227,9 +233,11 @@ export async function worktreesRig(options: RigOptions = {}): Promise<Rig> {
   daemon.register("axis.worktrees", 1, createWorktreesHandlers({ service: binding.service, gate, needsAttention: binding.needsAttention }), {
     content: binding.content,
   });
+  const served = composed?.serve({ daemon, binding, gate, revoked: trust, onPreview: approvals.onPreview, env });
   const ports: Array<{ close(): void }> = [];
   return {
     ...(discard === undefined ? {} : { discard }),
+    ...(served === undefined ? {} : { composed: served }),
     tmp, repo, root, db, journal, binding, manager: manager as ManagerShape, approvals, daemon, rpcEvents, supervisor, active, script, trust, gate, home, gitPath, gitLog, projectId,
     audit, clock, channel: b, control,
     git: g,
@@ -244,6 +252,7 @@ export async function worktreesRig(options: RigOptions = {}): Promise<Rig> {
     nativeConfirms: () => supervisor.filter((m) => m["type"] === "native.confirm"),
     answer: (challengeId, proof, confirmed) => b.send({ type: "native.result", challengeId, proof, confirmed, windowId: "win-1" }),
     async cleanup() {
+      for (const c of composed?.cleanups ?? []) c();
       approvals.dispose();
       control.dispose();
       mux.dispose();

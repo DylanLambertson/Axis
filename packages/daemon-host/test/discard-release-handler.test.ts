@@ -80,7 +80,8 @@ test("a released backup: a new call is a new decision that answers released: tru
 test("the operation must be a discard of the request's workspace, checked before anything is spent; a non-user is not found", { skip }, async () => {
   const { r, op, rel } = await discarded();
   const id = rel.approve(op);
-  assert.equal(await answer(rel.call("A".repeat(22), id)), "E_POLICY_DENIED", "another operation id: the approval does not cover it (and is burned, as today)");
+  assert.equal(await answer(rel.call("A".repeat(22), id)), "E_NOT_FOUND", "another operation id: refused by the content hook, before anything is issued or spent");
+  assert.equal(rel.stillGood(op, id), true, "so the approval is not burned");
   const before = rel.challengeRows().length;
   // The handler on its own, with a spend that must never be called.
   let spent = 0;
@@ -126,12 +127,12 @@ test("two releases on one approval: exactly one spends, the other's intent rolls
   await r.close();
 });
 
-test("a cancel before the intent answers E_CANCELLED and spends nothing", { skip }, async () => {
+test("a cancel before the lock is taken spends nothing (the pipeline answers it E_CANCELLED)", { skip }, async () => {
   const { r, op, rel } = await discarded();
   const id = rel.approve(op);
   const ac = new AbortController();
   ac.abort();
-  assert.equal(await answer(rel.call(op, id, { signal: ac.signal })), "E_CANCELLED");
+  assert.notEqual(await answer(rel.call(op, id, { signal: ac.signal })), "ok", "the mutex wait itself refuses an aborted call");
   assert.equal(rel.stillGood(op, id), true);
   assert.equal(released(r, op), "none");
   await r.close();
@@ -214,29 +215,55 @@ test("no shipped approval hook is constant true (a test double never reaches pro
   const { readdirSync, readFileSync, statSync } = await import("node:fs");
   const { join, relative } = await import("node:path");
   const { fileURLToPath } = await import("node:url");
-  const root = fileURLToPath(new URL("../../..", import.meta.url));
+  const root = fileURLToPath(new URL("../../../..", import.meta.url)); // the repository (dist/test -> daemon-host -> packages -> root)
+  const SKIP = new Set(["test", "tests", "node_modules", "dist", "out", "smoke", "conformance"]);
   const walk = (d: string): string[] => readdirSync(d).flatMap((n) => {
     const p = join(d, n);
-    return statSync(p).isDirectory() ? walk(p) : p.endsWith(".ts") && !p.endsWith(".d.ts") ? [p] : [];
+    if (statSync(p).isDirectory()) return SKIP.has(n) ? [] : walk(p);
+    return /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(p) && !p.endsWith(".d.ts") ? [p] : [];
   });
-  const shipped = readdirSync(root).flatMap((pkg) => {
-    const src = join(root, pkg, "src");
+  const under = (dir: string, pick: (pkg: string) => string): string[] => readdirSync(join(root, dir)).flatMap((pkg) => {
+    const src = join(root, dir, pick(pkg));
     try {
       return statSync(src).isDirectory() ? walk(src) : [];
     } catch {
       return [];
     }
   });
+  // Every package's source, and the whole of every app (main, preload, renderer, daemon, ...), minus tests and builds.
+  const shipped = [...under("packages", (pkg) => join(pkg, "src")), ...under("apps", (app) => app)];
   assert.ok(shipped.length > 100, "the packages' sources were found");
-  const constantTrue = /\bconsume\s*(?::\s*(?:async\s*)?\([^)]*\)\s*=>\s*\(?\s*true\b|\([^)]*\)\s*(?::\s*\w+\s*)?\{\s*return\s+true\s*;?\s*\})/;
+  assert.ok(shipped.some((f) => relative(root, f).startsWith("apps")), "the apps' sources were found");
+  // A constant truthy value: true, !0, !!1, 1 === 1, Boolean(1), 1.
+  const T = String.raw`(?:true|!\s*0|!!\s*1|1\s*===?\s*1|Boolean\(\s*1\s*\)|1)(?![\w.])`;
+  const constantTrue = new RegExp([
+    String.raw`\bconsume\s*:\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*(?::\s*\w+\s*)?=>\s*\(?\s*${T}`,
+    String.raw`\bconsume\s*:\s*(?:async\s*)?function\s*\w*\s*\([^)]*\)\s*(?::\s*\w+\s*)?\{\s*return\s+${T}`,
+    String.raw`\bconsume\s*\([^)]*\)\s*(?::\s*\w+\s*)?\{\s*return\s+${T}`,
+  ].join("|"));
   assert.deepEqual(shipped.filter((f) => constantTrue.test(readFileSync(f, "utf8"))).map((f) => relative(root, f)), []);
-  assert.ok(constantTrue.test("{ consume: () => true }") && constantTrue.test("consume: async (op) => true") && constantTrue.test("consume(op) { return true; }"), "the pin matches the shapes it refuses");
+  for (const shape of [
+    "{ consume: () => true }", "consume: async (op) => true", "consume(op) { return true; }", "consume: () => !0", "consume: () => !!1",
+    "consume: () => 1 === 1", "consume: () => Boolean(1)", "consume: function () { return true }", "consume: async function named(op) { return !0; }",
+    "consume: op => true", "consume: (): boolean => true",
+  ]) assert.ok(constantTrue.test(shape), `the pin matches ${shape}`);
+  for (const real of ["consume: () => this.spend(op)", "consume: () => trueAnswer()", "consume: () => 10", "consume: () => 1.5 > x"]) assert.equal(constantTrue.test(real), false, `not ${real}`);
+});
+test("an approval of releaseBackup for ANOTHER workspace releases nothing (the covered target is this workspace's)", { skip }, async () => {
+  const { r, op, rel } = await discarded();
+  const base = r.context() as unknown as Record<string, unknown>;
+  const elsewhere = () => ({ method: "releaseBackup", target: "workspace:another", requester: "user" });
+  assert.equal(await answer(rel.handler({ ...base, spendApproval: elsewhere } as never, { id: r.workspaceId, operationId: op } as never)), "E_INTERNAL");
+  assert.equal(released(r, op), "none");
+  assert.deepEqual(releaseRows(r), []);
+  await r.close();
 });
 
 test("the hook uses what the spend covers: an approval that covers another method releases nothing", { skip }, async () => {
   const { r, op, rel } = await discarded();
   const base = r.context() as unknown as Record<string, unknown>;
-  const other = () => ({ method: "remove", target: "workspace:x", requester: "user" });
+  // This workspace's own target, so only the method can refuse it.
+  const other = () => ({ method: "remove", target: `workspace:${r.workspaceId}`, requester: "user" });
   assert.equal(await answer(rel.handler({ ...base, spendApproval: other } as never, { id: r.workspaceId, operationId: op } as never)), "E_INTERNAL");
   assert.equal(released(r, op), "none");
   assert.deepEqual(releaseRows(r), []);

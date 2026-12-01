@@ -43,10 +43,14 @@ nothing. A crash between git's removal and the erase leaves `REMOVING` with no w
 progress committed operation by operation. With more left it answers `{ id, state: "REMOVING", reason:
 "removal_in_progress" }`: not an error, shown as "Removal in progress. Run it again to continue." The next `remove` of
 the `REMOVING` workspace, under its OWN fresh tier-4 confirmation (never the first call's), continues where it stopped:
-git's removal unless it is PROVEN done (the recorded path absent AND git no longer listing it; a worktree that merely
+git's removal unless it is PROVEN done (the recorded path absent AND git no longer having it: no listed entry at that
+path, on its branch or with its managed id, and no admin directory holding its id, so a moved worktree counts; a worktree that merely
 cannot be located needs attention and nothing is erased), then the rest of the erase. A failure goes back to
 `FINALISED` only when it came before the erase started (git's removal refused, say); once the erase has started the
-workspace stays `REMOVING`, whatever else is true.
+workspace stays `REMOVING`, whatever else is true. `list` shows such a workspace with the state `REMOVING` (the wire
+state set is `READY`, `FINALISED`, `REMOVING`, `CLEANED`), and a client shows the same closed text for it. The clients'
+parsers are strict (an unknown state rejects the list), so the protocol, the daemon, shell-core and the Code OSS overlay's
+mirror change together; an older client rejects a list holding `REMOVING` by design (none is deployed).
 
 ## 3. The removal token
 
@@ -186,3 +190,32 @@ start row. DC-4f wires it under these rules:
   (`completePending`, which asks no approval and starts nothing) and re-runs R1 to R3 under `REMOVING` alone.
 - **Audit granularity** (section 6): `releaseBackup` always writes per-operation start and done rows; the removal's
   summary for operations without bytes needs a removal-only path that writes none, which DC-4f adds.
+
+## 9. When a removal needs attention: the way out
+
+Every refusal below leaves the workspace and its backups as they were: nothing is erased without the proof, so the way
+out is always to make the proof true (or the store available) and run `remove` again, under a NEW confirmation and a NEW
+idempotency key.
+
+If you moved the worktree, move it back or run `git worktree prune`, then remove again.
+
+- **`needs_attention` on a `REMOVING` workspace** (git still lists the worktree, at its recorded path, on its branch or
+  with its managed id; or its path still exists; or git cannot answer). Usually the worktree was moved or deleted by hand
+  after the removal stopped. In the project's repository:
+  1. `git worktree list` shows where git has it.
+  2. Remove it with git: `git worktree unlock <path>` (Axis locks its worktrees), then `git worktree remove --force
+     <path>`; or, if the directory is already gone, `git worktree prune`.
+  3. Make sure nothing is left at the recorded path.
+  4. Run `remove` again: the proof now holds, git's removal is skipped, and the backups are erased.
+- **`needs_attention` on a `FINALISED` workspace** whose worktree cannot be located (deleted or moved by hand before any
+  removal). The proof is never used for a `FINALISED` workspace. Put the worktree back where it was (`git worktree move`
+  it back), or recreate the checkout with `git worktree repair`, then run `remove` again.
+- **`history_stuck`**: every backup was released but the discard history could not be pruned (an operation not settled
+  yet). Restart Axis: the startup settlement settles open operations and finishes pending releases, and startup recovery
+  then finishes the removal by itself when git's removal is proven done. Otherwise run `remove` again. If it persists,
+  it is a defect: report it (the audit rows name the operations).
+- **`discard_starting`**: the backup store is still starting (the settlement, the recovery of interrupted removals). Wait
+  and try again.
+- **`discard_store_unavailable`**: the backup store failed to start (the log says `discard_start_failed`), so no erase
+  can run and `remove` refuses rather than leave backups behind. Restart Axis; if it persists, check that the data
+  directory is the user's own and not shared, then restart again.

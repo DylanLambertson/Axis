@@ -86,3 +86,10 @@ test("an accessor flag is refused by specProblem BEFORE the lookup could copy it
   assert.equal(lookupMethodIn({ "axis.x/1": { m: accessor } } as never, "axis.x", 1, "m"), undefined, "so the lookup never serves it");
   assert.equal(reads, 0, "and the lookup never reads it either: the copy step is never reached");
 });
+
+test("a listed workspace's state is a closed set of four: a stopped removal is listed as REMOVING", () => {
+  const list = schemaOf("axis.worktrees", "list", "response");
+  const row = (state: unknown) => ({ worktrees: [{ ...(WORKTREE_SAMPLES.find((s) => s.method === "list" && s.side === "response")!.value as { worktrees: Array<Record<string, unknown>> }).worktrees[0], state }] });
+  for (const s of ["READY", "FINALISED", "REMOVING", "CLEANED"]) accepts(list, row(s), s);
+  for (const s of ["REMOVED", "CREATING", "FAILED", "removing", ""]) rejects(list, row(s), s);
+});

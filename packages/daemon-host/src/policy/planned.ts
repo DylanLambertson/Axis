@@ -11,7 +11,7 @@
 // allow-list rows (ADR 0008 decision 6: `net:<origin>`, `integration:<id>`) are PV-K1's; `axis.net/1.read` and `.send` are plugin
 // methods, so when they are served (PV-N1f with PV-K1) these user rows are replaced by those rows and a user caller is refused.
 // (axis.forge/1 moved to rules.ts with PV-D2 slice 2, axis.agents/1 and axis.agent-groups/1 with PV-G3, axis.pages/1 with PV-Q1 slice 2,
-// axis.tasks/1 with PV-T1 slice 2a, axis.files/1 with DC-1a PR 5b.)
+// axis.tasks/1 with PV-T1 slice 2a, axis.files/1 with DC-1a PR 5b, axis.worktrees/1's discard methods with DC-4f.)
 import { userRule, type Rule } from "./rule-types.js";
 
 export const PLANNED_RULES: Readonly<Record<string, Rule>> = Object.freeze({
@@ -19,11 +19,4 @@ export const PLANNED_RULES: Readonly<Record<string, Rule>> = Object.freeze({
   "axis.integrations/1.write": userRule(3),
   "axis.net/1.read": userRule(0),
   "axis.net/1.send": userRule(3),
-  // axis.worktrees/1's discard methods (DC-4d; docs/design/discard-hunks.md section 2): user only, the discard and restore
-  // at 2 with project trust, the release at 4, the reads at 0; to rules.ts with DC-4f.
-  "axis.worktrees/1.discardHunks": userRule(2, "project"),
-  "axis.worktrees/1.restoreBackup": userRule(2, "project"),
-  "axis.worktrees/1.releaseBackup": userRule(4),
-  "axis.worktrees/1.discardOperations": userRule(0),
-  "axis.worktrees/1.discardOperation": userRule(0),
 });

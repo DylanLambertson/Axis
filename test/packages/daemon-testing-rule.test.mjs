@@ -17,3 +17,14 @@ test("the staged-tree scan keeps daemon/testing.ts out of every staged tree", ()
   assert.equal(rows[0].importers.size, 0);
   assert.equal(rows[0].files.size, 0);
 });
+
+test("@axis/challenge/testing: refused in shipped code, allowed in tests; staged trees never load it or its internal link", () => {
+  assert.match(String(daemonTestingVerdict("@axis/challenge/testing", true)), /challenge\/testing/);
+  assert.equal(daemonTestingVerdict("@axis/challenge/testing", false), null);
+  assert.equal(daemonTestingVerdict("@axis/challenge", true), null);
+  for (const file of ["testing.ts", "internal.ts"]) {
+    const rows = RESTRICTED_MODULES.filter((m) => m.pkg === "challenge" && m.file === file);
+    assert.equal(rows.length, 1, file);
+    assert.equal(rows[0].importers.size, 0, file);
+  }
+});

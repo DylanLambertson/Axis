@@ -21,8 +21,12 @@ Each step refuses the whole call before anything is written, until the intent:
    the anchored root (a size changed since the lookup is `changed`). Those bytes must hash, raw and in process, to the
    round's object id (`unsupported_conversion` otherwise): under a clean or eol filter the plan holds object-form bytes,
    not the work tree's. No `git hash-object` runs: that would be a second read. The same bytes are the backup and the
-   replace's compare-and-swap base. A refusal of the workspace call itself is `workspace_not_ready` (not admitted) or
-   `E_UNAVAILABLE` (the file-call limit, another platform), never a defect.
+   replace's compare-and-swap base. A refusal of the workspace call itself is `workspace_not_ready` (not admitted),
+   `E_BACKPRESSURE` (bare, "Too many file calls are running on this project. Try again shortly.": the host's ONE files
+   call limit, shared with `axis.files/1`, is full) or `E_UNAVAILABLE` (another platform), never a defect. The slot is
+   the call's first step, so a busy refusal has done nothing: no gate admission, no row, and the idempotency key is freed
+   (the same key runs once a slot frees). A discard or a restore holds ONE slot for its whole call; `releaseBackup` and
+   the removal take none, so nothing after a tier-4 spend waits on the limit (pinned).
 6. **The secret scanner** over the backup. A finding counts and does not refuse (the backup of a secret-bearing file is
    still a tier-2 discard: section 9.2, "A **finding does not refuse.**"). A scan that cannot complete is
    `backup_refused`.
@@ -160,7 +164,10 @@ every refusal the journal can make, so a release that cannot proceed costs the u
 - **A spend REFUSED inside the intent** (the approval withdrawn, expired or used between `prepare` and the spend): the
   manager's refusal row is written inside the intent's transaction, which then rolls back. So the gate writes a closing
   `tier4.execute` row after the action, outcome `denied`, phase `spend_refused` with the reason, outside any
-  transaction, once. A refusal is therefore always in the audit.
+  transaction, once. The closing row is best effort: with the audit sink itself down it cannot be written, and the
+  refusal then shows only in the answer (the action did not happen, so nothing is lost but the row). A spend refused
+  OUTSIDE a transaction (no intent began) is not rolled back, so it leaves two rows: the manager's refusal row and the
+  gate's closing row.
 
 ## 8. How DC-4f attaches
 

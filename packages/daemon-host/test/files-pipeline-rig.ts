@@ -9,6 +9,7 @@ import { createFilesServing } from "../src/files-serving.js";
 import { HOST_PAYLOAD_ALLOWLIST } from "../src/host.js";
 import { InMemoryTrustRegistry, RuleTablePolicy } from "../src/index.js";
 import type { PluginGrantReader } from "../src/policy/rule-table-policy.js";
+import { FilesCallLimit } from "../src/bindings/files-admission.js";
 import { Client } from "./approvals-rig.js";
 import { world } from "./files-admission-rig.js";
 
@@ -40,7 +41,7 @@ export function setup(t: TestContext, o: PipelineOptions = {}) {
   let noteWrites = 0;
   // The host's own assembly (one limit per host), over a writer the test may make fail.
   const writer = { append: (e: Parameters<AuditLog["append"]>[0]) => (o.failAudit === true ? (() => { throw new Error("disk full"); })() : audit.append(e)) };
-  const serving = createFilesServing({ journal: w.journal, platform: "linux", uid: process.getuid?.(), audit: writer, noteWrite: () => void noteWrites++, ...(o.fs === undefined ? {} : { fs: o.fs }) });
+  const serving = createFilesServing({ journal: w.journal, platform: "linux", uid: process.getuid?.(), audit: writer, noteWrite: () => void noteWrites++, limit: new FilesCallLimit(), ...(o.fs === undefined ? {} : { fs: o.fs }) });
   const limit = serving.limit;
   const trust = new InMemoryTrustRegistry();
   trust.set({ windowId: "win-1" }, true);

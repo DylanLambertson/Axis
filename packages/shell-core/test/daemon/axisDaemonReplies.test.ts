@@ -8,6 +8,7 @@ import { AxisDaemonApi } from '../../src/daemon/axisDaemonApi.js';
 import { AxisDaemonCallError, sameStatus, sanitizeStatus, toCallErrorCode } from '../../src/daemon/axisDaemonClient.js';
 import { MAX_CLI_RUNS, MAX_PROJECTS, readCliRuns, readPendingChallenges, readProjects, readResolveReply, readWorktrees } from '../../src/daemon/axisDaemonReplies.js';
 import { challengeWire, FakeDaemonClient, runWire, SHA, wire } from './axisDaemonFixtures.js';
+import { WORKSPACE_STATE_TEXT } from '../../src/workspaces/axisWorkspaceData.js';
 
 function invalidReply(fn: () => unknown, message: string): void {
 	assert.throws(fn, error => error instanceof AxisDaemonCallError && error.code === 'invalid_reply', message);
@@ -196,5 +197,15 @@ suite('Axis daemon api', () => {
 		client.replies.set('axis.worktrees.list', { worktrees: [wire({ id: 'a' }), wire({ id: 'b', projectId: 'proj-2' })] });
 		assert.deepStrictEqual((await new AxisDaemonApi(client).listWorktrees('proj-1')).map(w => w.id), ['a']);
 		client.dispose();
+	});
+});
+
+suite('the workspace state REMOVING (DC-4f)', () => {
+	test('a stopped removal is listed as REMOVING; an unknown state still invalidates the list; the closed text says to run it again', () => {
+		const [w] = readWorktrees({ worktrees: [wire({ id: 'ws-a', state: 'REMOVING' })] });
+		assert.strictEqual(w.state, 'REMOVING');
+		invalidReply(() => readWorktrees({ worktrees: [wire({ id: 'ws-a', state: 'REMOVED' })] }), 'an unknown state');
+		assert.strictEqual(WORKSPACE_STATE_TEXT.REMOVING, 'Removal in progress. Run it again to continue.');
+		assert.deepStrictEqual(Object.keys(WORKSPACE_STATE_TEXT).sort(), ['CLEANED', 'FINALISED', 'READY', 'REMOVING']);
 	});
 });

@@ -22,7 +22,7 @@ export { parentDir, ROOT_ID } from "./discard-fs-observe.js";
 import { Admission, AdmissionRefusal, admitWorkspace, type AdmissionJournal, type FilesCallLimit } from "./files-admission.js";
 import { admittedWritableFs } from "./files-fs.js";
 
-export type DiscardFsReason = "symlink" | "alias" | "hard_link" | "not_owned" | "not_writable" | "too_large" | "changed" | "not_found" | "unsafe_path" | "unavailable" | "unsupported";
+export type DiscardFsReason = "symlink" | "alias" | "hard_link" | "not_owned" | "not_writable" | "too_large" | "changed" | "not_found" | "unsafe_path" | "unavailable" | "unsupported" | "busy";
 
 /** A closed refusal of the discard's file system; the handler maps it to its wire reason. */
 export class DiscardFsRefusal extends Error {
@@ -159,8 +159,9 @@ export function createDiscardFs(deps: DiscardFsDeps) {
     let adm: Admission;
     try {
       adm = new Admission(deps.limit, projectId);
-    } catch {
-      return refuse("unavailable");
+    } catch (e) {
+      // The shared files call limit is full (all calls, or this project's): `busy`, before anything is read or written.
+      return refuse(e instanceof AdmissionRefusal && e.reason === "budget" ? "busy" : "unavailable");
     }
     try {
       const got = await admitWorkspace({ journal: deps.journal, platform: deps.platform, uid: process.getuid?.(), signal }, workspaceId, adm).catch((e: unknown) =>

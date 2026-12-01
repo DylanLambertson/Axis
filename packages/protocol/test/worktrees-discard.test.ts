@@ -15,7 +15,7 @@ const HUNK = (i: number): string => `${i}:${hex(i, 16)}`;
 const OP = "AAAAAAAAAAAAAAAAAAAAAA";
 const HEAD = "a".repeat(40);
 const spec = (m: string) => {
-  const s = lookupMethodIn(plannedContracts, "axis.worktrees", 1, m);
+  const s = lookupMethod("axis.worktrees", 1, m);
   assert.ok(s !== undefined, m);
   return s;
 };
@@ -111,9 +111,9 @@ test("the closed reasons are pinned: a pending release is backup_released, works
   for (const coreOnly of ["journal_refused", "not_allowed", "release_pending"]) assert.equal(all.includes(coreOnly as never), false, coreOnly);
 });
 
-test("planned, not served: no client can call them, and their rows are pinned (lowering the release's tier fails here)", () => {
+test("served, no longer planned, and their rows are pinned (lowering the release's tier fails here)", () => {
   const rows = ["discardHunks", "restoreBackup", "releaseBackup", "discardOperations", "discardOperation"].map((m) => {
-    assert.equal(lookupMethod("axis.worktrees", 1, m), undefined, `${m}: not in the served table`);
+    assert.equal(lookupMethodIn(plannedContracts, "axis.worktrees", 1, m), undefined, `${m}: not in the planned table`);
     const s = spec(m);
     return [m, s.sideEffect, s.tier, s.idempotency, s.timeoutMs];
   });
@@ -125,7 +125,8 @@ test("planned, not served: no client can call them, and their rows are pinned (l
     ["discardOperation", "read", 0, "none", 10_000],
   ]);
   assert.equal(typeof (spec("releaseBackup").request as { shape?: Record<string, unknown> }).shape?.["approval"], "object", "the release declares its approval reference");
-  assert.notEqual(lookupMethod("axis.worktrees", 1, "finalise"), undefined, "the served methods stay served");
+  assert.notEqual(lookupMethod("axis.worktrees", 1, "finalise"), undefined, "the other methods stay served");
+  assert.equal(spec("releaseBackup").approvalSpend, "in-handler", "the release spends its approval in its handler");
 });
 
 test("a reply is consistent: unique ids, counts that are the files, a restore naming its source, an observation only of an uncertain file", () => {

@@ -30,7 +30,7 @@ import { fileIdOf } from "../handlers/review-wire.js";
 import type { ProjectMutex } from "../worktrees/project-mutex.js";
 import { OPERATION_BYTES, type createDiscardCore } from "./core.js";
 import { discardError } from "./errors.js";
-import { cancelled, finishOrSettle, fsAnswer, trustReader } from "./handler-common.js";
+import { cancelled, finishOrSettle, fsAnswer, trustReader, workspaceCallAnswer } from "./handler-common.js";
 import { notAvailable } from "./reads.js";
 import type { BackupAdmission, RunningRegistry } from "./running.js";
 import type { createDiscardSettlement, ObservePort } from "./settle.js";
@@ -161,8 +161,7 @@ export function createRestoreHandler(deps: RestoreHandlerDeps): Handler {
       }
     }).catch((e: unknown) => {
       // A refusal of the workspace call itself: an unadmitted workspace, a full file-call limit, another platform.
-      if (e instanceof DiscardFsRefusal) throw e.reason === "not_found" ? discardError("workspace_not_ready") : new AxisError("E_UNAVAILABLE", "refused");
-      throw e;
+      return workspaceCallAnswer(e);
     });
   }
 

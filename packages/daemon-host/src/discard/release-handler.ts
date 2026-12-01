@@ -29,7 +29,11 @@ import { toWire } from "./wire.js";
 
 export interface ReleaseHandlerDeps {
   readonly journal: Pick<Journal, "getWorkspace" | "discardReads">;
-  readonly mutex: Pick<ProjectMutex, "exclusive">;
+  /**
+   * Taken with `run`, the re-entrant form: under the pipeline, the call runs inside `releaseBackup`'s content hook, which
+   * already holds this project's mutex (`release-content.ts`), and nests in that one hold.
+   */
+  readonly mutex: Pick<ProjectMutex, "run">;
   readonly settlement: Pick<ReturnType<typeof createDiscardSettlement>, "settleWorkspace" | "ready">;
   readonly running: RunningRegistry;
   /** The ONE release instance of the host (shared with settlement and the workspace removal flow). */
@@ -51,7 +55,7 @@ export function createReleaseHandler(deps: ReleaseHandlerDeps): Handler {
     try {
       const ws = journal.getWorkspace(workspaceId);
       if (ws === undefined) throw discardError("operation_not_found");
-      return await deps.mutex.exclusive(ws.projectId, () => underMutex(context, workspaceId, operationId), context.signal);
+      return await deps.mutex.run(ws.projectId, () => underMutex(context, workspaceId, operationId), context.signal);
     } catch (e) {
       if (e instanceof DaemonError) throw e;
       if (context.signal.aborted && !(e instanceof AxisError && e.code !== "E_CANCELLED" && e.code !== "E_UNAVAILABLE")) throw cancelled();
@@ -74,15 +78,16 @@ export function createReleaseHandler(deps: ReleaseHandlerDeps): Handler {
         // Called once, inside the intent's transaction, after the journal's refusals and the start row.
         consume: (op: string): boolean => {
           if (op !== operationId || typeof spend !== "function") return false;
-          let covered: { readonly method: string };
+          let covered: { readonly method: string; readonly target: string };
           try {
             covered = spend();
           } catch (e) {
             refusedSpend = true;
             throw e;
           }
-          // What the spent approval covers: this method (its request digest bound the workspace and the operation).
-          if (covered.method !== "releaseBackup") return false;
+          // What the spent approval covers: this method, on this workspace (the content hook's target; its digest bound the
+          // operation and its files).
+          if (covered.method !== "releaseBackup" || covered.target !== `workspace:${workspaceId}`) return false;
           // Spent: if anything fails from here (the commit, the deletion), the key is kept outcome-unknown.
           context.effectPossible?.();
           return true;

@@ -252,9 +252,14 @@ test("coverage: gated rows (project and per-start) must be registered with gated
   const gatedRows = Object.entries(RULES).filter(([, r]) => r.trust === "project" || r.trust === "per-start").map(([k]) => k);
   assert.deepEqual(gatedRows.sort(), [
     "axis.agents/1.start", "axis.cli-runs/1.start", "axis.git/1.commit", "axis.git/1.push", "axis.integrations/1.read", "axis.runs/1.start", "axis.tasks/1.start", "axis.terminals/1.open",
-    "axis.worktrees/1.create", "axis.worktrees/1.discard", "axis.worktrees/1.restoreFromRunBase",
+    "axis.worktrees/1.create", "axis.worktrees/1.discard", "axis.worktrees/1.discardHunks", "axis.worktrees/1.restoreBackup", "axis.worktrees/1.restoreFromRunBase",
   ]);
+  // A decision (DC-4f): the release is NOT gated. It erases only Axis's own backups, after a tier-4 native confirmation,
+  // and never touches the worktree; project trust is not what protects it. Changing that is a reviewed change here.
+  assert.equal(RULES["axis.worktrees/1.releaseBackup"]?.trust, "none");
+  assert.equal(RULES["axis.worktrees/1.releaseBackup"]?.tier, 4);
   assert.deepEqual(coverageProblems({ gated: new Set(gatedRows) }), []);
+  assert.deepEqual(coverageProblems({ gated: new Set([...gatedRows, "axis.worktrees/1.releaseBackup"]) }), ["axis.worktrees/1.releaseBackup: a gated handler on a row that is not gated"]);
   const missing = new Set(gatedRows.filter((k) => k !== "axis.git/1.push"));
   assert.deepEqual(coverageProblems({ gated: missing }), ["axis.git/1.push: a gated row registered without the project trust gate"], "mutant: coverage check removed");
   const cli = new Set(gatedRows.filter((k) => k !== "axis.cli-runs/1.start"));

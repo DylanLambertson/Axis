@@ -21,7 +21,7 @@ export interface IAxisProjectInfo {
 	readonly trusted: boolean;
 }
 
-export type AxisWorkspaceState = 'READY' | 'FINALISED' | 'CLEANED';
+export type AxisWorkspaceState = 'READY' | 'FINALISED' | 'REMOVING' | 'CLEANED';
 
 /** `axis.worktrees/1` WorktreeInfo. */
 export interface IAxisWorktreeInfo {

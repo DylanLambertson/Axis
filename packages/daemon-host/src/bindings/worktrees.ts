@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 import type { AuditLog } from "@axis/audit";
 import { DaemonError, type ApprovalContentHook } from "@axis/daemon";
-import type { Journal } from "@axis/journal";
+import type { Journal, Workspace } from "@axis/journal";
 import {
   WorktreeManager,
   createExecGitRunner,
@@ -21,6 +21,7 @@ import { assertSafeRestorePath } from "../worktrees/restore-paths.js";
 import type { WorkspaceTerminals } from "../worktrees/guards.js";
 import { createWorktreeLocator } from "../worktrees/locator.js";
 import { ProjectMutex } from "../worktrees/project-mutex.js";
+import { gitRemovalDone } from "../worktrees/removal-proof.js";
 import { createWorktreesService, type ServiceJournal, type WorktreesServiceDeps } from "../worktrees/service.js";
 import type { ManagerShape } from "../worktrees/shapes.js";
 
@@ -48,6 +49,10 @@ export interface WorktreesBindingDeps {
   readonly onPreview?: (target: string, contentDigest: string, text: string, fingerprint?: string) => void;
   /** DC-4f: the erase of a removed workspace's discard backups (`discard/removal.ts`); absent: none to erase. */
   readonly discardRemoval?: WorktreesServiceDeps["discardRemoval"];
+  /** DC-4f: the discard composition's readiness: `remove` refuses, before any spend, unless it is ready. */
+  readonly discardReady?: WorktreesServiceDeps["discardReady"];
+  /** The host's one project mutex, when the composition built it first (the discard composition takes the same one). */
+  readonly mutex?: ProjectMutex;
 }
 
 /**
@@ -73,6 +78,8 @@ export interface WorktreesBinding {
   readonly mutex: ProjectMutex;
   /** The GIT-SNAP-1 re-take for a registered worktree (refuses by throwing, a closed `DaemonError`): `GitOpsDeps.assertNoDrift` of ticket H9. */
   readonly assertNoDrift: (worktree: { readonly workTree: string }) => Promise<void>;
+  /** DC-4f: the positive proof that git's removal of a REMOVING workspace is done (`removal-proof.ts`), for recovery. */
+  readonly gitRemovalDone: (ws: Pick<Workspace, "id" | "projectId" | "worktreePath" | "branch">) => Promise<boolean>;
 }
 
 /** Runs one manager call and turns what the package throws into the closed `DaemonError` set (no message is forwarded). */
@@ -158,7 +165,7 @@ function build(deps: WorktreesBindingDeps, seams: WorktreesTestSeams): Worktrees
     ...(deps.lockTimeoutMs === undefined ? {} : { lockTimeoutMs: deps.lockTimeoutMs }),
   });
   const shape = seams.wrapManager?.(adapt(manager, runner)) ?? adapt(manager, runner);
-  const mutex = new ProjectMutex();
+  const mutex = deps.mutex ?? new ProjectMutex();
   const locator = createWorktreeLocator({
     journal: deps.journal,
     worktreeRoot: deps.worktreeRoot,
@@ -182,6 +189,7 @@ function build(deps: WorktreesBindingDeps, seams: WorktreesTestSeams): Worktrees
     runs: deps.runs,
     ...(deps.terminals === undefined ? {} : { terminals: deps.terminals }),
     ...(deps.discardRemoval === undefined ? {} : { discardRemoval: deps.discardRemoval }),
+    ...(deps.discardReady === undefined ? {} : { discardReady: deps.discardReady }),
     now: deps.now,
     random: deps.random,
     platform: deps.platform,
@@ -204,7 +212,8 @@ function build(deps: WorktreesBindingDeps, seams: WorktreesTestSeams): Worktrees
     needsAttention: runtime.needsAttention,
     confirmCounts: (id, counts) => void confirmed.set(id, counts),
     ...(deps.discardRemoval === undefined ? {} : { discardBusy: (id: string) => (deps.discardRemoval as NonNullable<typeof deps.discardRemoval>).busy(id) }),
+    ...(deps.discardReady === undefined ? {} : { discardReady: deps.discardReady }),
     ...(deps.onPreview === undefined ? {} : { onPreview: deps.onPreview }),
   });
-  return { service: runtime.service, locator, content, needsAttention: runtime.needsAttention, mutex, assertNoDrift: (w) => driftFor(w.workTree) };
+  return { service: runtime.service, locator, content, needsAttention: runtime.needsAttention, mutex, assertNoDrift: (w) => driftFor(w.workTree), gitRemovalDone: (ws) => gitRemovalDone({ journal: deps.journal, manager: shape }, ws) };
 }

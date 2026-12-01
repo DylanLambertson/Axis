@@ -134,6 +134,9 @@ jobs:
       - name: The discard removal (DC-4f)
         run: node scripts/mutation/dc-4f-removal.mjs "$PWD"
 
+      - name: The discard composition and serving (DC-4f)
+        run: node scripts/mutation/dc-4f-serve.mjs "$PWD"
+
       - name: The daemon's effect-possible flag
         run: node scripts/mutation/daemon-effect-possible.mjs "$PWD"
 

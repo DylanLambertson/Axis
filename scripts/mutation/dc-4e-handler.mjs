@@ -41,7 +41,7 @@ const M = [
   ["h", "a revoke before any write answered changed", "discardError(stopped === \"untrusted\" ? \"untrusted\" : \"changed\")", "discardError(\"changed\")"],
   ["h", "a lost change not reported", "if (out.lostChange)\n                    lost.add(i);", ""],
   ["h", "possibly written recorded as written", "deps.core.mark(op, fileId, \"possibly_written\", out.lostChange);", "deps.core.mark(op, fileId, \"written\", out.lostChange);"],
-  ["h", "a workspace call's refusal a defect", "throw e.reason === \"not_found\" ? discardError(\"workspace_not_ready\") : new AxisError(\"E_UNAVAILABLE\", \"refused\");", "throw e;"],
+  ["h", "a workspace call's refusal a defect", "return workspaceCallAnswer(e);", "throw e;"],
   ["h", "an abort answered as unavailable", " && e.code !== \"E_UNAVAILABLE\"", ""],
   ["m", "T1 dropped from the trust reader", "now !== undefined && now.trusted === true &&", "now !== undefined &&"],
   ["m", "the repository not compared", "now.path === admitted.path && now.commonDir === admitted.commonDir && now.gitDirId === admitted.gitDirId &&", ""],

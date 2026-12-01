@@ -7,6 +7,7 @@ import { DaemonError, type HandlerContext } from "@axis/daemon";
 import type { Journal } from "@axis/journal";
 import { DiscardFsRefusal, type SweepOptions } from "../bindings/discard-fs.js";
 import type { createDiscardCore, SweepOutcome } from "./core.js";
+import { discardError } from "./errors.js";
 import type { ObservePort } from "./settle.js";
 
 /** The discard file system's refusal by its wire reason. */
@@ -14,11 +15,25 @@ const FS_REASONS: Readonly<Record<DiscardFsRefusal["reason"], readonly [string, 
   symlink: ["E_CONFLICT", "symlink"], alias: ["E_CONFLICT", "alias"], hard_link: ["E_CONFLICT", "hard_link"], not_owned: ["E_CONFLICT", "not_owned"],
   not_writable: ["E_CONFLICT", "not_writable"], too_large: ["E_CONFLICT", "backup_quota"], changed: ["E_CONFLICT", "changed"],
   not_found: ["E_NOT_FOUND", "file_not_found"], unsafe_path: ["E_CONFLICT", "unsafe_path"], unavailable: ["E_UNAVAILABLE", undefined], unsupported: ["E_UNAVAILABLE", undefined],
+  busy: ["E_BACKPRESSURE", undefined],
 };
 export const fsAnswer = (e: unknown): never => {
   if (e instanceof DiscardFsRefusal) {
     const [code, reason] = FS_REASONS[e.reason];
     throw new AxisError(code as "E_CONFLICT", "refused", reason === undefined ? {} : { reason });
+  }
+  throw e;
+};
+
+/**
+ * The workspace call itself refused by the discard file system: an unadmitted workspace (`workspace_not_ready`), the
+ * shared files call limit full (`E_BACKPRESSURE`, bare and retryable: the call took no slot and did nothing), anything
+ * else `E_UNAVAILABLE`.
+ */
+export const workspaceCallAnswer = (e: unknown): never => {
+  if (e instanceof DiscardFsRefusal) {
+    if (e.reason === "busy") throw new AxisError("E_BACKPRESSURE", "busy");
+    throw e.reason === "not_found" ? discardError("workspace_not_ready") : new AxisError("E_UNAVAILABLE", "refused");
   }
   throw e;
 };

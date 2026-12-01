@@ -14,6 +14,7 @@ import { selectPtyGitRunner } from "./bindings/pty-git.js";
 import { createRunsBinding, type RunsBinding } from "./bindings/runs.js";
 import { composerGuardDeps, createRunRepositoryGuard, type RunSnapshotterFactory } from "./bindings/snapshot.js";
 import { createWorktreesBinding, type WorktreesBinding } from "./bindings/worktrees.js";
+import { composeDiscard, type DiscardComposition } from "./compose-discard.js";
 import { composerWriteLock, createActiveRunForwarder, createAuditSeal, createRunsClock, isPty, messageSecretCheck, cliEndpointPty, cliEndpointLive, type CliEndpointLive, refuseComposition, settleComposer, daemonAuditSink, createProjectRunStopper, recordingRegistrar, registryOf, type ComposerOptions, type MessagingOptions } from "./compose-parts.js";
 import { hostCommandLimits, type CommandLimits } from "./bindings/agent-command.js";
 import type { HostConfig } from "./config.js";
@@ -206,7 +207,7 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
   };
 
   // Built in `afterStorage`, used by `reconcile` and `beforeReady`.
-  const built: { worktrees?: WorktreesBinding; runs?: RunsBinding; approvals?: WorktreesApprovals; projectPaths?: () => string[]; agent?: AgentBinding; composer?: ComposerService; providers?: ProvidersBinding; messaging?: MessagingBinding; cliLive?: CliEndpointLive; pages?: PagesService; tasks?: TasksService } = {};
+  const built: { discard?: DiscardComposition; worktrees?: WorktreesBinding; runs?: RunsBinding; approvals?: WorktreesApprovals; projectPaths?: () => string[]; agent?: AgentBinding; composer?: ComposerService; providers?: ProvidersBinding; messaging?: MessagingBinding; cliLive?: CliEndpointLive; pages?: PagesService; tasks?: TasksService } = {};
   let lifecycle: LifecycleHandle | undefined;
   let offConnect: (() => void) | undefined;
   let finish: () => void = () => undefined;
@@ -248,6 +249,7 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
           plugins: pluginRunStartChallenges(parts.journal, parts.journal.pluginIssues, () => ports.clock.now(), windowLifetimes),
         });
         cleanups.push(() => approvals.dispose());
+        const discard = composeDiscard({ journal: parts.journal, db: parts.db, writer: composerWriter, dataDir: config.dataDir, platform: config.platform, uid: process.getuid?.(), monotonic: () => ports.clock.monotonic(), logger, cleanups }); // DC-4f: one of each, and the host's mutex
         const worktrees = createWorktreesBinding({
           journal: parts.journal,
           audit: parts.audit,
@@ -260,7 +262,7 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
           env: ports.env,
           platform: config.platform,
           worktreeRoot: config.worktreeRoot,
-          onPreview: approvals.onPreview,
+          onPreview: approvals.onPreview, ...discard.worktreesDeps,
         });
         const runs = createRunsBinding({
           journal: parts.journal,
@@ -334,7 +336,7 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
           taintAtStart: (runId, receipt) => createRunTaint({ runId, store: parts.journal.composer, audit: composerWriter, now: () => ports.clock.now() }).receive(receipt),
         });
         cleanups.push(() => (composer.dispose(), agent.dispose()));
-        Object.assign(built, { worktrees, runs, approvals, projectPaths, agent, composer, providers, messaging, cliLive, pages, tasks });
+        Object.assign(built, { discard, worktrees, runs, approvals, projectPaths, agent, composer, providers, messaging, cliLive, pages, tasks });
       },
       async beforeReady(services, lock) {
         try {
@@ -393,7 +395,7 @@ export function composeDaemonHost(options: ComposeOptions): ComposedHost {
       const egress = options.integrations?.client ?? createEgressClient();
       cleanups.push(() => egress.close());
       const integrations = { sender: egress, backend: viaBroker ?? options.integrations?.vaultBackend };
-      registerServing(registrar, services, { built, config, control, ports, pty, scanner, ptyGitRunnerFor, logger, runHooks: options.runHooks ?? false, sshSpawn: options.sshSpawn, pluginGrants: options.pluginGrants === true, stopProjectRuns, minter: createRunTrustMinter(ports.clock), hostWindows: windowLifetimes, integrations, terminals, terminalRouting: installTerminals(terminals, services.trust, (e) => (services.audit?.append(e), services.anchors.noteWrite()), () => logger?.warn("request.failed", { reason: "terminal_audit" }), cleanups) });
+      registerServing(registrar, services, { lock, built, config, control, ports, pty, scanner, ptyGitRunnerFor, logger, runHooks: options.runHooks ?? false, sshSpawn: options.sshSpawn, pluginGrants: options.pluginGrants === true, stopProjectRuns, minter: createRunTrustMinter(ports.clock), hostWindows: windowLifetimes, integrations, terminals, terminalRouting: installTerminals(terminals, services.trust, (e) => (services.audit?.append(e), services.anchors.noteWrite()), () => logger?.warn("request.failed", { reason: "terminal_audit" }), cleanups) });
     }
     if (events !== undefined) {
       registrar.register(EVENTS_CONTRACT, EVENTS_VERSION, events.handlers());

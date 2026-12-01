@@ -4,7 +4,8 @@
 // the native dialog and bound into the confirmation, stopping at its budget with a closed answer that a fresh confirmation
 // resumes. Linux only (the backup store).
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { removeDigest } from "../src/worktrees/hooks.js";
@@ -81,6 +82,9 @@ test("a removal stopped at its budget answers REMOVING (not an error), and only 
   assert.equal(r.journal.getWorkspace(id)?.state, "REMOVING");
   assert.equal(existsSync(String(r.journal.getWorkspace(id)?.worktreePath)), false, "git's removal is done");
   assert.equal(blobs(r).length, 2, "nothing erased yet");
+  // list shows the stopped removal as REMOVING (not as FINALISED, not dropped).
+  const listed = (await user.call(WT, "list", { projectId: String(r.journal.getWorkspace(id)?.projectId) })).result as { worktrees: Array<{ id?: string; state?: string }> };
+  assert.equal(listed.worktrees.find((w) => w.id === id)?.state, "REMOVING", "listed as a removal in progress");
   // The old approval is spent; a new call needs its own confirmation, whose line says the removal is in progress.
   assert.equal((await retry(user, id, i.c.challengeId, newKey())).ok, false);
   const again = await challenge(r, user, { id });
@@ -252,19 +256,44 @@ test("a stopped removal's confirmation covers its counts: a backup released mean
 
 const svcCtx = { caller: { actor: "user", connectionId: "c", windowId: "w" }, signal: new AbortController().signal };
 
-test("the proof has two halves, each required: a path that still exists, or a worktree git still lists, is not removed", { skip }, async (t) => {
+test("the proof: absent (ENOENT only) and not listed by path, branch or managed id; anything else is not removed", { skip }, async (t) => {
   const { gitRemovalDone } = await import("../src/worktrees/removal-proof.js");
   const { r } = await setup(t);
-  const here = r.tmp; // a path that exists
   const gone = path.join(r.tmp, "never-there");
+  const ws = { id: "ws-1", projectId: "p", worktreePath: gone, branch: "axis/one" };
   const journal = { getProject: () => ({ path: r.repo }) } as never;
-  const lists = (paths: string[]) => ({ list: async () => paths.map((p) => ({ path: p, head: null, branch: null, locked: false, prunable: true, isMain: false })) }) as never;
-  assert.equal(await gitRemovalDone({ journal, manager: lists([]) }, { projectId: "p", worktreePath: here }), false, "the path exists, git does not list it");
-  assert.equal(await gitRemovalDone({ journal, manager: lists([gone]) }, { projectId: "p", worktreePath: gone }), false, "the path is absent, git still lists it (prunable)");
-  assert.equal(await gitRemovalDone({ journal, manager: { list: async () => Promise.reject(new Error("git failed")) } as never }, { projectId: "p", worktreePath: gone }), false, "git cannot answer");
-  assert.equal(await gitRemovalDone({ journal, manager: lists([]) }, { projectId: "p", worktreePath: gone }), true, "both: done");
+  const entry = (o: Partial<{ path: string; branch: string | null; id: string | null }>) => ({ path: path.join(r.tmp, "elsewhere"), head: null, branch: null, locked: false, prunable: false, isMain: false, bare: false, managed: o.id != null, external: false, id: null, ...o });
+  const lists = (...entries: ReturnType<typeof entry>[]) => ({ list: async () => entries }) as never;
+  const done = (manager: never, w: Partial<typeof ws> = {}) => gitRemovalDone({ journal, manager }, { ...ws, ...w });
+  assert.equal(await done(lists(), { worktreePath: r.tmp }), false, "the path exists");
+  const file = path.join(r.tmp, "a-file");
+  writeFileSync(file, "x");
+  assert.equal(await done(lists(), { worktreePath: path.join(file, "below") }), false, "lstat fails with ENOTDIR, not ENOENT: not absence");
+  assert.equal(await done(lists(entry({ path: gone }))), false, "listed at the recorded path (prunable or not)");
+  assert.equal(await done(lists(entry({ path: gone.toUpperCase() }))), false, "listed at a case-only different spelling");
+  assert.equal(await done(lists(entry({ path: gone.normalize("NFD") }))), false, "listed at a decomposed spelling");
+  assert.equal(await done(lists(entry({ branch: "refs/heads/axis/one" }))), false, "moved: listed elsewhere on its branch");
+  assert.equal(await done(lists(entry({ id: "ws-1" }))), false, "moved: listed elsewhere with its managed id");
+  assert.equal(await done({ list: async () => Promise.reject(new Error("git failed")) } as never), false, "git cannot answer");
+  assert.equal(await done(lists(entry({ branch: "refs/heads/axis/other", id: "ws-2" }))), true, "absent and not listed: done");
+  // An admin directory still holding this workspace's metadata (a detached worktree moved anywhere): not done.
+  const common = path.join(r.tmp, "common");
+  const admin = (name: string, body: string | null): void => {
+    mkdirSync(path.join(common, "worktrees", name), { recursive: true });
+    if (body !== null) writeFileSync(path.join(common, "worktrees", name, "axis-workspace.json"), body);
+  };
+  const viaCommon = { getProject: () => ({ path: r.repo, commonDir: common }) } as never;
+  const doneIn = (): Promise<boolean> => gitRemovalDone({ journal: viaCommon, manager: lists() }, ws);
+  assert.equal(await doneIn(), true, "no worktrees directory at all: nothing held");
+  admin("plain", null);
+  admin("other", JSON.stringify({ id: "ws-2" }));
+  assert.equal(await doneIn(), true, "admin directories of other worktrees only");
+  admin("moved", JSON.stringify({ id: "ws-1" }));
+  assert.equal(await doneIn(), false, "this workspace's admin directory is still there");
+  rmSync(path.join(common, "worktrees", "moved"), { recursive: true });
+  admin("odd", "not json");
+  assert.equal(await doneIn(), false, "an admin file that cannot be parsed: fail closed");
 });
-
 test("remove itself (not only its hook) never skips git's removal without the proof", { skip }, async (t) => {
   const { r, user } = await setup(t);
   const { id } = await withBackups(r, user, ["one\n"]);
@@ -284,4 +313,64 @@ test("a failure after the erase started never goes back to FINALISED, even with 
   await assert.rejects(r.binding.service.remove({ id }, svcCtx as never));
   assert.equal(existsSync(String(r.journal.getWorkspace(id)?.worktreePath)), true, "the directory is still there");
   assert.equal(r.journal.getWorkspace(id)?.state, "REMOVING", "never FINALISED once the erase started");
+});
+
+test("the discard store not ready: remove is refused before any confirmation is asked, starting or failed, and runs once ready", { skip }, async (t) => {
+  const { r, user } = await setup(t);
+  const { id } = await withBackups(r, user, ["one\n"]);
+  const knobs = (r.discard as NonNullable<Rig["discard"]>).knobs;
+  const reasonOf = (x: { error?: { code?: string; details?: Record<string, unknown> } }): string => `${x.error?.code}:${String(x.error?.details?.["reason"])}`;
+  for (const [state, reason] of [["starting", "discard_starting"], ["failed", "discard_store_unavailable"]] as const) {
+    knobs.readiness = state;
+    const before = r.nativeConfirms().length;
+    assert.equal(reasonOf(await user.call(WT, "remove", { id }, newKey())), `E_UNAVAILABLE:${reason}`, state);
+    assert.equal(r.nativeConfirms().length, before, `${state}: no confirmation asked`);
+    // remove itself (past its hook) refuses the same way, before git's removal.
+    await assert.rejects(r.binding.service.remove({ id }, svcCtx as never), (e: unknown) => (e as { details?: Record<string, unknown> }).details?.["reason"] === reason);
+    assert.equal(r.journal.getWorkspace(id)?.state, "FINALISED", `${state}: nothing changed`);
+    assert.equal(existsSync(String(r.journal.getWorkspace(id)?.worktreePath)), true, `${state}: the worktree is in place`);
+    assert.equal(blobs(r).length, 1, `${state}: the backup kept`);
+  }
+  knobs.readiness = "ready";
+  const i = await challenge(r, user, { id });
+  await approve(r, user, i);
+  assert.deepEqual((await retry(user, id, i.c.challengeId, i.key)).result, { id, state: "CLEANED" });
+  assert.deepEqual(blobs(r), []);
+});
+
+test("a REMOVING workspace whose DETACHED worktree was MOVED out of the root (git worktree move) is refused, nothing erased: git still lists it", { skip }, async (t) => {
+  const { r, user } = await setup(t);
+  const { id } = await withBackups(r, user, ["one\n"]);
+  const from = String(r.journal.getWorkspace(id)?.worktreePath);
+  const to = path.join(r.tmp, "moved-away");
+  execFileSync("git", ["-C", from, "checkout", "--quiet", "--detach"]); // no branch to match: only the admin directory can tell
+  execFileSync("git", ["-C", r.repo, "worktree", "move", "-f", "-f", from, to]); // Axis locks its worktrees: a user forces the move
+  r.journal.transitionWorkspace(id, "REMOVING");
+  await assert.rejects(r.binding.service.remove({ id }, svcCtx as never), (e: unknown) => (e as { details?: Record<string, unknown> }).details?.["reason"] === "needs_attention");
+  const before = r.nativeConfirms().length;
+  const refused = await user.call(WT, "remove", { id }, newKey());
+  assert.equal(refused.error?.details?.["reason"], "needs_attention", JSON.stringify(refused.error));
+  assert.equal(r.nativeConfirms().length, before, "no confirmation asked");
+  assert.deepEqual([r.journal.getWorkspace(id)?.state, blobs(r).length, existsSync(to)], ["REMOVING", 1, true], "still REMOVING, the backup kept, the moved worktree untouched");
+});
+
+test("a FINALISED workspace whose worktree was deleted by hand never goes through the proof: refused, nothing erased", { skip }, async (t) => {
+  const { r, user } = await setup(t);
+  const { id } = await withBackups(r, user, ["one\n"]);
+  rmSync(String(r.journal.getWorkspace(id)?.worktreePath), { recursive: true, force: true });
+  await assert.rejects(r.binding.service.remove({ id }, svcCtx as never));
+  const refused = await user.call(WT, "remove", { id }, newKey());
+  assert.notEqual(refused.error, undefined, "refused");
+  assert.notEqual(refused.error?.code, "E_APPROVAL_REQUIRED", "before any confirmation");
+  assert.deepEqual([r.journal.getWorkspace(id)?.state, blobs(r).length], ["FINALISED", 1]);
+});
+
+test("remove's own row keeps released and pruned apart: one backup released earlier, so 1 released and 2 pruned", { skip }, async (t) => {
+  const { r, user } = await setup(t);
+  const { id, ops } = await withBackups(r, user, ["one\n", "two\n"]);
+  await (r.discard as NonNullable<Rig["discard"]>).release.releaseBackup(ops[0] as string, { consume: () => true } as never);
+  const i = await challenge(r, user, { id });
+  await approve(r, user, i);
+  assert.deepEqual((await retry(user, id, i.c.challengeId, i.key)).result, { id, state: "CLEANED" });
+  assert.deepEqual(rows(r, "worktree.remove").map((p) => [p["releasedCount"], p["prunedCount"]]), [[1, 2]]);
 });

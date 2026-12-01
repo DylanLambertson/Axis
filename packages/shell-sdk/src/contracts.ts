@@ -26,7 +26,10 @@ export const MODULE_CONTRACTS: Readonly<Record<string, readonly string[]>> = Obj
   "axis.tasks/1": Object.freeze(["assign", "create", "delete", "get", "link", "list", "revisions", "setStatus", "start", "startPreview", "unlink", "update"]),
   "axis.terminals/1": Object.freeze(["attach", "close", "list", "open"]),
   "axis.usage/1": Object.freeze(["summary"]),
-  "axis.worktrees/1": Object.freeze(["create", "discard", "finalise", "list", "remove", "restoreFromRunBase", "setUserEditing", "status"]),
+  "axis.worktrees/1": Object.freeze([
+    "create", "discard", "discardHunks", "discardOperation", "discardOperations", "finalise", "list", "releaseBackup", "remove", "restoreBackup",
+    "restoreFromRunBase", "setUserEditing", "status",
+  ]),
 });
 
 /** Contracts no module may require: the core owns approvals, their resolve and the audit view. */

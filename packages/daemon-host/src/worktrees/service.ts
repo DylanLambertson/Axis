@@ -10,6 +10,7 @@ import type { RandomSource } from "../ports/random.js";
 import type { WorktreeLocator } from "../ports/worktree-locator.js";
 import type { DiscardPreview, WorktreesService } from "../ports/worktrees.js";
 import { DaemonError } from "@axis/daemon";
+import { assertDiscardReady, type DiscardReadiness } from "./discard-ready.js";
 import { worktreeFailure } from "./errors.js";
 import { verifyFinalised } from "./finalise-recovery.js";
 import { assertNoActiveRun, closeWorkspaceTerminals, liveWorkspace, type WorkspaceTerminals } from "./guards.js";
@@ -63,6 +64,8 @@ export interface WorktreesServiceDeps {
     counts(workspaceId: string): { readonly operations: number; readonly bytes: number };
     erase(workspaceId: string, signal: AbortSignal): Promise<{ readonly done: boolean; readonly releasedCount: number; readonly prunedCount: number }>;
   };
+  /** DC-4f: the discard composition's readiness (`discard-ready.ts`); absent: no discard composed. */
+  readonly discardReady?: () => DiscardReadiness;
 }
 
 export interface WorktreesRuntime {
@@ -289,6 +292,7 @@ export function createWorktreesService(deps: WorktreesServiceDeps): WorktreesRun
           // under this call's own tier-4 confirmation.
           if (ws.state !== "FINALISED" && ws.state !== "REMOVING") throw worktreeFailure("E_CONFLICT", "not_finalised");
           assertNoActiveRun(journal, deps.runs, ws.id);
+          assertDiscardReady(deps.discardReady); // the store must be able to erase what git's removal leaves behind
           // A discard or restore still running in this workspace refuses the removal before anything changes.
           if (deps.discardRemoval?.busy(ws.id) === true) throw worktreeFailure("E_CONFLICT", "operation_busy");
           await closeWorkspaceTerminals(deps.terminals, ws.id, ctx.signal);

@@ -37,7 +37,7 @@ const M = [
   ["h", "the admission never given back", "admitted?.(); // every exit gives the admission back", ""],
   ["h", "the restore's 16 MiB not checked", "if (total > OPERATION_BYTES || blobs > OPERATION_BYTES)", "if (blobs > OPERATION_BYTES)"],
   ["h", "the admission refusal ignored", "if (admitted === undefined)\n                        throw new AxisError(\"E_UNAVAILABLE\", \"refused\");", ""],
-  ["h", "a workspace call's refusal a defect", "throw e.reason === \"not_found\" ? discardError(\"workspace_not_ready\") : new AxisError(\"E_UNAVAILABLE\", \"refused\");", "throw e;"],
+  ["h", "a workspace call's refusal a defect", "return workspaceCallAnswer(e);", "throw e;"],
   ["h", "the compare-and-swap skipped under acceptUncertain", "if (f.digest !== picked[i].afterDigest)", "if (!acceptUncertain && f.digest !== picked[i].afterDigest)"],
   ["h", "every file written with the first backup", "const out = await call.replace(files[i], blobs[i]);", "const out = await call.replace(files[i], blobs[0]);"],
   ["h", "every backup read for the first file", "for (const p of picked)\n                blobs.push(await deps.core.readBlob(workspaceId, op, p.fileId));", "for (const p of picked)\n                blobs.push(await deps.core.readBlob(workspaceId, op, picked[0].fileId));"],

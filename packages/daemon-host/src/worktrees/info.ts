@@ -24,9 +24,12 @@ export function dirtyCounts(dirty: readonly DirtyEntry[]): { staged: number; uns
   return { staged, unstaged, untracked };
 }
 
-/** The wire state of a journal workspace; the journal-only crash-visibility states are not sent. */
-export function wireState(state: Workspace["state"]): "READY" | "FINALISED" | "CLEANED" | undefined {
-  if (state === "READY" || state === "FINALISED") return state;
+/**
+ * The wire state of a journal workspace. `REMOVING` is sent (DC-4f): a removal that stopped is not cleaned, and the user
+ * resumes it with `remove`. The journal-only crash-visibility states (CREATING, FAILED) are not sent.
+ */
+export function wireState(state: Workspace["state"]): "READY" | "FINALISED" | "REMOVING" | "CLEANED" | undefined {
+  if (state === "READY" || state === "FINALISED" || state === "REMOVING") return state;
   return state === "REMOVED" ? "CLEANED" : undefined;
 }
 

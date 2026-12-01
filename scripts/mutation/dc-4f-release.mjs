@@ -33,7 +33,6 @@ const T = {
   p: [`${P}/protocol/dist/test/contracts-worktrees.test.js`],
   h: [RELEASE],
 };
-const UNREACHABLE = "equivalent: no path returns a record to CONFIRMED after this state, and prepare refuses every state but CONFIRMED, so a prepared handle can never see this bump";
 const M = [
   // The handle.
   ["s", "a second spend allowed", "if (used || closed)", "if (false)"],
@@ -51,11 +50,11 @@ const M = [
   ["s", "close ignored", "closed = true;", ""],
   // The manager: prepare and every bump.
   ["m", "a challenge below tier 4 prepared", "if (deferred && !rec.native) {", "if (false) {"],
-  ["m", "the bump of AWAITING_NATIVE", "rec.state = \"AWAITING_NATIVE\";\n            rec.generation++;", "rec.state = \"AWAITING_NATIVE\";", UNREACHABLE],
-  ["m", "the bump of a withdraw", "rec.generation++;\n        this.#byRef.delete(rec.ref);", "this.#byRef.delete(rec.ref);", "equivalent: a withdrawn record is no longer stored, which spend's live() check refuses first"],
-  ["m", "the bump of a confirmation", "#confirm(rec) {\n        rec.generation++;", "#confirm(rec) {", UNREACHABLE],
+  ["m", "the bump of AWAITING_NATIVE", "rec.state = \"AWAITING_NATIVE\";\n            rec.generation++;", "rec.state = \"AWAITING_NATIVE\";"],
+  ["m", "the bump of a withdraw", "rec.generation++;\n        this.#byRef.delete(rec.ref);", "this.#byRef.delete(rec.ref);"],
+  ["m", "the bump of a confirmation", "#confirm(rec) {\n        rec.generation++;", "#confirm(rec) {"],
   ["m", "the bump of every ending (expiry, burn, denial)", "#finish(rec, state) {\n        rec.generation++;", "#finish(rec, state) {"],
-  ["m", "the bump of the sweep's drop", "r.generation++;\n                this.#byRef.delete(ref);", "this.#byRef.delete(ref);", "equivalent: the sweep drops only a record already ended (its ending bumped), and a dropped record fails live() first"],
+  ["m", "the bump of the sweep's drop", "r.generation++;\n                this.#byRef.delete(ref);", "this.#byRef.delete(ref);"],
   // The gate.
   ["g", "a tier below 4 deferred", "if (input.tier !== 4)\n        throw new ApprovalError(\"E_INVALID_ARGUMENT\");", ""],
   ["g", "a refused spend passed on raw", "return handle.spend();\n                }\n                catch (e) {\n                    throw parts.toGateError(e);", "return handle.spend();\n                }\n                catch (e) {\n                    throw e;"],
@@ -91,9 +90,9 @@ const M = [
   ["s", "an expired spend not remembered as refused", "refused = \"token_expired\";", ""],
   ["s", "a changed record's spend not remembered as refused", "refused = \"not_live\";", ""],
   ["s", "a completion for a handle that did not spend", "if (!mine)\n                throw new ChallengeError(\"E_INTERNAL\", \"No completion for an approval this handle did not spend\");\n            once();\n            try {", "once();\n            try {"],
-  ["p", "a copied spec losing its flag", "copy[\"approvalSpend\"] = \"in-handler\";", ""],
-  ["p", "an accessor flag copied", "if (!(\"value\" in flag) || flag.value !== \"in-handler\")\n            return undefined;", "", "equivalent: specProblem, called just before in the same lookup, already refuses an accessor flag and any value but in-handler, so the copy never sees one"],
-  ["h", "a spend covering another method accepted", "if (covered.method !== \"releaseBackup\")\n                        return false;", ""],
+  ["p", "a copied spec losing its flag", "return { ...fields, approvalSpend: flag.value };", "return { ...fields };"],
+  ["p", "an accessor flag copied", "if (!(\"value\" in flag))\n            return null;", "", "equivalent: the snapshot then carries approvalSpend: undefined as an own key, and specProblem, run on that same snapshot, refuses any approvalSpend present but not in-handler, so the lookup still answers undefined"],
+  ["h", "a spend covering another method accepted", "covered.method !== \"releaseBackup\" || ", ""],
   ["g", "the challenge kept after a successful spend", "    spentNow();\n    try {\n        handle.succeeded();", "    try {\n        handle.succeeded();"],
 ];
 runMutants({ root, files: F, tests: T, mutants: M, timeoutMs: 900_000 });
