@@ -12,15 +12,23 @@
 import { useEffect, useRef, useState, type Ref } from "react";
 import type { ModuleContext } from "@axis/shell-sdk";
 import { TEXT, sizeText } from "./text.js";
-import { TreeController, type Entry, type Listing, type Shown, type TreeState } from "./treeState.js";
+import { TreeController, type Entry, type Listing, type Shown, type TreeCalls, type TreeState } from "./treeState.js";
 
 export { actionOf, childPath, shownOf, type Entry, type Listing, type Shown } from "./treeState.js";
+
+/** The tree's two calls from the context: the module's literal pairs, each call's own signal passed through. */
+export function treeCalls(ctx: Pick<ModuleContext, "daemon">): TreeCalls {
+  return {
+    list: (params, signal) => ctx.daemon.request("axis.files/1", "list", params, { signal }),
+    read: (params, signal) => ctx.daemon.request("axis.files/1", "read", params, { signal }),
+  };
+}
 
 export function TreeView({ ctx, workspaceId }: { readonly ctx: ModuleContext; readonly workspaceId: string }) {
   const [state, setState] = useState<TreeState>({ path: "", trail: [], listing: { kind: "loading" }, shown: { kind: "none" } });
   const [tree, setTree] = useState<TreeController | undefined>(undefined);
   useEffect(() => {
-    const controller = new TreeController(ctx, workspaceId, setState);
+    const controller = new TreeController(treeCalls(ctx), workspaceId, setState);
     setTree(controller);
     controller.go("");
     return () => controller.dispose();
