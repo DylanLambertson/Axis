@@ -134,6 +134,9 @@ jobs:
       - name: The backup store's responsiveness (DC-4b)
         run: node scripts/mutation/backup-store-lag.mjs "$PWD"
 
+      - name: The typed module daemon rule (two exact types)
+        run: node scripts/mutation/module-typed.mjs "$PWD"
+
   mutation-handler:
     # The discard handler and its recovery reads: one set of about 43 minutes, so its own job.
     # Advisory, like ci.yml's mutation job: every mutant must be killed and no anchor may be stale (test/gate/mutation-wired.test.mjs

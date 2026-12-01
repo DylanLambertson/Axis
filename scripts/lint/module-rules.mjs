@@ -6,7 +6,8 @@
 // - the manifest file: a type-only import of @axis/shell-sdk and one `export const manifest` of plain data, nothing else, so
 //   its import graph cannot pull the module's code into the initial chunk and the manifest can be read without running code;
 // - daemon pairs: every `.request` in a module is called with two literals, and the pairs equal the manifest's
-//   `requires.contracts`;
+//   `requires.contracts` (module-typed.mjs holds the same line on the type checker, where a key in a const or a template is
+//   visible and the context is held to two exact types);
 // - the module table (apps/desktop/renderer/modules.ts): literal `import("@axis/module-<name>")` loaders and static
 //   imports of each module's manifest subpath, nothing else;
 // - the bundle: no static import edge from the renderer entry reaches a module's files (esbuild's metafile).
