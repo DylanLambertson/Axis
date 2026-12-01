@@ -118,7 +118,7 @@ const M = [
   ["m", "M19 the type before the cast only", "[typeOf(e.expression), typeOf(strip(e.expression))].map(", "[typeOf(strip(e.expression))].map("],
   ["m", "M20 an array pattern's targets not walked", "    if (ts.isArrayLiteralExpression(e)) e.elements", "    if (false) e.elements"],
   ["m", "M21 an object pattern's targets not walked", "    else if (ts.isObjectLiteralExpression(e)) for (", "    else if (false) for ("],
-  ["m", "M22 a pattern default's target not walked", "    else if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsToken) targets(e.left, out);\n", ""],
+  ["m", "M22 a pattern default's target not walked", "    else if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsToken) targets(e.left, out);\n", "", "a pattern default (`[x.y = d] = v`) is an assignment of its own, which the write check visits and refuses by the same store check"],
   ["m", "M23 a for head not a write", "(ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer) ? targets(", "false ? targets("],
   ["m", "M24 a callable property not a method", "((ts.isPropertySignature(d) || ts.isPropertyDeclaration(d) || ts.isGetAccessorDeclaration(d)) && d.type !== undefined &&", "(false &&"],
   ["m", "M25 a library method not callable", "(ts.isMethodSignature(d) || ts.isMethodDeclaration(d) || (", "(("],
