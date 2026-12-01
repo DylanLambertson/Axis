@@ -288,3 +288,26 @@ test("a failure after the erase started never goes back to FINALISED, even with 
   assert.equal(existsSync(String(r.journal.getWorkspace(id)?.worktreePath)), true, "the directory is still there");
   assert.equal(r.journal.getWorkspace(id)?.state, "REMOVING", "never FINALISED once the erase started");
 });
+
+test("the discard store not ready: remove is refused before any confirmation is asked, starting or failed, and runs once ready", { skip }, async (t) => {
+  const { r, user } = await setup(t);
+  const { id } = await withBackups(r, user, ["one\n"]);
+  const knobs = (r.discard as NonNullable<Rig["discard"]>).knobs;
+  const reasonOf = (x: { error?: { code?: string; details?: Record<string, unknown> } }): string => `${x.error?.code}:${String(x.error?.details?.["reason"])}`;
+  for (const [state, reason] of [["starting", "discard_starting"], ["failed", "discard_store_unavailable"]] as const) {
+    knobs.readiness = state;
+    const before = r.nativeConfirms().length;
+    assert.equal(reasonOf(await user.call(WT, "remove", { id }, newKey())), `E_UNAVAILABLE:${reason}`, state);
+    assert.equal(r.nativeConfirms().length, before, `${state}: no confirmation asked`);
+    // remove itself (past its hook) refuses the same way, before git's removal.
+    await assert.rejects(r.binding.service.remove({ id }, svcCtx as never), (e: unknown) => (e as { details?: Record<string, unknown> }).details?.["reason"] === reason);
+    assert.equal(r.journal.getWorkspace(id)?.state, "FINALISED", `${state}: nothing changed`);
+    assert.equal(existsSync(String(r.journal.getWorkspace(id)?.worktreePath)), true, `${state}: the worktree is in place`);
+    assert.equal(blobs(r).length, 1, `${state}: the backup kept`);
+  }
+  knobs.readiness = "ready";
+  const i = await challenge(r, user, { id });
+  await approve(r, user, i);
+  assert.deepEqual((await retry(user, id, i.c.challengeId, i.key)).result, { id, state: "CLEANED" });
+  assert.deepEqual(blobs(r), []);
+});

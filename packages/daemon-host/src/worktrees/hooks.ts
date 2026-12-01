@@ -4,6 +4,7 @@ import type { ApprovalContentHook } from "@axis/daemon";
 import type { Journal } from "@axis/journal";
 import type { RunsService } from "../ports/runs.js";
 import type { WorktreeLocator } from "../ports/worktree-locator.js";
+import { assertDiscardReady, type DiscardReadiness } from "./discard-ready.js";
 import { worktreeFailure } from "./errors.js";
 import { assertNoActiveRun, liveWorkspace } from "./guards.js";
 import { gitRemovalDone } from "./removal-proof.js";
@@ -31,6 +32,8 @@ export interface WorktreeHookDeps {
    * or spent (the gate spends before the handler runs), so the refusal costs the user nothing; `remove` checks again.
    */
   readonly discardBusy?: (workspaceId: string) => boolean;
+  /** DC-4f: the discard composition's readiness (`discard-ready.ts`); `remove` is refused before any spend unless ready. */
+  readonly discardReady?: () => DiscardReadiness;
 }
 
 /** The line's count of discard backups (DC-4f): first, so a cut line never loses it. Counts only. */
@@ -114,6 +117,7 @@ export function createWorktreeContentHooks(deps: WorktreeHookDeps): { readonly f
           async () => {
             const ws = check(id, needs);
             assertNoActiveRun(deps.journal, deps.runs, ws.id);
+            if (needs === "FINALISED") assertDiscardReady(deps.discardReady);
             if (needs === "FINALISED" && deps.discardBusy?.(ws.id) === true) throw worktreeFailure("E_CONFLICT", "operation_busy");
             const kept = needs === "FINALISED" ? deps.journal.discardReads?.retained(ws.id) : undefined;
             // A removal whose git step is PROVEN done (REMOVING, the recorded path absent and git no longer listing it): only

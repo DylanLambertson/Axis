@@ -189,7 +189,7 @@ export async function worktreesRig(options: RigOptions = {}): Promise<Rig> {
   let manager: ManagerShape | undefined;
   const discard = options.discard === undefined ? undefined : await discardStack(tmp, db, journal, audit, options.discard);
   const binding = createWorktreesBindingForTest({
-    ...(discard === undefined ? {} : { discardRemoval: discard.removal }),
+    ...(discard === undefined ? {} : { discardRemoval: discard.removal, discardReady: () => discard.knobs.readiness }),
     journal,
     audit: { append: (e) => (options.failAudit?.(e) === true ? ((): never => { throw new Error("audit down"); })() : audit.append(e)) },
     transact: (fn) => withTransaction(db, fn),

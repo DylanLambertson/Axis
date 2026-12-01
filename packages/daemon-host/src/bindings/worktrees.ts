@@ -48,6 +48,10 @@ export interface WorktreesBindingDeps {
   readonly onPreview?: (target: string, contentDigest: string, text: string, fingerprint?: string) => void;
   /** DC-4f: the erase of a removed workspace's discard backups (`discard/removal.ts`); absent: none to erase. */
   readonly discardRemoval?: WorktreesServiceDeps["discardRemoval"];
+  /** DC-4f: the discard composition's readiness: `remove` refuses, before any spend, unless it is ready. */
+  readonly discardReady?: WorktreesServiceDeps["discardReady"];
+  /** The host's one project mutex, when the composition built it first (the discard composition takes the same one). */
+  readonly mutex?: ProjectMutex;
 }
 
 /**
@@ -158,7 +162,7 @@ function build(deps: WorktreesBindingDeps, seams: WorktreesTestSeams): Worktrees
     ...(deps.lockTimeoutMs === undefined ? {} : { lockTimeoutMs: deps.lockTimeoutMs }),
   });
   const shape = seams.wrapManager?.(adapt(manager, runner)) ?? adapt(manager, runner);
-  const mutex = new ProjectMutex();
+  const mutex = deps.mutex ?? new ProjectMutex();
   const locator = createWorktreeLocator({
     journal: deps.journal,
     worktreeRoot: deps.worktreeRoot,
@@ -182,6 +186,7 @@ function build(deps: WorktreesBindingDeps, seams: WorktreesTestSeams): Worktrees
     runs: deps.runs,
     ...(deps.terminals === undefined ? {} : { terminals: deps.terminals }),
     ...(deps.discardRemoval === undefined ? {} : { discardRemoval: deps.discardRemoval }),
+    ...(deps.discardReady === undefined ? {} : { discardReady: deps.discardReady }),
     now: deps.now,
     random: deps.random,
     platform: deps.platform,
@@ -204,6 +209,7 @@ function build(deps: WorktreesBindingDeps, seams: WorktreesTestSeams): Worktrees
     needsAttention: runtime.needsAttention,
     confirmCounts: (id, counts) => void confirmed.set(id, counts),
     ...(deps.discardRemoval === undefined ? {} : { discardBusy: (id: string) => (deps.discardRemoval as NonNullable<typeof deps.discardRemoval>).busy(id) }),
+    ...(deps.discardReady === undefined ? {} : { discardReady: deps.discardReady }),
     ...(deps.onPreview === undefined ? {} : { onPreview: deps.onPreview }),
   });
   return { service: runtime.service, locator, content, needsAttention: runtime.needsAttention, mutex, assertNoDrift: (w) => driftFor(w.workTree) };

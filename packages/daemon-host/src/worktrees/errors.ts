@@ -77,6 +77,8 @@ const EXTRA_TEXT: Readonly<Record<string, string>> = {
   operation_busy: "A discard or restore in this workspace is still running. Try again when it ends.",
   backups_changed: "The workspace's discard backups changed after you confirmed. Review and confirm again.",
   history_stuck: "The workspace's discard history cannot be pruned. It needs attention.",
+  discard_starting: "The discard backups are still being checked after the start. Try again shortly.",
+  discard_store_unavailable: "The discard backup store is unavailable, so this workspace cannot be removed. Restart Axis; if it persists, it needs attention.",
 };
 
 const reasonText = (reason: string): string | undefined =>
