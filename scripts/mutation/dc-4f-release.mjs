@@ -23,7 +23,7 @@ const F = {
 const CHALLENGE = ["hardening", "lifecycle", "manager", "plugin-requester", "prepare"].map((n) => `${P}/challenge/dist/test/${n}.test.js`);
 const DEFERRED = `${P}/daemon-host/dist/test/approvals-deferred.test.js`;
 const RELEASE = `${P}/daemon-host/dist/test/discard-release-handler.test.js`;
-const PIPELINE = [DEFERRED, ...["approval", "approval2", "effect-possible", "shutdown"].map((n) => `${P}/daemon/dist/test/${n}.test.js`)];
+const PIPELINE = [DEFERRED, ...["approval", "approval2", "deferred", "effect-possible", "shutdown"].map((n) => `${P}/daemon/dist/test/${n}.test.js`)];
 const T = {
   s: [...CHALLENGE, DEFERRED, RELEASE],
   m: CHALLENGE,
@@ -85,5 +85,14 @@ const M = [
   ["h", "the key freed after the spend", "context.effectPossible?.();", ""],
   ["h", "a refused spend answered as a defect", "if (refusedSpend)\n                throw approvalGone();", ""],
   ["h", "the registry never entered", "const leave = deps.running.enter(workspaceId);", "const leave = () => undefined;"],
+  ["a", "a refused spend counted as spent", "const covered = spend();\n            spendCalled = true;", "spendCalled = true;\n            const covered = spend();"],
+  ["g", "a refused spend's closing row not written (failure)", "handle.recordRefusal(); // a refused spend's row went down with the handler's transaction", ""],
+  ["g", "a refused spend's closing row not written (success)", "handle.close();\n    handle.recordRefusal();", "handle.close();"],
+  ["s", "an expired spend not remembered as refused", "refused = \"token_expired\";", ""],
+  ["s", "a changed record's spend not remembered as refused", "refused = \"not_live\";", ""],
+  ["s", "a completion for a handle that did not spend", "if (!mine)\n                throw new ChallengeError(\"E_INTERNAL\", \"No completion for an approval this handle did not spend\");\n            once();\n            try {", "once();\n            try {"],
+  ["p", "a copied spec losing its flag", "copy[\"approvalSpend\"] = \"in-handler\";", ""],
+  ["p", "an accessor flag copied", "if (!(\"value\" in flag) || flag.value !== \"in-handler\")\n            return undefined;", "", "equivalent: specProblem, called just before in the same lookup, already refuses an accessor flag and any value but in-handler, so the copy never sees one"],
+  ["h", "a spend covering another method accepted", "if (covered.method !== \"releaseBackup\")\n                        return false;", ""],
 ];
 runMutants({ root, files: F, tests: T, mutants: M, timeoutMs: 900_000 });

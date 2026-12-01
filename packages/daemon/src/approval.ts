@@ -116,6 +116,16 @@ export async function runApproval(a: ApprovalStep): Promise<Outcome> {
     return fail("E_INTERNAL", "Internal error");
   };
 
+  // An `approvalSpend: "in-handler"` method (tier 4 only, and only through a gate that can defer): the handler spends.
+  // Checked BEFORE a challenge is issued, so the user is never asked to confirm a call that could never run (a policy that
+  // raised the tier past 4, a gate without the deferred spend).
+  const deferred = p.spec.approvalSpend === "in-handler";
+  if (deferred && (tier !== 4 || typeof gate.executeDeferred !== "function")) {
+    await auditor.soft("error", { decision: "allow", reason: "approval_gate_error" });
+    d.onInternalError?.(correlationId, new Error("a deferred approval spend needs tier 4 and a gate that can defer it"));
+    return fail("E_INTERNAL", "Internal error");
+  }
+
   if (!approval) {
     let contentDigest: string;
     try {
@@ -157,13 +167,6 @@ export async function runApproval(a: ApprovalStep): Promise<Outcome> {
     return fail("E_APPROVAL_REQUIRED", "Confirmation required", { challenge: shown as unknown as JsonValue });
   }
 
-  // An `approvalSpend: "in-handler"` method (tier 4 only, and only through a gate that can defer): the handler spends.
-  const deferred = p.spec.approvalSpend === "in-handler";
-  if (deferred && (tier !== 4 || typeof gate.executeDeferred !== "function")) {
-    await auditor.soft("error", { decision: "allow", reason: "approval_gate_error" });
-    d.onInternalError?.(correlationId, new Error("a deferred approval spend needs tier 4 and a gate that can defer it"));
-    return fail("E_INTERNAL", "Internal error");
-  }
   let spendCalled = false;
 
   // Spend the approval and run the action inside it, under the content lock. The action runs at most once.
@@ -176,10 +179,13 @@ export async function runApproval(a: ApprovalStep): Promise<Outcome> {
     started = true;
     // The deferred path is spent only when the handler spends it: until then a cancel still withdraws the approval.
     if (spend === undefined) state.spent = true;
+    // Counted only once the spend RETURNED: a refused spend (it throws) leaves the call unspent, so a handler that swallows
+    // the refusal and answers success is still refused below.
     const spendNow = spend === undefined ? undefined : (): ConfirmedAction => {
+      const covered = spend();
       spendCalled = true;
       state.spent = true;
-      return spend();
+      return covered;
     };
     pending = (async () => {
       const outcome = await action(confirmed, spendNow);

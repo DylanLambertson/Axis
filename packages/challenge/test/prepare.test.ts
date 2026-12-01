@@ -211,16 +211,61 @@ test("a deferred spend refuses a record whose generation, caller, request or con
 test("every write of a record's state, token or presence bumps its generation (what a deferred spend relies on)", async () => {
   const { readFileSync } = await import("node:fs");
   const { fileURLToPath } = await import("node:url");
-  const src = (f: string): string[] => readFileSync(fileURLToPath(new URL(`../../src/${f}`, import.meta.url)), "utf8").split("\n");
+  // The code without comments (a bump turned into a comment does not count).
+  const code = (f: string): string[] =>
+    readFileSync(fileURLToPath(new URL(`../../src/${f}`, import.meta.url)), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "").split("\n");
   let writes = 0;
-  for (const f of ["manager.ts", "spend.ts"]) {
-    const lines = src(f);
+  for (const f of ["manager.ts", "spend.ts", "types.ts", "quota.ts"]) { // tombstones.ts keeps its own map, of tombstones, not records
+    const lines = code(f);
+    const all = lines.join("\n");
+    // Only the plain forms are allowed, so each can be found: no bracket access, no Object.assign or defineProperty on a record.
+    assert.doesNotMatch(all, /\[\s*["'`](state|tokenExpiresAt|generation)["'`]\s*\]/, `${f}: a bracketed record field`);
+    assert.doesNotMatch(all, /Object\.(assign|defineProperty|defineProperties)\s*\(/, `${f}: a record written through Object`);
     lines.forEach((line, i) => {
-      if (!/\.(state|tokenExpiresAt) = |#byRef\.delete\(/.test(line) || /^\s*(\/\/|\*)/.test(line)) return;
+      if (!/\.(state|tokenExpiresAt)\s*=(?!=)|#byRef\.delete\s*\(/.test(line)) return;
       writes++;
-      const near = [lines[i - 3], lines[i - 2], lines[i - 1], lines[i + 1]].some((l) => l !== undefined && /\.generation\+\+/.test(l));
+      const near = [lines[i - 3], lines[i - 2], lines[i - 1], lines[i + 1]].some((l) => l !== undefined && /\.generation\s*(\+\+|\+=\s*1\b)/.test(l));
       assert.ok(near, `${f}:${i + 1} writes the record without a generation bump next to it: ${line.trim()}`);
     });
   }
-  assert.ok(writes >= 7, `found ${writes} writes`);
+  assert.equal(writes, 7, `found ${writes} writes: a new write site must be listed here (and bump the generation)`);
+});
+
+test("a completion only for a handle that spent, once: succeeded or failed without a spend, or failed twice, throw", () => {
+  const s = setup();
+  const unspent = s.manager.prepare(approve(s.manager, issue(s.manager)), CALLER, run);
+  const n = s.events.length;
+  assert.throws(() => unspent.succeeded(), code("E_INTERNAL"));
+  assert.throws(() => unspent.failed(new Error("x")), code("E_INTERNAL"));
+  assert.equal(s.events.length, n, "no forged completion row");
+  const spent = s.manager.prepare(approve(s.manager, issue(s.manager)), CALLER, run);
+  spent.spend();
+  assert.throws(() => spent.failed(new Error("x")), internal(true));
+  assert.throws(() => spent.failed(new Error("again")), code("E_INTERNAL"));
+  assert.equal(s.events.filter((e) => e.payload["phase"] === "completed").length, 1, "one completion row");
+});
+
+test("a refused deferred spend can be recorded again after its caller's rollback, once; a successful one records nothing more", () => {
+  const s = setup();
+  const id = approve(s.manager, issue(s.manager));
+  const h = s.manager.prepare(id, CALLER, run);
+  s.clock.t += 30_001; // the token expires between prepare and spend
+  assert.throws(() => h.spend(), code("E_CONFLICT"));
+  const before = s.events.length;
+  h.recordRefusal();
+  h.recordRefusal();
+  const added = s.events.slice(before);
+  assert.deepEqual(added.map((e) => [e.outcome, e.payload["phase"], e.payload["reason"]]), [["denied", "spend_refused", "token_expired"]]);
+  const ok = s.manager.prepare(approve(s.manager, issue(s.manager)), CALLER, run);
+  ok.spend();
+  const n = s.events.length;
+  ok.recordRefusal();
+  assert.equal(s.events.length, n);
+  // A spend refused because the record changed: the same closing row, with its reason.
+  const w = approve(s.manager, issue(s.manager));
+  const g = s.manager.prepare(w, CALLER, run);
+  s.manager.withdraw(w, CALLER);
+  assert.throws(() => g.spend(), code("E_CONFLICT"));
+  g.recordRefusal();
+  assert.deepEqual([s.events.at(-1)?.payload["phase"], s.events.at(-1)?.payload["reason"]], ["spend_refused", "not_live"]);
 });

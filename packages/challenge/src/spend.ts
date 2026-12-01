@@ -23,12 +23,15 @@ export interface SpendSite {
 /**
  * The single-use handle of a checked approval (see `ChallengeManager.prepare`). `spend` is synchronous: a deferred one
  * re-reads the record (the same one, its generation unchanged since prepare, so still CONFIRMED, for the same caller,
- * request and content, its token unexpired) before it spends; the completion is recorded once.
+ * request and content, its token unexpired) before it spends; the completion is recorded once. It does not recompute the
+ * content: the content's check between prepare and spend rests on the caller's content lock, held across both.
  */
 export function preparedSpend(site: SpendSite): PreparedSpend {
   const { rec, bound } = site;
   let used = false;
   let mine = false;
+  /** Why a deferred spend was refused (its own row may be rolled back with the caller's transaction). */
+  let refused: string | undefined;
   let closed = false;
   let completed = false;
   const once = (): void => {
@@ -47,10 +50,12 @@ export function preparedSpend(site: SpendSite): PreparedSpend {
           rec.requester === bound.actor && rec.connectionId === bound.connectionId &&
           rec.requestDigest === bound.requestDigest && safeEqual(rec.digest, bound.digest);
         if (!same) {
+          refused = "not_live";
           site.emit("denied", { phase: "execute", reason: "not_live", state: rec.state });
           throw new ChallengeError("E_CONFLICT", "This confirmation was already used or has ended", { state: rec.state });
         }
         if (site.mono() >= rec.tokenExpiresAt) {
+          refused = "token_expired";
           site.expire();
           throw new ChallengeError("E_CONFLICT", "The confirmation expired; ask again");
         }
@@ -67,6 +72,7 @@ export function preparedSpend(site: SpendSite): PreparedSpend {
       return mine;
     },
     succeeded(): void {
+      if (!mine) throw new ChallengeError("E_INTERNAL", "No completion for an approval this handle did not spend");
       once();
       try {
         site.emit("success", { phase: "completed" });
@@ -75,6 +81,7 @@ export function preparedSpend(site: SpendSite): PreparedSpend {
       }
     },
     failed(error: unknown): never {
+      if (!mine) throw new ChallengeError("E_INTERNAL", "No completion for an approval this handle did not spend");
       once();
       // Nothing the action throws crosses this boundary except a protocol-shaped code and its safe message: the rest may carry paths or secrets.
       const errorName = safeName(error);
@@ -87,6 +94,16 @@ export function preparedSpend(site: SpendSite): PreparedSpend {
     },
     close(): void {
       closed = true;
+    },
+    recordRefusal(): void {
+      if (refused === undefined || mine) return;
+      const reason = refused;
+      refused = undefined;
+      try {
+        site.emit("denied", { phase: "spend_refused", reason });
+      } catch {
+        // best effort: the refusal itself already happened
+      }
     },
   };
 }

@@ -24,6 +24,11 @@ export interface PreparedSpend {
   succeeded(): void;
   failed(error: unknown): never;
   close(): void;
+  /**
+   * After the action: a deferred spend that was REFUSED wrote its row inside the caller's transaction, which rolls back
+   * with the refusal; this writes a closing `spend_refused` row outside it, once. Nothing when the spend succeeded.
+   */
+  recordRefusal(): void;
 }
 
 /** What `consume` hands to the action: the verified facts, nothing secret. */

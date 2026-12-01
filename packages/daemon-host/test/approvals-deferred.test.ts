@@ -143,15 +143,13 @@ test("a replay from another connection costs a fresh approval on both paths, and
   }
 });
 
-test("the flag below tier 4 is refused before anything is spent, and the handler never runs", async (t) => {
+test("the flag below tier 4 is refused BEFORE a challenge is issued: the user is never asked, the handler never runs", async (t) => {
   const { r, user } = await rigged(t);
   const first = await user.call(T, "defer3", { id: "ws-1" }, newKey());
-  const c = challengeOf(first);
-  assert.equal((await resolve(user, c)).ok, true);
-  const res = await user.call(T, "defer3", { id: "ws-1", approval: { challengeId: c.challengeId } }, newKey());
-  assert.equal(res.error?.code, "E_INTERNAL");
+  assert.equal(first.error?.code, "E_INTERNAL");
+  assert.equal(r.challengeEvents.filter((e) => e.payload["phase"] === "issued").length, 0, "no challenge, no prompt");
+  assert.equal(r.nativeConfirms().length, 0);
   assert.equal(r.runs.length, 0);
-  assert.equal(authorised(r), 0);
 });
 
 test("the gate's deferred spend refuses a tier below 4 before preparing anything", async (t) => {
@@ -159,4 +157,54 @@ test("the gate's deferred spend refuses a tier below 4 before preparing anything
   const input = { tier: 3 } as Parameters<NonNullable<Rig["approvals"]["gate"]["executeDeferred"]>>[0];
   await assert.rejects(r.approvals.gate.executeDeferred!(input, { challengeId: "A".repeat(43) }, { target: "t", contentDigest: "0".repeat(64) }, async () => 1), (e: unknown) => (e as { code?: string }).code === "E_INVALID_ARGUMENT");
   assert.equal(r.challengeEvents.length, 0);
+});
+
+test("a handler that swallows a REFUSED spend and answers success is refused (E_INTERNAL); the refusal has its closing row", async (t) => {
+  const { r, user } = await rigged(t);
+  const i = await approved(r, user, "defer4");
+  r.deferNext("swallow");
+  const res = await spendWith(user, "defer4", i);
+  assert.equal(res.error?.code, "E_INTERNAL");
+  assert.deepEqual(r.spends, [{ spent: false, error: "E_CONFLICT" }]);
+  assert.equal(authorised(r), 0);
+  assert.ok(r.challengeEvents.some((e) => e.payload["phase"] === "spend_refused" && e.payload["reason"] === "token_expired"), "the refusal is in the audit");
+  assert.ok(r.rpcEvents.some((e) => e.payload["reason"] === "approval_not_spent"));
+});
+
+test("a spend kept past a SUCCESS that spent nothing: E_INTERNAL, and the later spend is refused", async (t) => {
+  const { r, user } = await rigged(t);
+  const i = await approved(r, user, "defer4");
+  r.deferNext("keep-success");
+  assert.equal((await spendWith(user, "defer4", i)).error?.code, "E_INTERNAL");
+  assert.equal(r.kept.length, 1);
+  assert.throws(() => r.kept[0]?.());
+  assert.equal(authorised(r), 0);
+});
+
+test("the deferred path makes execute's own checks first: a challenge issued at tier 3 is refused at tier 4 before anything is prepared", async (t) => {
+  const { requestDigest } = await import("@axis/daemon");
+  const { r } = await rigged(t);
+  const conn = "conn-1".padEnd(22, "_");
+  const base = {
+    identity: { actor: "user", actorId: "user-id", connectionId: conn, windowId: "win-1", trusted: true, clientKind: "desktop" },
+    actor: "user", connectionId: conn, requestId: "q1", correlationId: "c1", contract: "axis.test", contractVersion: 1, method: "defer4",
+    args: { id: "ws-1" }, digest: requestDigest("axis.test", 1, "defer4", { id: "ws-1" }), signal: new AbortController().signal,
+  };
+  const content = { target: "request:x", contentDigest: "0".repeat(64) };
+  const c = await r.approvals.gate.issue({ ...base, tier: 3 } as never, content);
+  const n = r.challengeEvents.filter((e) => e.action === "tier4.execute").length;
+  let ran = false;
+  await assert.rejects(
+    r.approvals.gate.executeDeferred!({ ...base, tier: 4 } as never, { challengeId: c.challengeId }, content, async () => void (ran = true)),
+    (e: unknown) => (e as { code?: string }).code === "E_CONFLICT",
+  );
+  assert.equal(ran, false);
+  assert.equal(r.challengeEvents.filter((e) => e.action === "tier4.execute").length, n, "nothing prepared: no execute row");
+});
+
+test("a successful deferred spend forgets the challenge's listing", async (t) => {
+  const { r, user } = await rigged(t);
+  const i = await approved(r, user, "defer4");
+  assert.equal((await spendWith(user, "defer4", i)).ok, true);
+  assert.equal(r.approvals.stats().pending, 0);
 });

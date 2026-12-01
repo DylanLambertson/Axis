@@ -197,8 +197,16 @@ export function lookupMethodIn(table: Table, contract: string, version: number, 
   if (methods === undefined || !Object.hasOwn(methods, method)) return undefined;
   const spec = methods[method];
   if (spec === undefined || specProblem(spec) !== null) return undefined;
-  // Every field is a data property, so a frozen spec cannot change after the check; anything else is served as a frozen copy.
-  return Object.isFrozen(spec) ? spec : Object.freeze(dataFields(spec) as unknown as MethodSpec);
+  // Every field is a data property, so a frozen spec cannot change after the check; anything else is served as a frozen copy,
+  // the deferred-spend flag included (read as the data property `specProblem` just checked; anything else is refused).
+  if (Object.isFrozen(spec)) return spec;
+  const copy: Record<string, unknown> = { ...dataFields(spec) };
+  const flag = Object.getOwnPropertyDescriptor(spec, "approvalSpend");
+  if (flag !== undefined) {
+    if (!("value" in flag) || flag.value !== "in-handler") return undefined;
+    copy["approvalSpend"] = "in-handler";
+  }
+  return Object.freeze(copy as unknown as MethodSpec);
 }
 
 /** The method's spec, or undefined (the daemon answers E_METHOD_NOT_FOUND). */
