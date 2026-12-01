@@ -8,7 +8,7 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../testing.js';
 import { AxisDaemonApi } from '../../src/daemon/axisDaemonApi.js';
 import { AxisDaemonCallError } from '../../src/daemon/axisDaemonClient.js';
 import { MAX_POLLED_PROJECTS } from '../../src/workspaces/axisDaemonNotice.js';
-import { AxisSnapshotLoader, emptySnapshot, sameSnapshot, workspaceKeyOf } from '../../src/workspaces/axisSnapshotLoader.js';
+import { AxisSnapshotLoader, POLL_GROUP, POLL_PAUSE_MS, emptySnapshot, sameSnapshot, workspaceKeyOf } from '../../src/workspaces/axisSnapshotLoader.js';
 import { type IAxisWorktreeInfo } from '../../src/workspaces/axisWorkspaceData.js';
 import { lastPathSegment } from '../../src/workspaces/displayText.js';
 import { challengeWire, FakeDaemonClient, runWire, wire } from '../daemon/axisDaemonFixtures.js';
@@ -209,5 +209,17 @@ suite('Axis snapshot loader', () => {
 		assert.strictEqual(lastPathSegment('mixed/dir\\leaf'), 'leaf');
 		assert.strictEqual(lastPathSegment('plain'), 'plain');
 		assert.strictEqual(lastPathSegment('///'), '');
+	});
+
+	test('a poll of many projects goes in groups of POLL_GROUP, with POLL_PAUSE_MS between them, in both of its per-project loops', async () => {
+		const client = new FakeDaemonClient();
+		daemonWith(client);
+		client.replies.set('axis.projects.list', { projects: Array.from({ length: 25 }, (_, i) => ({ id: `proj-${i}`, name: `Repo ${i}`, trusted: true })) });
+		const paused: number[] = [];
+		const loader = new AxisSnapshotLoader(new AxisDaemonApi(client), async (ms) => void paused.push(ms));
+		const snapshot = await loader.load({ kind: 'ready' });
+		assert.strictEqual(snapshot.projects.length, 25);
+		assert.deepStrictEqual([POLL_GROUP, POLL_PAUSE_MS], [10, 150]);
+		assert.deepStrictEqual(paused, [150, 150, 150, 150], 'after the 10th and 20th project, in the worktrees loop and the sections loop');
 	});
 });
