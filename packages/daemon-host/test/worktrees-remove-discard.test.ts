@@ -5,7 +5,7 @@
 // resumes. Linux only (the backup store).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { removeDigest } from "../src/worktrees/hooks.js";
@@ -276,6 +276,23 @@ test("the proof: absent (ENOENT only) and not listed by path, branch or managed 
   assert.equal(await done(lists(entry({ id: "ws-1" }))), false, "moved: listed elsewhere with its managed id");
   assert.equal(await done({ list: async () => Promise.reject(new Error("git failed")) } as never), false, "git cannot answer");
   assert.equal(await done(lists(entry({ branch: "refs/heads/axis/other", id: "ws-2" }))), true, "absent and not listed: done");
+  // An admin directory still holding this workspace's metadata (a detached worktree moved anywhere): not done.
+  const common = path.join(r.tmp, "common");
+  const admin = (name: string, body: string | null): void => {
+    mkdirSync(path.join(common, "worktrees", name), { recursive: true });
+    if (body !== null) writeFileSync(path.join(common, "worktrees", name, "axis-workspace.json"), body);
+  };
+  const viaCommon = { getProject: () => ({ path: r.repo, commonDir: common }) } as never;
+  const doneIn = (): Promise<boolean> => gitRemovalDone({ journal: viaCommon, manager: lists() }, ws);
+  assert.equal(await doneIn(), true, "no worktrees directory at all: nothing held");
+  admin("plain", null);
+  admin("other", JSON.stringify({ id: "ws-2" }));
+  assert.equal(await doneIn(), true, "admin directories of other worktrees only");
+  admin("moved", JSON.stringify({ id: "ws-1" }));
+  assert.equal(await doneIn(), false, "this workspace's admin directory is still there");
+  rmSync(path.join(common, "worktrees", "moved"), { recursive: true });
+  admin("odd", "not json");
+  assert.equal(await doneIn(), false, "an admin file that cannot be parsed: fail closed");
 });
 test("remove itself (not only its hook) never skips git's removal without the proof", { skip }, async (t) => {
   const { r, user } = await setup(t);
@@ -321,11 +338,12 @@ test("the discard store not ready: remove is refused before any confirmation is 
   assert.deepEqual(blobs(r), []);
 });
 
-test("a REMOVING workspace whose worktree was MOVED (git worktree move) is refused, nothing erased: git still lists it", { skip }, async (t) => {
+test("a REMOVING workspace whose DETACHED worktree was MOVED out of the root (git worktree move) is refused, nothing erased: git still lists it", { skip }, async (t) => {
   const { r, user } = await setup(t);
   const { id } = await withBackups(r, user, ["one\n"]);
   const from = String(r.journal.getWorkspace(id)?.worktreePath);
   const to = path.join(r.tmp, "moved-away");
+  execFileSync("git", ["-C", from, "checkout", "--quiet", "--detach"]); // no branch to match: only the admin directory can tell
   execFileSync("git", ["-C", r.repo, "worktree", "move", "-f", "-f", from, to]); // Axis locks its worktrees: a user forces the move
   r.journal.transitionWorkspace(id, "REMOVING");
   await assert.rejects(r.binding.service.remove({ id }, svcCtx as never), (e: unknown) => (e as { details?: Record<string, unknown> }).details?.["reason"] === "needs_attention");
