@@ -47,8 +47,8 @@ caller allowed to release on `REMOVING` without a token; it is not reachable fro
 
 ## 4. Tier semantics and what the user is told
 
-The removal's tier-4 native confirmation (`packages/challenge/src/manager.ts:114`, `tier >= 4`;
-`packages/daemon-host/src/gate/approvals.ts:269`) is what authorises the erase of **all** of the workspace's backups.
+The removal's tier-4 native confirmation (`ChallengeManager.issue` in `packages/challenge/src/manager.ts`: `native = tier >= 4`;
+`createApprovals` `issue` in `packages/daemon-host/src/gate/approvals.ts`: the native step) is what authorises the erase of **all** of the workspace's backups.
 - **The text.** Main's remove dialog already exists. Its summary gains one closed line, from a count the journal gives at
   describe time: "N discard backups will be permanently erased (M bytes)." The numbers are counts only, never a path. The
   daemon supplies the counts (`retained()` for the workspace); main owns the wording and the dialog.
@@ -119,10 +119,10 @@ DC-4c-3b checks only that a release with a token-style approval works for a `FIN
 The release (`packages/daemon-host/src/discard/release.ts`) takes its approval as `ReleaseApproval.consume(operationId)`:
 synchronous, called at most once per call, inside the intent's transaction, after the journal's own refusals and after the
 start row. DC-4f wires it under these rules:
-- **A synchronous spend in the transaction.** `ChallengeManager.consume` (`packages/challenge/src/manager.ts:114`) is
+- **A synchronous spend in the transaction.** `ChallengeManager.consume` (`packages/challenge/src/manager.ts`) is
   asynchronous and runs an action callback; wiring it as `manager.consume(..., () => releaseBackup(id, { consume: () =>
   true }))` would spend the approval BEFORE the journal can refuse and put an always-true hook in production. DC-4f
-  provides a synchronous spend that runs inside the intent's transaction (`approvals.ts:269` checks the tier), or proves
+  provides a synchronous spend that runs inside the intent's transaction (`createApprovals` checks the tier), or proves
   that its shape keeps both properties: no approval spent for a call the journal refuses, and no hook true by default.
 - **No always-true hook outside tests.** A source pin refuses `consume: () => true` (and any constant-true hook) in shipped
   code; a test double is never reachable from production. The hook never re-enters the release (the release refuses

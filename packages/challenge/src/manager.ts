@@ -1,7 +1,6 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 import { challengeIdSchema, challengeSchema, type Challenge } from "@axis/protocol";
 import { z } from "zod";
-import { actionFailure, safeName } from "./action-error.js";
 import { challengeDigest, randomToken, safeEqual, sha256Hex } from "./crypto.js";
 import { ChallengeError } from "./errors.js";
 import {
@@ -20,29 +19,21 @@ import {
   type ChallengeAuditSink,
 } from "./schemas.js";
 import { overQuota, type QuotaLimits } from "./quota.js";
+import { preparedSpend } from "./spend.js";
 import { Tombstones } from "./tombstones.js";
-import { limit, MAX_TTL, OPEN, type ChallengeManagerOptions, type ConfirmedAction, type Record_, type ResolveResult, type State, type Subject, type WithdrawResult } from "./types.js";
+import { limit, MAX_TTL, OPEN, type ChallengeManagerOptions, type ConfirmedAction, type PreparedSpend, type Record_, type ResolveResult, type State, type Subject, type WithdrawResult } from "./types.js";
 
 export type { ActorId, ChallengeAuditEvent, ChallengeAuditSink } from "./schemas.js";
-export type { ChallengeManagerOptions, ConfirmedAction, ResolveResult, WithdrawResult } from "./types.js";
+export type { ChallengeManagerOptions, ConfirmedAction, PreparedSpend, ResolveResult, WithdrawResult } from "./types.js";
 
 /**
- * Daemon-side tier-4 challenges (task B4; APR-1, APR-2, G-24).
- *
- *   issue -> resolve(approve) -> [confirmNative] -> consume
- *
- * - Ids are 256 random bits; records are keyed by their SHA-256.
- * - A challenge is single-use, short-lived, and bound to operation, target and
- *   the digest of what will be destroyed.
- * - Only the `user` actor, from the window the challenge was issued to, can
- *   resolve it. Agents get E_POLICY_DENIED.
- * - `consume` re-checks the bound digest against the current state (TOCTOU) and
- *   burns the confirmation whether or not the action then succeeds.
- * - Every phase is audited before it takes effect (fail closed): if the sink
- *   throws, the state does not change.
- *
- * Memory is the store on purpose: a challenge must not survive a daemon
- * restart, so a crash can only ever lose approvals, never replay one.
+ * Daemon-side tier-4 challenges (APR-1, APR-2, G-24): issue -> resolve(approve) -> [confirmNative] -> consume
+ * (or prepare -> spend). Ids are 256 random bits, records keyed by their SHA-256. A challenge is single-use, short-lived,
+ * and bound to operation, target and the digest of what will be destroyed. Only the `user` actor, from the window it was
+ * issued to, can resolve it (agents get E_POLICY_DENIED). `consume` re-checks the bound digest against the current state
+ * (TOCTOU) and burns the confirmation whether or not the action then succeeds. Every phase is audited before it takes
+ * effect (fail closed): if the sink throws, the state does not change. Memory is the store on purpose: a challenge must
+ * not survive a daemon restart, so a crash can only ever lose approvals, never replay one.
  */
 export class ChallengeManager {
   readonly #audit: ChallengeAuditSink;
@@ -133,6 +124,7 @@ export class ChallengeManager {
       state: "PENDING",
       tokenExpiresAt: 0,
       endedAt: 0,
+      generation: 0,
     };
     // Build and validate the wire shape before anything is stored or audited,
     // so a failure leaves no record behind.
@@ -200,6 +192,7 @@ export class ChallengeManager {
     if (rec.native) {
       this.#emit("user", "tier4.challenge", rec, "success", { phase: "resolve", decision: "approve", awaitingNative: true });
       rec.state = "AWAITING_NATIVE";
+      rec.generation++;
       return { challengeId: p.challengeId, state: "approved", nativeRequired: true };
     }
     this.#emit("user", "tier4.challenge", rec, "success", { phase: "resolve", decision: "approve" });
@@ -241,29 +234,15 @@ export class ChallengeManager {
   }
 
   /**
-   * The only way to act on an approval. Called by the daemon when the original
-   * request is retried with `approval: {challengeId}`:
-   *
-   *   manager.consume(request.approval.challengeId,
-   *     { actor: conn.actor, connectionId: conn.id },   // from the transport, never the payload
-   *     { contract, version, method, args: paramsWithoutApproval, target, currentContentDigest },
-   *     (confirmed) => doTheDestructiveThing(confirmed));
-   *
-   * The challenge id is not a bearer credential: the manager looks the record
-   * up by the id's hash and requires the same actor on the same connection that
-   * the challenge was issued to (APR-1), so the daemon keeps no map from id to
-   * grant and an id seen by the renderer or another agent is useless to them.
-   *
-   * `action` runs only if the challenge is a live, fully confirmed approval for
-   * exactly this contract, operation, target and arguments, and the content
-   * digest recomputed now still equals the one the user confirmed (G-24). The
-   * approval is spent before `action` starts (synchronously, before any await),
-   * so two concurrent calls cannot both run and a failing action cannot be
-   * retried on the same approval. Compute `currentContentDigest` while holding
-   * whatever lock protects the content, and call this straight after.
-   *
-   * The daemon bridges to `@axis/worktrees` inside `action`, for example by
-   * calling `markDiscardConfirmed()` there.
+   * Acts on an approval, when the original request is retried with `approval: {challengeId}`:
+   * `consume(id, { actor, connectionId } (from the transport, never the payload), { contract, version, method, args,
+   * target, currentContentDigest }, (confirmed) => doTheDestructiveThing(confirmed))`. The id is not a bearer
+   * credential: the record is looked up by the id's hash and needs the same actor on the same connection it was issued
+   * to (APR-1), so an id seen by the renderer or another client is useless. `action` runs only for a live, fully confirmed
+   * approval of exactly this contract, operation, target and arguments, with the content digest recomputed now equal to
+   * the confirmed one (G-24). The approval is spent before `action` starts (synchronously, before any await), so two
+   * concurrent calls cannot both run and a failing action cannot be retried on it. Compute `currentContentDigest` under
+   * the lock that protects the content, and call this straight after. (`prepare`, `spend`, the action, the completion.)
    */
   async consume<T>(
     challengeId: string,
@@ -271,13 +250,45 @@ export class ChallengeManager {
     context: z.input<typeof executeContextSchema>,
     action: (confirmed: ConfirmedAction) => T | Promise<T>,
   ): Promise<T> {
+    const prepared = this.#prepare(challengeId, caller, context, () => {
+      if (typeof action !== "function") throw new ChallengeError("E_INVALID_ARGUMENT", "Invalid action");
+    }, false);
+    // Spend first (synchronously, before any await), then audit, then act.
+    const confirmed = prepared.spend();
+    let result: T;
+    try {
+      result = await action(confirmed);
+    } catch (error) {
+      return prepared.failed(error);
+    }
+    prepared.succeeded();
+    return result;
+  }
+
+  /**
+   * A deferred spend (DC-4f: a release spends only once the journal accepted it, inside its own transaction): exactly
+   * `consume`'s checks, nothing spent, and a challenge below tier 4 (no native confirmation) refused and burned. The
+   * handle (spend.ts): a synchronous single-use `spend()` that re-reads the record first; never called, the challenge
+   * stays CONFIRMED for a retry and expires as usual.
+   */
+  prepare(challengeId: string, caller: z.input<typeof callerSchema>, context: z.input<typeof executeContextSchema>): PreparedSpend {
+    return this.#prepare(challengeId, caller, context, () => undefined, true);
+  }
+
+  #prepare(
+    challengeId: string,
+    caller: z.input<typeof callerSchema>,
+    context: z.input<typeof executeContextSchema>,
+    checkAction: () => void,
+    deferred: boolean,
+  ): PreparedSpend {
     const id = challengeIdSchema.safeParse(challengeId);
     if (!id.success) throw invalid(id.error, "challenge id");
     const who = callerSchema.safeParse(caller);
     if (!who.success) throw invalid(who.error, "caller");
     const parsed = executeContextSchema.safeParse(context);
     if (!parsed.success) throw invalid(parsed.error, "execute context");
-    if (typeof action !== "function") throw new ChallengeError("E_INVALID_ARGUMENT", "Invalid action");
+    checkAction();
     const c = parsed.data;
     const reqDigest = digestOf(c) as string; // non-null: the schema refines it
     const ref = sha256Hex(id.data);
@@ -304,29 +315,20 @@ export class ChallengeManager {
       this.#end(rec, "BURNED", "daemon", "execute", "content_changed", "tier4.execute");
       throw new ChallengeError("E_CONFLICT", "The content changed after it was confirmed; review and confirm again");
     }
-    // Spend first (synchronously, before any await), then audit, then act.
-    rec.state = "CONSUMED";
-    rec.endedAt = this.#last;
-    this.#emit("daemon", "tier4.execute", rec, "success", { phase: "authorised", approvedBy: "user" });
-    let result: T;
-    try {
-      result = await action({ method: rec.method, target: rec.target, requester: rec.requester });
-    } catch (error) {
-      // Nothing the action throws crosses this boundary except a protocol-shaped code and its safe message: the rest may carry paths or secrets.
-      const errorName = safeName(error);
-      try {
-        this.#emit("daemon", "tier4.execute", rec, "error", { phase: "completed", errorName });
-      } catch {
-        // The audit failure must not hide that the action ran (and failed).
-      }
-      throw actionFailure(error);
+    if (deferred && !rec.native) {
+      this.#end(rec, "BURNED", "daemon", "execute", "not_native", "tier4.execute");
+      throw new ChallengeError("E_POLICY_DENIED", "The confirmation does not cover this request");
     }
-    try {
-      this.#emit("daemon", "tier4.execute", rec, "success", { phase: "completed" });
-    } catch {
-      throw new ChallengeError("E_INTERNAL", "The action ran but its completion could not be audited", { executed: true });
-    }
-    return result;
+    return preparedSpend({
+      rec,
+      deferred,
+      live: () => this.#byRef.get(ref) === rec,
+      mono: () => this.#mono(),
+      last: () => this.#last,
+      emit: (outcome, payload) => this.#emit("daemon", "tier4.execute", rec, outcome, payload),
+      expire: () => this.#end(rec, "EXPIRED", "daemon", "execute", "token_expired", "tier4.execute"),
+      bound: { generation: rec.generation, actor: who.data.actor, connectionId: who.data.connectionId, requestDigest: reqDigest, digest: current },
+    });
   }
 
   /**
@@ -391,6 +393,7 @@ export class ChallengeManager {
     } catch {
       // Ending is what matters; the audit is best effort here.
     }
+    rec.generation++;
     this.#byRef.delete(rec.ref);
     if (tombstone) this.#tombs.add(rec.ref, rec.requester, rec.windowId, rec.expiresAt);
   }
@@ -412,12 +415,14 @@ export class ChallengeManager {
   }
 
   #confirm(rec: Record_): void {
+    rec.generation++;
     rec.state = "CONFIRMED";
     rec.nativeProof = null;
     rec.tokenExpiresAt = this.#mono() + this.#confirmTtl;
   }
 
   #finish(rec: Record_, state: State): void {
+    rec.generation++;
     rec.state = state;
     rec.nativeProof = null;
     rec.endedAt = this.#last;
@@ -485,7 +490,10 @@ export class ChallengeManager {
     for (const [ref, r] of this.#byRef) {
       if (OPEN.has(r.state) && now >= r.expiresAt) this.#finish(r, "EXPIRED");
       else if (r.state === "CONFIRMED" && now >= r.tokenExpiresAt) this.#finish(r, "EXPIRED");
-      if (!OPEN.has(r.state) && r.state !== "CONFIRMED" && now - r.endedAt > 2 * this.#ttl) this.#byRef.delete(ref);
+      if (!OPEN.has(r.state) && r.state !== "CONFIRMED" && now - r.endedAt > 2 * this.#ttl) {
+        r.generation++;
+        this.#byRef.delete(ref);
+      }
     }
   }
 }
