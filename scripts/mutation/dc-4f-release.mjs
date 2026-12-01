@@ -90,9 +90,9 @@ const M = [
   ["s", "an expired spend not remembered as refused", "refused = \"token_expired\";", ""],
   ["s", "a changed record's spend not remembered as refused", "refused = \"not_live\";", ""],
   ["s", "a completion for a handle that did not spend", "if (!mine)\n                throw new ChallengeError(\"E_INTERNAL\", \"No completion for an approval this handle did not spend\");\n            once();\n            try {", "once();\n            try {"],
-  ["p", "a copied spec losing its flag", "copy[\"approvalSpend\"] = \"in-handler\";", ""],
-  ["p", "an accessor flag copied", "if (!(\"value\" in flag) || flag.value !== \"in-handler\")\n            return undefined;", "", "equivalent: specProblem, called just before in the same lookup, already refuses an accessor flag and any value but in-handler, so the copy never sees one"],
-  ["h", "a spend covering another method accepted", "if (covered.method !== \"releaseBackup\")\n                        return false;", ""],
+  ["p", "a copied spec losing its flag", "return { ...fields, approvalSpend: flag.value };", "return { ...fields };"],
+  ["p", "an accessor flag copied", "if (!(\"value\" in flag))\n            return null;", ""],
+  ["h", "a spend covering another method accepted", "covered.method !== \"releaseBackup\" || ", ""],
   ["g", "the challenge kept after a successful spend", "    spentNow();\n    try {\n        handle.succeeded();", "    try {\n        handle.succeeded();"],
 ];
 runMutants({ root, files: F, tests: T, mutants: M, timeoutMs: 900_000 });

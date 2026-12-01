@@ -262,7 +262,8 @@ test("an approval of releaseBackup for ANOTHER workspace releases nothing (the c
 test("the hook uses what the spend covers: an approval that covers another method releases nothing", { skip }, async () => {
   const { r, op, rel } = await discarded();
   const base = r.context() as unknown as Record<string, unknown>;
-  const other = () => ({ method: "remove", target: "workspace:x", requester: "user" });
+  // This workspace's own target, so only the method can refuse it.
+  const other = () => ({ method: "remove", target: `workspace:${r.workspaceId}`, requester: "user" });
   assert.equal(await answer(rel.handler({ ...base, spendApproval: other } as never, { id: r.workspaceId, operationId: op } as never)), "E_INTERNAL");
   assert.equal(released(r, op), "none");
   assert.deepEqual(releaseRows(r), []);
