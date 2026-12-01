@@ -164,7 +164,10 @@ every refusal the journal can make, so a release that cannot proceed costs the u
 - **A spend REFUSED inside the intent** (the approval withdrawn, expired or used between `prepare` and the spend): the
   manager's refusal row is written inside the intent's transaction, which then rolls back. So the gate writes a closing
   `tier4.execute` row after the action, outcome `denied`, phase `spend_refused` with the reason, outside any
-  transaction, once. A refusal is therefore always in the audit.
+  transaction, once. The closing row is best effort: with the audit sink itself down it cannot be written, and the
+  refusal then shows only in the answer (the action did not happen, so nothing is lost but the row). A spend refused
+  OUTSIDE a transaction (no intent began) is not rolled back, so it leaves two rows: the manager's refusal row and the
+  gate's closing row.
 
 ## 8. How DC-4f attaches
 
