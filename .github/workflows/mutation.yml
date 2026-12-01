@@ -128,7 +128,7 @@ jobs:
       - name: The restore handler and the restore's trust in the core (DC-4f)
         run: node scripts/mutation/dc-4f-restore.mjs "$PWD"
 
-      - name: The deferred tier-4 spend and the release handler (DC-4f)
+      - name: The discard release (DC-4f)
         run: node scripts/mutation/dc-4f-release.mjs "$PWD"
 
       - name: The daemon's effect-possible flag
