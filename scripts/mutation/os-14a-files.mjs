@@ -75,7 +75,7 @@ const M = [
   ["c", "O8 retry asks nothing", "        this.go(this.current.path, this.current.trail);", ""],
   ["c", "O9 a sensitive file keeps the read in flight", "const seq = ++this.lastRead;", "const seq = this.lastRead;"],
   // Source pins.
-  ["cs", "S1 the reveal parameter sent (source)", "path: action.path }, {", "path: action.path, reveal: true }, {"],
+  ["cs", "S1 the reveal parameter sent (source)", "path: action.path }, this.reading.signal)", "path: action.path, reveal: true }, this.reading.signal)"],
   ["ws", "S2 the name shown (source)", 'onClick={() => onOpen(entry)}>\n      {entry.displayName}', 'onClick={() => onOpen(entry)}>\n      {entry.name}'],
   ["ws", "S3 a second <pre> (source)", '<p className="axis-files__state">{TEXT.loading}</p>;\n    case "sensitive"', '<pre className="axis-files__state">{TEXT.loading}</pre>;\n    case "sensitive"'],
   // The module import rule: react exactly.
@@ -94,7 +94,9 @@ const M = [
   // OS-3.2b PR B: the calls no longer wanted are cancelled; the daemon's unavailable answer is the neutral sentence.
   ["c", "C30 a new folder keeps the old listing", "        this.folder.abort();\n        this.reading.abort();\n        this.folder = new AbortController();\n", "        this.reading.abort();\n        this.folder = new AbortController();\n"],
   ["c", "C31 a new folder keeps the read", "        this.folder.abort();\n        this.reading.abort();\n        this.folder = new AbortController();\n", "        this.folder.abort();\n        this.folder = new AbortController();\n"],
-  ["c", "C32 a page without the folder's signal", "cursor: l.nextCursor }, { signal: this.folder.signal })", "cursor: l.nextCursor })"],
+  ["c", "C32 a page without the folder's signal", "cursor: l.nextCursor }, this.folder.signal)", "cursor: l.nextCursor }, new AbortController().signal)"],
+  ["w", "W30 the view's list call drops its signal", '"axis.files/1", "list", params, { signal })', '"axis.files/1", "list", params)'],
+  ["w", "W31 the view's read call drops its signal", '"axis.files/1", "read", params, { signal })', '"axis.files/1", "read", params)'],
   ["c", "C33 a new file keeps the earlier read", "        this.reading.abort();\n        this.reading = new AbortController();\n", "        this.reading = new AbortController();\n"],
   ["c", "C34 dispose cancels nothing", "        this.disposed = true;\n        this.folder.abort();\n        this.reading.abort();\n", "        this.disposed = true;\n"],
   ["pk", "P30 no retry on Busy", '|| tries >= PICK_RETRIES || !live())', '|| true || !live())'],
