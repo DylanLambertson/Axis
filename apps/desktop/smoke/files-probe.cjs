@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 // The files module in Electron (OS-14a), run by files.test.mjs as Electron's main script. On the DEVELOPMENT bundle (the
 // fake daemon's recorded tree) it walks the module in both themes: the start page, a folder, a hostile name, a file's text,
-// a long file, binary and cut files, a sensitive file, symlinks, paging, a daemon without axis.files, and the core's
-// in-flight cap; on the fixture page (files-boundary-page.tsx) a throwing component and a module page following its host.
+// a long file, binary and cut files, a sensitive file, symlinks, paging, a daemon without axis.files, files clicked in a
+// row (each cancels the read before it), and the daemon's busy answer; on the fixture page (files-boundary-page.tsx) a throwing component and a module page following its host.
 // It writes screenshots, collects CSP and Trusted Types reports, and prints one line `AXIS_FILES_PROBE <json>`.
 
 const { app, BrowserWindow, nativeTheme } = require("electron");
@@ -115,15 +115,20 @@ async function walk(win, theme, reports) {
   await d.open(page, "/m/files/tree/ws-proration", "scenario=nofiles");
   await d.until("not available", () => d.has("Files are not available on this system."));
   r.nofiles = { ...(await d.look()), bytes: await d.shoot(`files-nofiles-${theme}`) };
-  // Every reply takes 1.5 s: four reads in flight, then a fifth call (the next page) meets the core's cap.
+  // Every reply takes 1.5 s: four files clicked in a row, then the next page. Each new file cancels the read before it
+  // (OS-3.2b), so the reads never pile up to the core's cap: the last file is shown and Busy never appears.
   await d.open(page, "/m/files/tree/ws-proration", "scenario=slow");
   await d.until("the slow tree", () => d.has("README.md"), 150);
   for (const f of ["README.md", "logo.png", "dump.sql", "<img src=x onerror=alert(1)>.md"]) await d.click(f);
   await d.click("Show more");
+  await d.until("the last read answers", () => d.has("The file behind a hostile name."), 100);
+  r.rapid = { ...(await d.look()), busySeen: await d.has("Busy: another list or file is still loading.") };
+  // The daemon answering a read at its own limit (E_BACKPRESSURE): the closed Busy sentence, the folder kept.
+  await d.open(page, "/m/files/tree/ws-proration", "scenario=busy");
+  await d.until("the busy tree", () => d.has("README.md"));
+  await d.click("README.md");
   await d.until("busy", () => d.has("Busy: another list or file is still loading."));
   r.busy = { ...(await d.look()), bytes: await d.shoot(`files-busy-${theme}`) };
-  await d.until("the last read answers", () => d.has("The file behind a hostile name."), 100);
-  r.busyAfter = await d.look();
   // The fixture page: a throwing component, a slow module, a module failing late.
   const fx = path.join(fixture, "index.html");
   await d.open(fx, "/m/boom/view");
