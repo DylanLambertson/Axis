@@ -20,9 +20,10 @@ const code = (f: string): string => readFileSync(f, "utf8").replace(/\/\*[\s\S]*
 const users = (word: string): string[] => files(SRC).filter((f) => new RegExp(`\\b${word}\\b`).test(code(f))).map((f) => relative(SRC, f)).sort();
 
 const PINS: Readonly<Record<string, readonly string[]>> = {
-  // The two capabilities' factories: only their module (the composition will be the one other user).
-  createDiscardRemoval: ["discard/removal.ts"],
-  createRemovalRecovery: ["discard/removal.ts"],
+  // The two capabilities' factories: their module and the host's one composition (DC-4f), which hands the request's to
+  // `remove` and gives recovery's only to `recoverRemovals` at start.
+  createDiscardRemoval: ["compose-discard.ts", "discard/removal.ts"],
+  createRemovalRecovery: ["compose-discard.ts", "discard/removal.ts"],
   // The token and recovery's authority: minted, ended and named only by the removal.
   mintRemovalToken: ["discard/removal-token.ts", "discard/removal.ts"],
   endRemovalToken: ["discard/removal-token.ts", "discard/removal.ts"],
@@ -30,8 +31,11 @@ const PINS: Readonly<Record<string, readonly string[]>> = {
   // The release's removal path: called only by the removal; its authority check read only by the release.
   releaseForRemoval: ["discard/release.ts", "discard/removal.ts"],
   removalActor: ["discard/release.ts", "discard/removal-token.ts"],
-  // The positive proof that git's removal is done: its module, remove, remove's hook, and recovery (which gets it injected).
-  gitRemovalDone: ["discard/removal-recovery.ts", "worktrees/hooks.ts", "worktrees/removal-proof.ts", "worktrees/service.ts"],
+  // Recovery runs only from the composition's start (before ready), never from a request.
+  recoverRemovals: ["compose-discard.ts", "discard/removal-recovery.ts"],
+  // The positive proof that git's removal is done: its module, remove, remove's hook, and recovery (which gets it injected
+  // by the composition: the binding exposes it, registerServing passes it, compose-discard gives it to recovery).
+  gitRemovalDone: ["bindings/worktrees.ts", "compose-discard.ts", "compose-serving.ts", "discard/removal-recovery.ts", "worktrees/hooks.ts", "worktrees/removal-proof.ts", "worktrees/service.ts"],
 };
 
 test("each authority name appears, in any form, in the code of exactly its listed files", () => {

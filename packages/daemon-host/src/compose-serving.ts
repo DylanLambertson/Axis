@@ -2,7 +2,7 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
-import { AxisError } from "@axis/audit";
+import { AxisError, type InstanceLock } from "@axis/audit";
 import type { GitRunner, IndexLockLedger, WorktreeRef } from "@axis/git-ops";
 import { APPROVALS_CONTRACT, APPROVALS_VERSION, FILES_CONTRACT, FILES_VERSION, PROVIDERS_CONTRACT, PROVIDERS_VERSION, REVIEW_CONTRACT, REVIEW_VERSION, TERMINALS_CONTRACT, WORKTREES_CONTRACT, WORKTREES_VERSION } from "@axis/protocol";
 import type { SecretScanner } from "@axis/secret-scan";
@@ -53,6 +53,7 @@ import { createTasksContentHooks } from "./tasks/confirm.js";
 import type { TasksService } from "./tasks/service.js";
 import { createProvidersHandlers } from "./handlers/providers.js";
 import { FilesCallLimit } from "./bindings/files-admission.js";
+import type { DiscardComposition } from "./compose-discard.js";
 import { createFilesServing } from "./files-serving.js";
 import { createReviewAuditSink } from "./handlers/review-audit.js";
 import { createReviewHandlers } from "./handlers/review.js";
@@ -75,6 +76,8 @@ import { worktreeBelongs } from "./gate/project-trust-gate.js";
  * imported by the composition root only, so this file names just the calls it makes on them.
  */
 export interface ServingParts {
+  /** DC-4f: the discard composition (`compose-discard.ts`), built with the worktrees binding. */
+  readonly discard?: DiscardComposition;
   readonly worktrees?: WorktreesBinding;
   readonly runs?: RunsBinding;
   readonly approvals?: { readonly port: ApprovalsHandlerDeps["approvals"]; readonly onPreview?: (target: string, contentDigest: string, text: string) => void; readonly endPlugin: (pluginId: string, projectId: string) => number };
@@ -89,6 +92,8 @@ export interface ServingParts {
 }
 
 export interface ServingContext {
+  /** The host's instance lock (the discard's backup store is bound to it); undefined on a host that holds none. */
+  readonly lock: InstanceLock | undefined;
   readonly built: ServingParts;
   readonly config: HostConfig;
   readonly control: ControlClient;
@@ -156,6 +161,17 @@ export function registerServing(registrar: HandlerRegistrar, services: HostServi
   registrar.register(APPROVALS_CONTRACT, APPROVALS_VERSION, createApprovalsHandlers({ approvals: approvals.port }));
   registrar.register(PROVIDERS_CONTRACT, PROVIDERS_VERSION, createProvidersHandlers({ providers: () => agent.providers(), cachedModels: (id) => providers.cachedModels(id), credential: (id, signal) => providers.credential(id, signal) }));
   registrar.register(WORKTREES_CONTRACT, WORKTREES_VERSION, createWorktreesHandlers({ service: worktrees.service, gate, needsAttention: worktrees.needsAttention }), { content: worktrees.content });
+  // DC-4f: the five discard methods (the daemon registers per method), started in the background over the host's one
+  // project mutex and files call limit; E_UNAVAILABLE until the store is ready, and after a failed start.
+  const review = createReviewService(reviewDeps);
+  if (built.discard !== undefined) {
+    const discard = built.discard.serve({
+      lock: ctx.lock, filesLimit, review, runs: runs.service, gate, revoked: services.trust,
+      scan: async (text) => (await ctx.scanner.scan(text, { part: "message" })).length,
+      gitRemovalDone: (ws) => worktrees.gitRemovalDone(ws), ...(approvals.onPreview === undefined ? {} : { onPreview: approvals.onPreview }),
+    });
+    registrar.register(WORKTREES_CONTRACT, WORKTREES_VERSION, discard.handlers, { content: discard.content });
+  }
   const composerRuns: ComposerRunsHandlerDeps = {
     service: { cancel: (id) => composer.cancel(id), get: (id) => composer.get(id), list: (o) => composer.list(o), events: (id, a, l) => composer.events(id, a, l), start: ticketedStart((i, s) => composer.start(i, s), (id) => journal.getWorkspace(id)?.projectId, () => ports.clock.monotonic()) },
     gate,
@@ -243,7 +259,7 @@ export function registerServing(registrar: HandlerRegistrar, services: HostServi
   registrar.register(
     REVIEW_CONTRACT,
     REVIEW_VERSION,
-    createReviewHandlers({ review: createReviewService(reviewDeps), journal, runs: runs.service, trees, audit: createReviewAuditSink({ append: (e) => (audit.append(e), services.anchors.noteWrite()) }) }),
+    createReviewHandlers({ review, journal, runs: runs.service, trees, audit: createReviewAuditSink({ append: (e) => (audit.append(e), services.anchors.noteWrite()) }) }),
   );
   registerGitHandlers(registrar, {
     gate,

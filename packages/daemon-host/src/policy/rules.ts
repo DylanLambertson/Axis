@@ -35,6 +35,14 @@ export const RULES: Readonly<Record<string, Rule>> = Object.freeze({
   "axis.worktrees/1.restoreFromRunBase": userRule(2, "project"),
   "axis.worktrees/1.discard": userRule(2, "project"),
   "axis.worktrees/1.setUserEditing": userRule(2),
+  // The discard methods (DC-4f; docs/design/discard-hunks.md section 2): user only, the discard and the restore at 2 with
+  // project trust (no approval: their gate is the project's trust), the release at 4 (its native confirmation, spent in
+  // its handler), the reads at 0. None is web-allowed; all are in the plugin deny list.
+  "axis.worktrees/1.discardHunks": userRule(2, "project"),
+  "axis.worktrees/1.restoreBackup": userRule(2, "project"),
+  "axis.worktrees/1.releaseBackup": userRule(4),
+  "axis.worktrees/1.discardOperations": userRule(0),
+  "axis.worktrees/1.discardOperation": userRule(0),
   "axis.projects/1.list": userRule(0),
   "axis.approvals/1.resolve": userRule(2),
   "axis.approvals/1.pending": userRule(0),

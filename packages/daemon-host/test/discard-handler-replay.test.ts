@@ -6,10 +6,9 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { Daemon, MemoryIdempotencyStore, memoryPair, protocolRegistry, type ContractRegistry, type Handler } from "@axis/daemon";
-import { lookupMethodIn, plannedContracts } from "@axis/protocol";
+import { Daemon, MemoryIdempotencyStore, memoryPair, protocolRegistry, type Handler } from "@axis/daemon";
 import { InMemoryTrustRegistry, RuleTablePolicy } from "../src/index.js";
-import { PLANNED_RULES } from "../src/policy/index.js";
+import { RULES } from "../src/policy/index.js";
 import { Client } from "./approvals-rig.js";
 import { releaseLocks } from "./backup-store-lock.js";
 import { newHandlerWorld, openHandlerRig } from "./discard-handler-rig.js";
@@ -28,14 +27,10 @@ test("the same key twice: one discard, one gate admission, and the stored reply 
   const sel = await r.select("a.txt", [0]);
   let calls = 0;
   const counted: Handler = (context, payload) => (calls++, r.handler(context, payload));
-  const served: ContractRegistry = {
-    lookup: (c, v, m) => (c === "axis.worktrees" && m === "discardHunks" ? lookupMethodIn(plannedContracts, c, v, m) : protocolRegistry.lookup(c, v, m)),
-    versions: (c) => protocolRegistry.versions(c),
-  };
   const trust = new InMemoryTrustRegistry();
   trust.set({ windowId: "win-1" }, true);
-  const rules = { "axis.worktrees/1.discardHunks": PLANNED_RULES["axis.worktrees/1.discardHunks"] as never };
-  const daemon = new Daemon({ identity: verifier, audit: { append: () => undefined }, registry: served, idempotency: new MemoryIdempotencyStore(), policy: new RuleTablePolicy(trust, rules) });
+  const rules = { "axis.worktrees/1.discardHunks": RULES["axis.worktrees/1.discardHunks"] as never };
+  const daemon = new Daemon({ identity: verifier, audit: { append: () => undefined }, registry: protocolRegistry, idempotency: new MemoryIdempotencyStore(), policy: new RuleTablePolicy(trust, rules) });
   daemon.register("axis.worktrees", 1, { discardHunks: counted });
   const { client, server } = memoryPair();
   t.after(() => {
@@ -64,14 +59,10 @@ test("a call that fails after its intent committed keeps its key: the retry is r
   const sel = await r.select("a.txt", [0]);
   let calls = 0;
   const counted: Handler = (context, payload) => (calls++, r.handler(context, payload));
-  const served: ContractRegistry = {
-    lookup: (c, v, m) => (c === "axis.worktrees" && m === "discardHunks" ? lookupMethodIn(plannedContracts, c, v, m) : protocolRegistry.lookup(c, v, m)),
-    versions: (c) => protocolRegistry.versions(c),
-  };
   const trust = new InMemoryTrustRegistry();
   trust.set({ windowId: "win-1" }, true);
-  const rules = { "axis.worktrees/1.discardHunks": PLANNED_RULES["axis.worktrees/1.discardHunks"] as never };
-  const daemon = new Daemon({ identity: verifier, audit: { append: () => undefined }, registry: served, idempotency: new MemoryIdempotencyStore(), policy: new RuleTablePolicy(trust, rules) });
+  const rules = { "axis.worktrees/1.discardHunks": RULES["axis.worktrees/1.discardHunks"] as never };
+  const daemon = new Daemon({ identity: verifier, audit: { append: () => undefined }, registry: protocolRegistry, idempotency: new MemoryIdempotencyStore(), policy: new RuleTablePolicy(trust, rules) });
   daemon.register("axis.worktrees", 1, { discardHunks: counted });
   const { client, server } = memoryPair();
   t.after(() => {
@@ -100,14 +91,10 @@ test("the shared files call limit full: E_BACKPRESSURE before anything, the key 
   const r = await openHandlerRig(spec, { limit, onAdmit: () => void admissions++ });
   await r.settlement.start();
   const sel = await r.select("a.txt", [0]);
-  const served: ContractRegistry = {
-    lookup: (c, v, m) => (c === "axis.worktrees" && (m === "discardHunks" || m === "restoreBackup") ? lookupMethodIn(plannedContracts, c, v, m) : protocolRegistry.lookup(c, v, m)),
-    versions: (c) => protocolRegistry.versions(c),
-  };
   const trust = new InMemoryTrustRegistry();
   trust.set({ windowId: "win-1" }, true);
-  const rules = { "axis.worktrees/1.discardHunks": PLANNED_RULES["axis.worktrees/1.discardHunks"] as never, "axis.worktrees/1.restoreBackup": PLANNED_RULES["axis.worktrees/1.restoreBackup"] as never };
-  const daemon = new Daemon({ identity: verifier, audit: { append: () => undefined }, registry: served, idempotency: new MemoryIdempotencyStore(), policy: new RuleTablePolicy(trust, rules) });
+  const rules = { "axis.worktrees/1.discardHunks": RULES["axis.worktrees/1.discardHunks"] as never, "axis.worktrees/1.restoreBackup": RULES["axis.worktrees/1.restoreBackup"] as never };
+  const daemon = new Daemon({ identity: verifier, audit: { append: () => undefined }, registry: protocolRegistry, idempotency: new MemoryIdempotencyStore(), policy: new RuleTablePolicy(trust, rules) });
   daemon.register("axis.worktrees", 1, { discardHunks: r.handler, restoreBackup: r.restoreHandler });
   const { client, server } = memoryPair();
   t.after(() => {

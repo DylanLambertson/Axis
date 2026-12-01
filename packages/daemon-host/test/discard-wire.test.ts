@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AxisError } from "@axis/audit";
-import { Daemon, MemoryIdempotencyStore, memoryPair, protocolRegistry, type ContractRegistry } from "@axis/daemon";
+import { Daemon, MemoryIdempotencyStore, memoryPair, protocolRegistry } from "@axis/daemon";
 import { OPERATION_ID } from "@axis/journal";
 import { DISCARD_HUNKS_REASONS, DISCARD_OPERATION_REASONS, DISCARD_OPERATIONS_REASONS, discardOperationIdSchema, discardOperationResponseSchema, lookupMethodIn, plannedContracts, RELEASE_BACKUP_REASONS, RESTORE_BACKUP_REASONS } from "@axis/protocol";
 import { discardError } from "../src/discard/errors.js";
@@ -14,9 +14,9 @@ import { CORE_REASONS, CORE_TO_WIRE, toWire } from "../src/discard/wire.js";
 import { PLUGIN_DENY_METHODS } from "../src/policy/plugin-rules.js";
 import { WEB_ALLOWED } from "../src/policy/rule-table-policy.js";
 import { InMemoryTrustRegistry, RuleTablePolicy } from "../src/index.js";
-import { PLANNED_RULES } from "../src/policy/index.js";
+import { PLANNED_RULES, RULES } from "../src/policy/index.js";
 import { Client } from "./approvals-rig.js";
-import { C as FILES, setup, verifier } from "./files-pipeline-rig.js";
+import { verifier } from "./files-pipeline-rig.js";
 import { skip } from "./files-admission-rig.js";
 import { coreRig, D } from "./discard-core-rig.js";
 
@@ -82,14 +82,10 @@ test("each method answers only its own reasons with a fixed message; a defect is
 });
 
 test("through the daemon's real pipeline, a refusal reaches the client with its reason and a fixed message", async (t) => {
-  const served: ContractRegistry = {
-    lookup: (c, v, m) => (c === "axis.worktrees" && m === "discardOperation" ? lookupMethodIn(plannedContracts, c, v, m) : protocolRegistry.lookup(c, v, m)),
-    versions: (c) => protocolRegistry.versions(c),
-  };
   const trust = new InMemoryTrustRegistry();
   trust.set({ windowId: "win-1" }, true);
-  const rules = { "axis.worktrees/1.discardOperation": PLANNED_RULES["axis.worktrees/1.discardOperation"] as never };
-  const daemon = new Daemon({ identity: verifier, audit: { append: () => undefined }, registry: served, idempotency: new MemoryIdempotencyStore(), policy: new RuleTablePolicy(trust, rules) });
+  const rules = { "axis.worktrees/1.discardOperation": RULES["axis.worktrees/1.discardOperation"] as never };
+  const daemon = new Daemon({ identity: verifier, audit: { append: () => undefined }, registry: protocolRegistry, idempotency: new MemoryIdempotencyStore(), policy: new RuleTablePolicy(trust, rules) });
   let next: unknown = discardError("operation_not_found");
   daemon.register("axis.worktrees", 1, { discardOperation: () => { throw toWire("discardOperation", next); } });
   const { client, server } = memoryPair();
@@ -146,8 +142,8 @@ test("the protocol's operation id is the journal's OPERATION_ID", () => {
   }
 });
 
-test("the planned policy rows: user only, the discard and restore at 2 with project trust, the release at 4, the reads at 0; never plugin or web", () => {
-  const row = (m: string) => PLANNED_RULES[`axis.worktrees/1.${m}`];
+test("the served policy rows: user only, the discard and restore at 2 with project trust, the release at 4, the reads at 0; never plugin or web", () => {
+  const row = (m: string) => RULES[`axis.worktrees/1.${m}`];
   assert.deepEqual([row("discardHunks")?.tier, row("restoreBackup")?.tier, row("releaseBackup")?.tier, row("discardOperations")?.tier, row("discardOperation")?.tier], [2, 2, 4, 0, 0]);
   assert.deepEqual([row("discardHunks")?.trust, row("restoreBackup")?.trust], ["project", "project"]);
   for (const m of METHODS) {
@@ -156,9 +152,12 @@ test("the planned policy rows: user only, the discard and restore at 2 with proj
   }
 });
 
-test("none of the methods is served yet: each answers E_METHOD_NOT_FOUND through a real host, and the session goes on", { skip }, async (t) => {
-  const s = setup(t);
-  const user = await s.connect("user#conn-1#desktop", ["axis.worktrees", FILES]);
-  for (const m of METHODS) assert.equal((await user.call("axis.worktrees", m, { id: "w1" })).error?.code, "E_METHOD_NOT_FOUND", m);
-  assert.notEqual((await user.call("axis.worktrees", "list", {})).error?.code, "E_METHOD_NOT_FOUND", "the served methods still answer");
+test("served, no longer planned: each method is in the protocol's served table at its designed tier, its policy row moved with it", () => {
+  const tiers = [2, 2, 4, 0, 0];
+  METHODS.forEach((m, i) => {
+    assert.equal(protocolRegistry.lookup("axis.worktrees", 1, m)?.tier, tiers[i], `${m}: served at its tier`);
+    assert.equal(lookupMethodIn(plannedContracts, "axis.worktrees", 1, m), undefined, `${m}: not planned`);
+    assert.equal(Object.hasOwn(PLANNED_RULES, `axis.worktrees/1.${m}`), false, `${m}: no planned row`);
+  });
+  assert.equal(protocolRegistry.lookup("axis.worktrees", 1, "releaseBackup")?.approvalSpend, "in-handler", "the release spends in its handler");
 });

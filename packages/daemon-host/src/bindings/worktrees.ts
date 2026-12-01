@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 import type { AuditLog } from "@axis/audit";
 import { DaemonError, type ApprovalContentHook } from "@axis/daemon";
-import type { Journal } from "@axis/journal";
+import type { Journal, Workspace } from "@axis/journal";
 import {
   WorktreeManager,
   createExecGitRunner,
@@ -21,6 +21,7 @@ import { assertSafeRestorePath } from "../worktrees/restore-paths.js";
 import type { WorkspaceTerminals } from "../worktrees/guards.js";
 import { createWorktreeLocator } from "../worktrees/locator.js";
 import { ProjectMutex } from "../worktrees/project-mutex.js";
+import { gitRemovalDone } from "../worktrees/removal-proof.js";
 import { createWorktreesService, type ServiceJournal, type WorktreesServiceDeps } from "../worktrees/service.js";
 import type { ManagerShape } from "../worktrees/shapes.js";
 
@@ -77,6 +78,8 @@ export interface WorktreesBinding {
   readonly mutex: ProjectMutex;
   /** The GIT-SNAP-1 re-take for a registered worktree (refuses by throwing, a closed `DaemonError`): `GitOpsDeps.assertNoDrift` of ticket H9. */
   readonly assertNoDrift: (worktree: { readonly workTree: string }) => Promise<void>;
+  /** DC-4f: the positive proof that git's removal of a REMOVING workspace is done (`removal-proof.ts`), for recovery. */
+  readonly gitRemovalDone: (ws: Pick<Workspace, "projectId" | "worktreePath">) => Promise<boolean>;
 }
 
 /** Runs one manager call and turns what the package throws into the closed `DaemonError` set (no message is forwarded). */
@@ -212,5 +215,5 @@ function build(deps: WorktreesBindingDeps, seams: WorktreesTestSeams): Worktrees
     ...(deps.discardReady === undefined ? {} : { discardReady: deps.discardReady }),
     ...(deps.onPreview === undefined ? {} : { onPreview: deps.onPreview }),
   });
-  return { service: runtime.service, locator, content, needsAttention: runtime.needsAttention, mutex, assertNoDrift: (w) => driftFor(w.workTree) };
+  return { service: runtime.service, locator, content, needsAttention: runtime.needsAttention, mutex, assertNoDrift: (w) => driftFor(w.workTree), gitRemovalDone: (ws) => gitRemovalDone({ journal: deps.journal, manager: shape }, ws) };
 }

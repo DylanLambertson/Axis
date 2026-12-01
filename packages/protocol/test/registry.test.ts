@@ -35,6 +35,12 @@ const EXPECTED: readonly Row[] = [
   ["axis.worktrees", "restoreFromRunBase", "write", 2, "required", 30_000],
   ["axis.worktrees", "discard", "write", 2, "required", 30_000],
   ["axis.worktrees", "setUserEditing", "write", 2, "none", 10_000],
+  // DC-4f: the discard methods (DC-4d's schemas), served with their handlers.
+  ["axis.worktrees", "discardHunks", "write", 2, "required", 30_000],
+  ["axis.worktrees", "restoreBackup", "write", 2, "required", 30_000],
+  ["axis.worktrees", "releaseBackup", "destructive", 4, "required", 30_000],
+  ["axis.worktrees", "discardOperations", "read", 0, "none", 10_000],
+  ["axis.worktrees", "discardOperation", "read", 0, "none", 10_000],
   ["axis.projects", "list", "read", 0, "none", 10_000],
   ["axis.approvals", "resolve", "write", 2, "none", 10_000],
   ["axis.approvals", "pending", "read", 0, "none", 5_000],
@@ -335,7 +341,7 @@ test("methods that need approval: tier 3 and above, an optional approval field, 
   }
   // Every method added by P1a and P1c is tier 2 or below. `axis.git.push` (P1b) is tier 4 and has a pinned digest vector in
   // test/packages/protocol-copies.test.mjs.
-  assert.deepEqual(needing.sort(), ["axis.git.push", "axis.messages.enableCliEndpoint", "axis.pages.delete", "axis.pages.markReviewed", "axis.plugins.enable", "axis.plugins.grant", "axis.tasks.delete", "axis.tasks.start", "axis.worktrees.finalise", "axis.worktrees.remove"]);
+  assert.deepEqual(needing.sort(), ["axis.git.push", "axis.messages.enableCliEndpoint", "axis.pages.delete", "axis.pages.markReviewed", "axis.plugins.enable", "axis.plugins.grant", "axis.tasks.delete", "axis.tasks.start", "axis.worktrees.finalise", "axis.worktrees.releaseBackup", "axis.worktrees.remove"]);
   const push = lookupMethod("axis.git", 1, "push") as MethodSpec;
   const pushBody = { workspaceId: "ws-1", remote: "origin", confirmedPlan: { tip: "a".repeat(40), digest: "d".repeat(64) } };
   assert.equal(push.request.safeParse({ ...pushBody, approval: { challengeId: "A".repeat(22) } }).success, true);
