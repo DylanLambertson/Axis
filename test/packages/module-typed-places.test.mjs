@@ -90,7 +90,7 @@ test("binding patterns over a holder: the daemon, request, a parameter pattern, 
     "b-daemon.ts": [`2: ${RET}`, `3: ${VAR}`, `3: ${BINDING}`, `3: ${PLACE} (VariableDeclaration)`, `4: ${DAEMON}`],
     "b-request.ts": [`3: ${VAR}`, `3: ${DAEMON}`, `3: ${MEMBER}`],
     "b-param.ts": ["2: a props parameter whose holding property is not exactly ModuleContext or Pick<ModuleContext, \"daemon\">"],
-    "b-computed.ts": [`4: ${VAR}`, `4: ${PLACE} (VariableDeclaration)`],
+    "b-computed.ts": [`4: ${VAR}`, "4: a computed key in a module", `4: ${PLACE} (VariableDeclaration)`],
     "b-nested.ts": [`2: ${PARAM}`, `3: ${VAR}`, `3: ${BINDING}`, `3: ${OTHER}`],
     "b-nested-array.ts": [`2: ${PARAM}`, `3: ${VAR}`, `3: ${BINDING}`, `3: ${OTHER}`],
     "b-union.ts": [`2: ${PARAM}`, `3: ${VAR}`, `3: ${BINDING}`, `3: ${OTHER}`, `4: ${DAEMON}`],
@@ -132,7 +132,7 @@ test("the ways a holder could become a non-holder type: library members, opaque 
   assert.deepEqual(run(WIDENING), {
     "c1-value-of.ts": [`2: ${MEMBER}`],
     "c1-then.ts": [`2: ${RET}`, `2: ${PARAM}`, `2: ${OTHER}`],
-    "c1-poc.ts": [`3: ${MEMBER}`, "4: a computed key on a value the module does not own"],
+    "c1-poc.ts": [`3: ${MEMBER}`, "4: a computed key in a module"],
     "c1-cast-object.ts": [`2: ${CAST}`],
     "c1-cast-empty.ts": [`2: ${CAST}`],
     "c2-widen.ts": [`3: ${ELEMENT}`],
@@ -140,7 +140,7 @@ test("the ways a holder could become a non-holder type: library members, opaque 
     "c3-setter-slot.ts": [`2: ${TYPE}`, `3: ${VAR}`, `3: ${OTHER}`, `5: ${OTHER}`, `7: ${PARAM}`, `8: ${OTHER}`, `12: ${PARAM}`, `13: ${OTHER}`],
     "c3-union-slot.ts": [`4: ${VAR}`, `5: ${OTHER}`, `5: ${ARG}`],
     "c3-construct.ts": [`6: ${VAR}`, `7: ${OTHER}`, `7: ${ARG}`],
-    "c3-computed-method.ts": [`4: ${VAR}`, `9: ${OTHER}`, `9: ${ARG}`],
+    "c3-computed-method.ts": [`4: ${VAR}`, "5: a computed key in a module", `9: ${OTHER}`, `9: ${ARG}`],
     "c3-getter.ts": [`3: ${TYPE}`, "4: an overload or bodiless signature that takes the daemon", `6: ${VAR}`, `13: ${OTHER}`, `13: ${ARG}`],
     "c4-this.ts": [`2: ${TYPE}`, `3: ${RET}`, `5: ${MEMBER}`, `5: ${OTHER}`, `6: ${OTHER}`],
     "c4-keep-this.ts": [`2: ${TYPE}`, `3: ${RET}`, `4: ${OTHER}`, `6: ${MEMBER}`, `6: ${OTHER}`],
@@ -211,7 +211,7 @@ test("a package tsconfig that sets any option the build does not, or another val
     [{ allowImportingTsExtensions: true }, { "ie.ts": 'export { TEXT } from "./text.ts";\n' }, /ie\.ts:1: diagnostic TS5097/],
     [{ noUncheckedIndexedAccess: false }, { "ui.ts": "export const f = (a: readonly string[]): string => a[0];\n" }, /ui\.ts:1: diagnostic TS2322/],
     [{ exactOptionalPropertyTypes: false }, { "eo.ts": "export const o: { a?: string } = { a: undefined };\n" }, /eo\.ts:1: diagnostic TS2375/],
-    [{ lib: ["ES2023"] }, { "lb.ts": "export const d = typeof document;\n" }, null],
+    [{ lib: ["ES2023"] }, { "lb.ts": "export const d = typeof AbortController;\n" }, null],
     [{ target: "ES5" }, null, null],
     [{ plugins: [{ name: "x" }] }, null, null],
     [{ rootDir: "./src" }, null, null],
@@ -232,7 +232,10 @@ test("a package tsconfig that sets any option the build does not, or another val
     if (re !== null) assert.match(fixed.join("\n"), re, Object.keys(o).join(","));
   }
   assert.deepEqual(scan(with_({}, { watchOptions: { watchFile: "useFsEvents" } })), [SETS("watchOptions")], "a top-level key past the file set");
-  assert.deepEqual(scan(with_({}, { exclude: ["test"], files: [] })), [], "the file set keys");
+  assert.deepEqual(scan(with_({}, { exclude: ["test"], files: [] })), [SETS("exclude"), SETS("files")], "no file set key but include and references");
+  const AT = "packages/module-files/tsconfig.json: module tsconfig";
+  assert.deepEqual(scan(with_({}, { include: ["src", "test", "../shell-core/src"] })), [`${AT} includes ["src","test"] only`], "another include");
+  assert.deepEqual(scan(with_({}, { references: [{ path: "../shell-sdk" }, { path: "../shell-core" }] })), [`${AT} references the SDK only`], "another reference");
   for (const ext of [undefined, "../../tsconfig.json", "./other.json"]) assert.ok(scan(JSON.stringify({ ...base, extends: ext })).includes("packages/module-files/tsconfig.json: module tsconfig extends ../../tsconfig.base.json only"), String(ext));
 });
 

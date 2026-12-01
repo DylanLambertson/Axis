@@ -26,6 +26,13 @@ test("every core id is refused; a duplicate is refused while the first keeps wor
   assert.deepEqual(r.refusals, [{ code: "id_duplicate", index: 1 }]);
 });
 
+test("with the app's first-party list, any other id is refused and the listed ones load", () => {
+  const r = registerModules([row("axis.files"), row("axis.social"), row("axis.files", (m) => (m.title = "Second"))], new Set(["axis.files"]));
+  assert.deepEqual(r.modules.map((m) => m.manifest.id), ["axis.files"]);
+  assert.deepEqual(r.refusals, [{ code: "id_not_allowed", index: 1 }, { code: "id_duplicate", index: 2 }]);
+  assert.deepEqual(registerModules([row("axis.social")], new Set()).refusals, [{ code: "id_not_allowed", index: 0 }]);
+});
+
 test("the module cap at its boundary and one over; a refusal names the index and the code only", () => {
   const rows = Array.from({ length: LIMITS.modules + 1 }, (_, i) => row(`axis.m${i}`));
   const r = registerModules(rows);

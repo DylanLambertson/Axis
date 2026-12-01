@@ -4,8 +4,9 @@
 // of module-rules.mjs stay the first line. The rule allows the SMALLEST CAPABILITY (module-typed-exact.mjs): a value that
 // holds the daemon is ModuleContext or Pick<ModuleContext, "daemon">, by symbol, in five places; any other place, and any
 // declaration whose type holds the daemon by structure (module-typed-kinds.mjs), is refused. A JSX element that carries the
-// context stays a returned value or a JSX child and is never read back (module-typed-react.mjs), and a module writes to,
-// aliases and reflects on only what it owns (module-typed-realm.mjs, a first line until the renderer freezes its intrinsics).
+// context stays a returned value or a JSX child and is never read back (module-typed-react.mjs), a module writes to,
+// aliases and reflects on only what it owns (module-typed-realm.mjs, a first line until the renderer freezes its intrinsics),
+// and it names a closed list of globals and never holds the page's own values (module-typed-page.mjs).
 //
 // Fail closed, before any rule runs, the package is refused on: any diagnostic (config, options, global, syntactic,
 // semantic); a ModuleContext in the SDK that is missing or has no daemon with a request; a source file missing from the
@@ -28,6 +29,7 @@ import { typeKinds } from "./module-typed-kinds.mjs";
 import { exactRule } from "./module-typed-exact.mjs";
 import { fixedOptions, packageOptionViolations } from "./module-typed-options.mjs";
 import { reactRule } from "./module-typed-react.mjs";
+import { pageRule } from "./module-typed-page.mjs";
 import { realmRule } from "./module-typed-realm.mjs";
 
 const SDK_SRC = "packages/shell-sdk/src";
@@ -121,7 +123,8 @@ export function checkModuleTyped(base, pkg, overlay = new Map()) {
   const rule = exactRule(checker, program, kinds, ctxDecl, { srcDir, reactDir: join(base, "node_modules", "@types", "react") + sep });
   const react = reactRule(checker, kinds, rule, files);
   const realm = realmRule(checker, program, kinds, rule);
-  for (const sf of files) out.push(...scanFile(sf, rel(sf.fileName), checker, kinds, rule, react, realm));
+  const page = pageRule(checker, program, rule);
+  for (const sf of files) out.push(...scanFile(sf, rel(sf.fileName), checker, kinds, rule, react, realm, page));
   return [...new Set(out)];
 }
 
@@ -148,7 +151,7 @@ function isNameOnly(n) {
 /** The value expressions a holder is looked for in. */
 const isValue = (n) => (ts.isIdentifier(n) ? !isNameOnly(n) : ts.isExpression(n) && !ts.isOmittedExpression(n) && n.kind !== ts.SyntaxKind.SuperKeyword);
 
-function scanFile(sf, file, checker, kinds, rule, react, realm) {
+function scanFile(sf, file, checker, kinds, rule, react, realm, page) {
   const out = [];
   const flag = (n, what) => out.push(`${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}: ${what}`);
   for (const m of sf.getFullText().matchAll(new RegExp(DIRECTIVE, "g"))) out.push(`${file}:${sf.getLineAndCharacterOfPosition(m.index).line + 1}: a @ts-${m[1]} directive`);
@@ -180,6 +183,7 @@ function scanFile(sf, file, checker, kinds, rule, react, realm) {
     once(n, rule.declaration(n));
     once(n, react.readAt(n));
     once(n, realm.realmAt(n));
+    once(n, page.pageAt(n));
     if (react.isElement(n) && react.carries(n)) once(n, react.elementAt(n));
     if (isValue(n)) {
       const t = typeOf(n);

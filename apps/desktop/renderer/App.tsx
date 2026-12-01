@@ -36,6 +36,8 @@ export interface AppProps {
   readonly banner?: IAxisNotice;
   /** The module table: the app's own (renderer/modules.ts) unless a test passes another. */
   readonly modules?: readonly ModuleEntry[];
+  /** The module ids that may load (tests and the dev-only smoke pages only): the first-party list otherwise. */
+  readonly firstParty?: ReadonlySet<string>;
   /** The project actions' client over the one bridge (main.tsx); none without a preload. */
   readonly projects?: AxisOwnProjectClient | undefined;
 }
@@ -59,9 +61,15 @@ const ACTIVITY: Readonly<Record<string, string>> = {
 export function App(props: AppProps) {
   const platformEarly: Platform = props.isMac ? "mac" : "other";
   const registryEarly = useMemo(() => props.commands ?? new CommandRegistry(platformEarly), [props.commands, platformEarly]);
-  const modules = useModules(props.modules ?? MODULES, props.client, registryEarly, (path) => {
-    if (typeof window !== "undefined") window.location.hash = `#/${path}`;
-  });
+  const modules = useModules(
+    props.modules ?? MODULES,
+    props.client,
+    registryEarly,
+    (path) => {
+      if (typeof window !== "undefined") window.location.hash = `#/${path}`;
+    },
+    props.firstParty,
+  );
   const [route, setRoute] = useState<RouteId>(routeOf(props.initialHash, modules.routes));
   const daemon = useDaemon(props.client);
   const status = props.client === undefined ? props.status : daemon.status;

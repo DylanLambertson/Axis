@@ -19,6 +19,9 @@ import { RouteScreen, workspacesOf } from "../renderer/frame/Screens.js";
 import { moduleEnabled, moduleNavItems, modulePorts, moduleRouteTable } from "../renderer/modules/useModules.js";
 import { sampleModule } from "./fixtures/sample-module.js";
 
+/** The sample fixture's id, the only module these renders allow (the app allows its first-party list only). */
+const SAMPLE_ONLY: ReadonlySet<string> = new Set(["axis.sample"]);
+
 const registration = registerModules([sampleModule()]);
 const routes = moduleRouteTable(registration);
 
@@ -42,11 +45,15 @@ test("the rail item and the route table come from the manifest, titles cleaned a
   assert.deepEqual(moduleNavItems(registration), [{ id: "m/sample/view", label: "Sample", icon: "▤" }]);
   assert.deepEqual([...routes.keys()], ["m/sample/view", "m/sample/ws"]);
   const fake = new AxisFakeDaemonClient(DEMO_SCENARIO);
-  const html = renderToStaticMarkup(<App initialHash="#/m/sample/view" isMac={false} modules={[sampleModule()]} client={fake} />);
+  const html = renderToStaticMarkup(<App initialHash="#/m/sample/view" isMac={false} modules={[sampleModule()]} firstParty={SAMPLE_ONLY} client={fake} />);
   fake.dispose();
   assert.match(html, /<span>Sample<\/span>/, "the module's nav item in the rail, with a connected client");
-  assert.doesNotMatch(renderToStaticMarkup(<App initialHash="#/m/sample/view" isMac={false} modules={[sampleModule()]} />), /<span>Sample<\/span>/, "no client: no module item (OS-3.2b rail rule)");
+  assert.doesNotMatch(renderToStaticMarkup(<App initialHash="#/m/sample/view" isMac={false} modules={[sampleModule()]} firstParty={SAMPLE_ONLY} />), /<span>Sample<\/span>/, "no client: no module item (OS-3.2b rail rule)");
   assert.match(html, /Sample view/, "the module route's title");
+  const other = new AxisFakeDaemonClient(DEMO_SCENARIO);
+  const unlisted = renderToStaticMarkup(<App initialHash="#/m/sample/view" isMac={false} modules={[sampleModule()]} client={other} />);
+  other.dispose();
+  assert.doesNotMatch(unlisted, /<span>Sample<\/span>|Sample view/, "a module outside the first-party list does not load");
   assert.doesNotMatch(renderToStaticMarkup(<App initialHash="#/m/sample/view" isMac={false} />), /Sample view/, "without the module the hash is home");
 });
 

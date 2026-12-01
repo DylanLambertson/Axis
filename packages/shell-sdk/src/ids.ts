@@ -27,6 +27,7 @@ export const CORE_IDS: readonly string[] = Object.freeze([
 /** The closed diagnostic vocabulary. No diagnostic carries text from a manifest, a module, a thrown value or a payload. */
 export const MODULE_CODES = Object.freeze([
   "manifest_unreadable", "manifest_shape", "version_unsupported", "id_invalid", "id_reserved", "id_duplicate",
+  "id_not_allowed",
   "contract_unknown", "contract_not_allowed", "topic_not_allowed", "contribution_invalid", "contribution_collision",
   "bind_missing", "load_failed", "activate_failed", "dispose_failed", "module_disabled", "intent_unknown", "intent_invalid",
   "no_handler", "intent_timeout",

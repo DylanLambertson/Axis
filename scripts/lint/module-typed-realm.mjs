@@ -8,14 +8,15 @@
 //    b. to a place whose base is not the module's own (its leftmost name declared outside the module's src, or a call);
 //    c. to a member a library declares as a method or with a callable type (`el.addEventListener = ...`, `el.onclick = ...`),
 //       on any base, by the base's type before or after a cast;
-//    d. with a computed key that is not a number, to a value whose type (before or after a cast) has such a member.
 //    The lint does not follow a value through the module's own names and functions: an own name typed as an own type with
-//    no library method can still be written to (an instance write on a DOM node so laundered is a stated residual, not a
-//    prototype: docs/design/renderer-lockdown.md);
+//    no library method can still be written to. Ownership by name is open-world: this is a first line, not a boundary
+//    (docs/design/renderer-lockdown.md, the residual);
 // 2. read `prototype`, `__proto__` or `constructor`, or a `__defineGetter__`-family member, by a member or a destructuring;
 // 3. call Object.defineProperty/defineProperties/setPrototypeOf/getPrototypeOf/getOwnPropertyDescriptor(s) at all, or
 //    Object.assign other than onto an object literal, or take any of them other than as the callee of a call;
-// 4. index a base that is not its own with a computed key (`globalThis[k]`);
+// 4. index any value with a key that is not a string or number literal (`o[k]`, `bag[["__pro", "to__"].join("")]`), name a
+//    property with a computed key that is not a number literal (`{ [k]: v }`, `const { ["__proto__"]: p } = o`), or set
+//    `__proto__` in an object literal;
 // 5. use a shared value other than to call it, construct it, read a member of it, or test it (typeof, instanceof, in, ===).
 //    A shared value is a global of the default library (`window`, `document`, `JSON`, `Promise`, `globalThis`) or a chain
 //    of member reads from one that is an object (`document.body`, `window.JSON`), or a constructor the module does not
@@ -61,12 +62,12 @@ export function realmRule(checker, program, kinds, ex) {
   };
   /** A constructor the module does not declare (a library's, the SDK's, a global's): its type constructs, its base is not own. */
   const foreignConstructor = (n) => typeOf(n).getConstructSignatures().length > 0 && !own(n);
-  /** A shared value: a default-library global, an object read from one by members, or a library constructor. */
+  /** A shared value: a default-library global that is an object, an object read from one by members, or a foreign constructor. */
   const shared = (n) => {
     if (ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) return false;
     let b = n;
     while (ts.isPropertyAccessExpression(b)) b = b.expression;
-    if (ts.isIdentifier(b) && globalName(b) && (n === b || objectLike(typeOf(n)))) return true;
+    if (ts.isIdentifier(b) && globalName(b) && objectLike(typeOf(n))) return true;
     return foreignConstructor(n);
   };
   /** A member a library declares as a method or with a callable type. */
@@ -81,7 +82,7 @@ export function realmRule(checker, program, kinds, ex) {
     else if (!ts.isOmittedExpression(e)) out.push(e);
     return out;
   };
-  const numberKey = (a) => (typeOf(a).flags & ts.TypeFlags.NumberLike) !== 0;
+  const literalKey = (a) => ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a) || ts.isNumericLiteral(a);
   /** Undefined when the module may store to `e`; else why not. */
   function storeAt(e) {
     if (ts.isIdentifier(e)) return ownDecl(declOf(e)) ? undefined : WROTE;
@@ -90,7 +91,6 @@ export function realmRule(checker, program, kinds, ex) {
     const bases = [typeOf(e.expression), typeOf(strip(e.expression))].map((t) => checker.getApparentType(t));
     const key = keyName(e);
     if (key !== undefined) return bases.some((b) => { const p = checker.getPropertyOfType(b, key); return p !== undefined && callableLib(p); }) ? "a write to a library's method in a module" : undefined;
-    if (ts.isElementAccessExpression(e) && !numberKey(e.argumentExpression) && bases.some((b) => checker.getPropertiesOfType(b).some(callableLib))) return "a write with a computed key to a value with a library's methods";
     return undefined;
   }
   /** Undefined unless `n` writes to, aliases or reflects on what the module does not own; else why. */
@@ -102,7 +102,9 @@ export function realmRule(checker, program, kinds, ex) {
     for (const e of store) { const why = storeAt(e); if (why !== undefined) return why; }
     if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && PROTO.has(keyName(n) ?? "")) return `${keyName(n)} read in a module`;
     if (ts.isBindingElement(n)) { const k = n.propertyName ?? n.name; if ((ts.isIdentifier(k) || ts.isStringLiteral(k)) && PROTO.has(k.text)) return `${k.text} read in a module`; }
-    if (ts.isElementAccessExpression(n) && keyName(n) === undefined && !ts.isNumericLiteral(n.argumentExpression) && !own(n.expression)) return "a computed key on a value the module does not own";
+    if (ts.isElementAccessExpression(n) && !literalKey(n.argumentExpression)) return "a computed key in a module";
+    if (ts.isComputedPropertyName(n) && !ts.isNumericLiteral(n.expression)) return "a computed key in a module";
+    if ((ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n)) && ts.isObjectLiteralExpression(n.parent) && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name)) && n.name.text === "__proto__") return "__proto__ set in a module";
     if (ts.isPropertyAccessExpression(n) && objectReflect(n)) {
       const p = n.parent;
       if (!ts.isCallExpression(p) || p.expression !== n) return `${n.name.text} used in a module other than as a call`;

@@ -26,10 +26,10 @@ test("every module package passes the typed rule as it is (the files module's so
 
 test("the four forms the syntax rule passed are refused", () => {
   assert.deepEqual(runSet(GAPS), {
-    "gap-const-key.ts": [`4: ${DAEMON}`, `4: ${MEMBER}`],
-    "gap-template-key.ts": [`3: ${DAEMON}`, `3: ${MEMBER}`],
-    "gap-daemon-key.ts": [`4: ${PLACE} (ElementAccessExpression)`],
-    "gap-alias.ts": [`3: ${VAR}`, `3: ${DAEMON}`, `3: ${PLACE} (ElementAccessExpression)`, `4: ${DAEMON}`],
+    "gap-const-key.ts": ["4: a computed key in a module", `4: ${DAEMON}`, `4: ${MEMBER}`],
+    "gap-template-key.ts": ["3: a computed key in a module", `3: ${DAEMON}`, `3: ${MEMBER}`],
+    "gap-daemon-key.ts": ["4: a computed key in a module", `4: ${PLACE} (ElementAccessExpression)`],
+    "gap-alias.ts": [`3: ${VAR}`, "3: a computed key in a module", `3: ${DAEMON}`, `3: ${PLACE} (ElementAccessExpression)`, `4: ${DAEMON}`],
   });
 });
 
@@ -49,14 +49,14 @@ test("a context in a constrained generic, a mapped type, an intersection, a Retu
 
 test("each container misused once is refused, a library container (Map) included", () => {
   assert.deepEqual(runSet(LEAKS), {
-    "leak-extends.ts": [`2: ${TYPE}`, `2: ${PARAM}`, `3: ${OTHER}`],
+    "leak-extends.ts": [`2: ${TYPE}`, `2: ${PARAM}`, "3: a computed key in a module", `3: ${OTHER}`],
     "leak-generic.ts": [`5: ${ARG}`],
     "leak-pick.ts": [`2: ${PLACE} (ElementAccessExpression)`],
     "leak-mapped.ts": [`2: ${TYPE}`, `4: ${VAR}`, `4: ${PLACE} (VariableDeclaration)`, `5: ${OTHER}`],
-    "leak-intersection.ts": [`2: ${PARAM}`, `3: ${OTHER}`],
-    "leak-union.ts": [`3: ${PLACE} (ElementAccessExpression)`],
+    "leak-intersection.ts": [`2: ${PARAM}`, "3: a computed key in a module", `3: ${OTHER}`],
+    "leak-union.ts": ["3: a computed key in a module", `3: ${PLACE} (ElementAccessExpression)`],
     "leak-return-type.ts": [`3: ${RET}`, `3: ${PLACE} (ArrowFunction)`, `4: ${OTHER}`],
-    "leak-class.ts": [`2: ${TYPE}`, `3: ${RET}`, `5: ${DAEMON}`, `5: ${MEMBER}`, `5: ${OTHER}`, `8: ${OTHER}`],
+    "leak-class.ts": [`2: ${TYPE}`, `3: ${RET}`, "5: a computed key in a module", `5: ${DAEMON}`, `5: ${MEMBER}`, `5: ${OTHER}`, `8: ${OTHER}`],
     "leak-array.ts": [`3: ${OTHER}`, `3: ${ELEMENT}`],
     "leak-object.ts": [`3: ${OTHER}`, `3: ${PROP}`, `4: ${VAR}`, `4: ${BINDING}`, `4: ${PLACE} (VariableDeclaration)`, `5: ${DAEMON}`],
     "leak-map-held.ts": [`3: ${VAR}`, `3: ${OTHER}`, `3: ${ELEMENT}`, `4: ${OTHER}`],

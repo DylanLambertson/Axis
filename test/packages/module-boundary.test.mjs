@@ -207,6 +207,9 @@ test("a module package: every rule at once, and each break of it fails", () => {
     "another base": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('"../../tsconfig.base.json"', '"./other.json"') }),
     "another lib": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('"DOM.Iterable"', '"DOM.Iterable", "WebWorker"') }),
     "a top-level key": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('"include"', '"watchOptions": {}, "include"') }),
+    "an exclude": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('"include"', '"exclude": ["test"], "include"') }),
+    "another include": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('["src", "test"]', '["src", "test", "../shell-core/src"]') }),
+    "another reference": (f) => ({ ...f, "tsconfig.json": f["tsconfig.json"].replace('[{ "path": "../shell-sdk" }]', '[{ "path": "../shell-sdk" }, { "path": "../shell-core" }]') }),
     "a daemon alias": (f) => ({ ...f, "src/index.ts": f["src/index.ts"].replace("export async function", "export const alias = (c: any) => c.daemon;\nexport async function") }),
   };
   for (const [what, edit] of Object.entries(breaks)) assert.notDeepEqual(check(edit), [], what);
@@ -259,4 +262,17 @@ test("the bundle check: a dynamic import from the table is no eager edge; a stat
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
+});
+
+test("only first-party modules load: the allow-list names exactly the module packages' ids, and no production file widens it", () => {
+  const FIRST_PARTY = "apps/desktop/renderer/modules/firstParty.ts";
+  const list = /new Set\(\[([^\]]*)\]\)/.exec(read(FIRST_PARTY))?.[1] ?? "";
+  const ids = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+  const idOf = (p) => /\bid: "([^"]+)"/.exec(readFileSync(join(REPO, "packages", p, "src", "manifest.ts"), "utf8"))?.[1];
+  assert.deepEqual(ids, [...MODULE_PACKAGES].map(idOf).sort(), "a new module package needs its id in the first-party list, and the list names nothing else");
+  // The registry gets the list from the loader; only tests and the dev-only smoke pages pass another (App's `firstParty`).
+  const widen = FILES.filter((f) => /\bfirstParty\b/.test(read(f)) && f !== FIRST_PARTY).sort();
+  assert.deepEqual(widen, ["apps/desktop/renderer/App.tsx", "apps/desktop/renderer/modules/useModules.ts"]);
+  assert.match(read("apps/desktop/renderer/modules/useModules.ts"), /registerModules\(entries, firstParty\)/);
+  assert.match(read("apps/desktop/renderer/modules/useModules.ts"), /firstParty: ReadonlySet<string> = FIRST_PARTY_MODULES\)/);
 });

@@ -2,7 +2,7 @@
 //
 // Mutation run for the module daemon rule on the type checker (scripts/lint/module-typed*.mjs): one mutant per branch of the
 // Program's fail-closed checks and the scan (y), the compiler options (o), the identification walk (k), the two exact types
-// in their five places (e), the React elements (r) and the realm first line (m).
+// in their five places (e), the React elements (r), the realm first line (m) and the page line (p).
 //
 //   node scripts/mutation/module-typed.mjs "$PWD"
 //
@@ -13,13 +13,13 @@ import { runMutants } from "./run.mjs";
 const root = process.argv[2];
 const L = `${root}/scripts/lint`;
 const F = {
-  y: `${L}/module-typed.mjs`, k: `${L}/module-typed-kinds.mjs`, e: `${L}/module-typed-exact.mjs`, o: `${L}/module-typed-options.mjs`, r: `${L}/module-typed-react.mjs`, m: `${L}/module-typed-realm.mjs`,
+  y: `${L}/module-typed.mjs`, k: `${L}/module-typed-kinds.mjs`, e: `${L}/module-typed-exact.mjs`, o: `${L}/module-typed-options.mjs`, r: `${L}/module-typed-react.mjs`, m: `${L}/module-typed-realm.mjs`, p: `${L}/module-typed-page.mjs`,
   // The same files, each mutant tested by the attack corpus ALONE: the corpus pins every place and check by itself.
-  cy: `${L}/module-typed.mjs`, ce: `${L}/module-typed-exact.mjs`, cr: `${L}/module-typed-react.mjs`, cm: `${L}/module-typed-realm.mjs`,
+  cy: `${L}/module-typed.mjs`, ce: `${L}/module-typed-exact.mjs`, cr: `${L}/module-typed-react.mjs`, cm: `${L}/module-typed-realm.mjs`, cp: `${L}/module-typed-page.mjs`,
 };
-const TESTS = ["test/packages/module-typed.test.mjs", "test/packages/module-typed-places.test.mjs", "test/packages/module-typed-limits.test.mjs", "test/packages/module-typed-realm.test.mjs"];
+const TESTS = ["test/packages/module-typed.test.mjs", "test/packages/module-typed-places.test.mjs", "test/packages/module-typed-limits.test.mjs", "test/packages/module-typed-realm.test.mjs", "test/packages/module-typed-page.test.mjs"];
 const CORPUS = ["test/packages/module-typed-attacks-1.test.mjs", "test/packages/module-typed-attacks-2.test.mjs", "test/packages/module-typed-attacks-3.test.mjs"];
-const T = { y: TESTS, k: TESTS, e: TESTS, o: TESTS, r: TESTS, m: TESTS, cy: CORPUS, ce: CORPUS, cr: CORPUS, cm: CORPUS };
+const T = { y: TESTS, k: TESTS, e: TESTS, o: TESTS, r: TESTS, m: TESTS, p: TESTS, cy: CORPUS, ce: CORPUS, cr: CORPUS, cm: CORPUS, cp: CORPUS };
 const M = [
   // The Program and its fail-closed checks.
   ["y", "Y6 a symbolic link in src taken", "      if (st.isSymbolicLink()) refused.push(p);\n      else if", "      if"],
@@ -61,7 +61,7 @@ const M = [
   ["y", "O3 a JSX pragma allowed", "  for (const m of sf.getFullText().matchAll(JSX_PRAGMA)) out.push(", "  for (const m of []) out.push("],
   ["y", "O4 a JSX pragma in another case allowed", "const JSX_PRAGMA = /@jsx/gi;", "const JSX_PRAGMA = /@jsx/g;"],
   ["o", "O5 any top-level key allowed", "  for (const k of Object.keys(parsed?.raw ?? {})) if (!TOP.has(k)) out.push(", "  for (const k of []) if (!TOP.has(k)) out.push("],
-  ["o", "O6 the file set keys refused", 'const TOP = new Set(["extends", "compilerOptions", "include", "exclude", "files", "references"]);', 'const TOP = new Set(["extends", "compilerOptions", "include", "references"]);'],
+  ["o", "O6 a file set key allowed", "const TOP = new Set([\"extends\", \"compilerOptions\", \"include\", \"references\"]);", "const TOP = new Set([\"extends\", \"compilerOptions\", \"include\", \"exclude\", \"references\"]);"],
   ["o", "O7 an option the build does not set allowed", "    if (ok === undefined || !ok(v, dir)) out.push(", "    if (ok !== undefined && !ok(v, dir)) out.push("],
   ["o", "O8 any value of an allowed option", "    if (ok === undefined || !ok(v, dir)) out.push(", "    if (ok === undefined) out.push("],
   ["o", "O9 TypeScript's own bookkeeping refused", 'const INTERNAL = new Set(["configFilePath", "pathsBasePath"]);', "const INTERNAL = new Set([]);"],
@@ -103,7 +103,7 @@ const M = [
   ["m", "M3 a delete not a write", "      : ts.isDeleteExpression(n) ? [strip(n.expression)]", "      : ts.isDeleteExpression(n) ? []"],
   ["m", "M4 prototype reads", "    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && PROTO.has(keyName(n) ?? \"\")) return", "    if (false) return"],
   ["m", "M5 constructor read", "const PROTO = new Set([\"prototype\", \"__proto__\", \"constructor\", ", "const PROTO = new Set([\"prototype\", \"__proto__\", "],
-  ["m", "M6 a computed key anywhere", "!ts.isNumericLiteral(n.argumentExpression) && !own(n.expression)) return \"a computed key", "!ts.isNumericLiteral(n.argumentExpression) && false) return \"a computed key"],
+  ["m", "M6 a computed key allowed", "    if (ts.isElementAccessExpression(n) && !literalKey(n.argumentExpression)) return \"a computed key in a module\";", "    if (false) return \"a computed key in a module\";"],
   ["m", "M7 reflection on anything", "      if (n.name.text !== \"assign\" || p.arguments.length === 0 || !ts.isObjectLiteralExpression(strip(p.arguments[0]))) return", "      if (false) return"],
   ["m", "M8 assign onto anything", "p.arguments.length === 0 || !ts.isObjectLiteralExpression(strip(p.arguments[0]))) return", "p.arguments.length === 0) return"],
   ["m", "M9 an own reflective name taken as Object's", "REFLECT.has(c.name.text) && (() => { const d = declOf(c.name); return d !== undefined && kinds.inLib(d); })()", "REFLECT.has(c.name.text)"],
@@ -112,8 +112,8 @@ const M = [
   ["m", "M12 a global name written", "    if (ts.isIdentifier(e)) return ownDecl(declOf(e)) ? undefined : WROTE;", "    if (ts.isIdentifier(e)) return undefined;"],
   ["m", "M13 a library method written on an own base", "    if (key !== undefined) return bases.some(", "    if (key !== undefined) return false && bases.some("],
   ["m", "M14 this not the module's own", "    if (b.kind === K.ThisKeyword) return true;\n", ""],
-  ["m", "M16 a computed write to a value with library methods", "!numberKey(e.argumentExpression) && bases.some(", "!numberKey(e.argumentExpression) && false && bases.some("],
-  ["m", "M17 a number key taken as a name", "ts.isElementAccessExpression(e) && !numberKey(e.argumentExpression) && ", "ts.isElementAccessExpression(e) && "],
+  ["m", "M16 a computed property name allowed", "    if (ts.isComputedPropertyName(n) && !ts.isNumericLiteral(n.expression)) return", "    if (false) return"],
+  ["m", "M17 a string literal key taken as computed", "ts.isStringLiteral(a) || ts.isNoSubstitutionTemplateLiteral(a) || ts.isNumericLiteral(a)", "ts.isNumericLiteral(a)"],
   ["m", "M18 the cast's type only", "[typeOf(e.expression), typeOf(strip(e.expression))].map(", "[typeOf(e.expression)].map("],
   ["m", "M19 the type before the cast only", "[typeOf(e.expression), typeOf(strip(e.expression))].map(", "[typeOf(strip(e.expression))].map("],
   ["m", "M20 an array pattern's targets not walked", "    if (ts.isArrayLiteralExpression(e)) e.elements", "    if (false) e.elements"],
@@ -124,9 +124,9 @@ const M = [
   ["m", "M25 a library method not callable", "(ts.isMethodSignature(d) || ts.isMethodDeclaration(d) || (", "(("],
   ["m", "M26 an own callable member taken as a library's", "(p.declarations ?? []).some((d) => !ownDecl(d) && (", "(p.declarations ?? []).some((d) => ("],
   ["m", "M27 a callable union not callable", "return (t.isUnion() ? t.types : [t]).some((x) => x.getCallSignatures().length > 0);", "return [t].some((x) => x.getCallSignatures().length > 0);"],
-  ["m", "M28 no global shared", "if (ts.isIdentifier(b) && globalName(b) && (n === b || objectLike(typeOf(n)))) return true;", "if (false) return true;"],
-  ["m", "M29 a member of a global not shared", "globalName(b) && (n === b || objectLike(typeOf(n)))", "globalName(b) && n === b"],
-  ["m", "M30 every member of a global shared", "globalName(b) && (n === b || objectLike(typeOf(n)))", "globalName(b)"],
+  ["m", "M28 no global shared", "if (ts.isIdentifier(b) && globalName(b) && objectLike(typeOf(n))) return true;", "if (false) return true;"],
+  ["m", "M29 a member of a global not shared", "globalName(b) && objectLike(typeOf(n))", "globalName(b) && n === b && objectLike(typeOf(n))"],
+  ["m", "M30 every member of a global shared", "globalName(b) && objectLike(typeOf(n))", "globalName(b)"],
   ["m", "M31 a union of objects not an object", "const objectLike = (t) => (t.isUnionOrIntersection() ? t.types.some(objectLike) : (t.flags", "const objectLike = (t) => ((t.flags"],
   ["m", "M32 globalThis not a global", "return d === undefined ? id.text === \"globalThis\" : defaultLib(d);", "return d === undefined ? false : defaultLib(d);"],
   ["m", "M33 any name a global", "return d === undefined ? id.text === \"globalThis\" : defaultLib(d);", "return d === undefined ? id.text === \"globalThis\" : !ownDecl(d) || defaultLib(d) || true;"],
@@ -147,6 +147,24 @@ const M = [
   ["r", "R19 the DOM's Element taken as JSX's", "reactDecl(d) && (s.name !== \"Element\" || inJsx(d))", "reactDecl(d)"],
   ["cm", "C15 a write to an intrinsic", "    if (!own(e)) return WROTE;", "    if (false) return WROTE;"],
   ["cm", "C16 reflection on an intrinsic", "      if (n.name.text !== \"assign\" || p.arguments.length === 0 || !ts.isObjectLiteralExpression(strip(p.arguments[0]))) return", "      if (false) return"],
+  ["o", "O6b any include", "  if (parsed?.raw !== undefined && JSON.stringify(parsed.raw.include) !== JSON.stringify(INCLUDE)) out.push(", "  if (false) out.push("],
+  ["o", "O6c any reference", "  if (parsed?.raw !== undefined && JSON.stringify(parsed.raw.references) !== JSON.stringify(REFERENCES)) out.push(", "  if (false) out.push("],
+  ["m", "M47 __proto__ set in a literal", "n.name.text === \"__proto__\") return \"__proto__ set in a module\";", "false) return \"__proto__ set in a module\";"],
+  ["m", "M48 a number computed name refused", " && !ts.isNumericLiteral(n.expression)) return \"a computed key in a module\";", ") return \"a computed key in a module\";"],
+  ["r", "R21 a portal not an element", "const ELEMENT_TYPES = new Set([\"Element\", \"ReactElement\", \"ReactPortal\"]);", "const ELEMENT_TYPES = new Set([\"Element\", \"ReactElement\"]);"],
+  ["p", "G1 every global allowed", "      if (g !== undefined && !GLOBALS.has(g)) return", "      if (false) return"],
+  ["p", "G2 a page value allowed", "      if (p !== undefined) return `a value of the page's own type", "      if (false) return `a value of the page's own type"],
+  ["p", "G3 a DOM object enumerated", "    if (enumerated(n).some((a) => domObject(typeOf(a)))) return", "    if (false) return"],
+  ["p", "G4 globalThis not a global", "return (ds.length === 0 ? id.text === \"globalThis\" : ds.every(defaultLib)) ? id.text : undefined;", "return (ds.length === 0 ? false : ds.every(defaultLib)) ? id.text : undefined;"],
+  ["p", "G5 a shorthand not a value", " || (ts.isShorthandPropertyAssignment(n.parent) && n.parent.name === n));", ");"],
+  ["p", "G6 a shorthand's property taken as its value", "ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id ? checker.getShorthandAssignmentValueSymbol(id.parent) : checker.getSymbolAtLocation(id)", "checker.getSymbolAtLocation(id)"],
+  ["p", "G7 a member's name taken as a global", "!ts.isPartOfTypeNode(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && (", "!ts.isPartOfTypeNode(n) && ("],
+  ["p", "G9 React's AbstractView not the page", "(s.name === \"AbstractView\" && (s.declarations ?? []).some(reactDecl))", "false"],
+  ["p", "G10 an own type named like a page type", "(s.name === \"globalThis\" || (s.declarations ?? []).some(defaultLib))", "true"],
+  ["p", "G11 any object a DOM object", "((symOf(x)?.declarations ?? []).some(domDecl))", "true"],
+  ["p", "G13 for...in not enumerating", "    if (ts.isForInStatement(n)) return [n.expression];\n", ""],
+  ["p", "G14 a spread not copying", "    if (ts.isSpreadAssignment(n)) return [n.expression];\n", ""],
+  ["y", "G15 the page not checked", "    once(n, page.pageAt(n));\n", ""],
   ["y", "M15 the realm not checked", "    once(n, realm.realmAt(n));\n", ""],
   // The attack corpus alone kills each place and check removed.
   ["ce", "C1 place 2: any argument of an own function", "return param !== undefined && exactish(typeOf(param.name)) ? undefined", "return param !== undefined ? undefined"],
@@ -163,6 +181,8 @@ const M = [
   ["cy", "C12 the package's options", "  const out = [...optionErrors, ...refused.map(", "  const out = [...refused.map("],
   ["cr", "C13 a carrying element anywhere", '    return "a JSX element carrying the context outside a returned value or a JSX child";', "    return undefined;"],
   ["cr", "C14 an element read back", '    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && elementType(typeOf(n.expression))) return', "    if (false) return"],
+  ["cp", "C17 any global named", "      if (g !== undefined && !GLOBALS.has(g)) return", "      if (false) return"],
+  ["cm", "C18 a computed key read", "    if (ts.isElementAccessExpression(n) && !literalKey(n.argumentExpression)) return \"a computed key in a module\";", "    if (false) return \"a computed key in a module\";"],
   // The identification walk.
   ["k", "K1 nothing is daemon-like", 'parts(t).some((p) => prop(p, "request") !== undefined)', "false"],
   ["k", "K2 nothing is context-like", "return d !== undefined && daemonLike(typeOf(d));", "return false;"],

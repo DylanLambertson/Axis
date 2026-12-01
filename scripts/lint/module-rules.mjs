@@ -278,8 +278,9 @@ export function moduleEdges(metafile, isModule, table, isManifest = isManifestIn
  * manifest file `src/manifest.ts` (data only, read by `readManifest`), and the daemon pairs of its `src/` equal to the
  * manifest's. Returns the violations.
  */
-/** A module package's tsconfig: its top-level keys, and the only compiler options it sets, with their values. */
-const TSCONFIG_KEYS = new Set(["extends", "compilerOptions", "include", "exclude", "files", "references"]);
+/** A module package's tsconfig: its top-level keys, the only compiler options it sets, with their values, and its files. */
+const TSCONFIG_KEYS = new Set(["extends", "compilerOptions", "include", "references"]);
+const TSCONFIG_FILES = Object.freeze({ include: ["src", "test"], references: [{ path: "../shell-sdk" }] });
 const TSCONFIG_OPTIONS = Object.freeze({ rootDir: ".", outDir: "dist", lib: ["ES2023", "DOM", "DOM.Iterable"], jsx: "react-jsx" });
 
 export function checkModulePackage(base, pkg, readManifest) {
@@ -327,6 +328,7 @@ export function checkModulePackage(base, pkg, readManifest) {
   else {
     for (const k of Object.keys(cfg)) if (!TSCONFIG_KEYS.has(k)) out.push(`${root}/tsconfig.json: no ${k}`);
     if (cfg.extends !== "../../tsconfig.base.json") out.push(`${root}/tsconfig.json: extends ../../tsconfig.base.json`);
+    for (const [k, v] of Object.entries(TSCONFIG_FILES)) if (JSON.stringify(cfg[k]) !== JSON.stringify(v)) out.push(`${root}/tsconfig.json: ${k} is ${JSON.stringify(v)}`);
     for (const [k, v] of Object.entries(cfg.compilerOptions ?? {})) if (!Object.hasOwn(TSCONFIG_OPTIONS, k) || JSON.stringify(TSCONFIG_OPTIONS[k]) !== JSON.stringify(v)) out.push(`${root}/tsconfig.json: compilerOptions.${k} is not the build's`);
   }
   const manifestFile = `${root}/src/manifest.ts`;

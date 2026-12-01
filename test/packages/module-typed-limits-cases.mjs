@@ -28,7 +28,7 @@ export const EXACT = {
   "e-deps.ts": `${H}import { useCallback, useEffect, useMemo } from "react";\nexport function useIt(ctx: ModuleContext) {\n  useEffect(() => undefined, [ctx]);\n  const a = useMemo(() => 1, [ctx]);\n  return useCallback(() => a, [ctx, a]);\n}\n`,
   "e-inspect.ts": `${H}export function f(ctx: ModuleContext | undefined, o: object) {\n  return [ctx === o, ctx !== undefined, ctx == null, ctx != o, !ctx, typeof ctx];\n}\n`,
   "e-array-param.ts": `export const f = ([a]: readonly [number]) => a;\n`,
-  "e-closure.ts": `${H}export function f(ctx: ModuleContext) {\n  setTimeout(() => void ctx.daemon.request(${R}), 0);\n  [1, 2].forEach(() => ctx.router.open("tree"));\n  queueMicrotask(() => void ctx.daemon.request(${R}));\n}\n`,
+  "e-closure.ts": `${H}export function f(ctx: ModuleContext) {\n  setTimeout(() => void ctx.daemon.request(${R}), 0);\n  [1, 2].forEach(() => ctx.router.open("tree"));\n  void Promise.resolve().then(() => void ctx.daemon.request(${R}));\n}\n`,
 };
 
 /** The nearest refused form next to each allowed one. */

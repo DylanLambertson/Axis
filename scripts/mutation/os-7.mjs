@@ -39,6 +39,9 @@ const M = [
   ["l", "L42 any base", '    if (cfg.extends !== "../../tsconfig.base.json") out.push(', "    if (false) out.push("],
   ["l", "L43 any compiler option", "if (!Object.hasOwn(TSCONFIG_OPTIONS, k) || JSON.stringify(TSCONFIG_OPTIONS[k]) !== JSON.stringify(v)) out.push(", "if (Object.hasOwn(TSCONFIG_OPTIONS, k) && JSON.stringify(TSCONFIG_OPTIONS[k]) !== JSON.stringify(v)) out.push("],
   ["l", "L44 any value of a pinned option", "if (!Object.hasOwn(TSCONFIG_OPTIONS, k) || JSON.stringify(TSCONFIG_OPTIONS[k]) !== JSON.stringify(v)) out.push(", "if (!Object.hasOwn(TSCONFIG_OPTIONS, k)) out.push("],
+  ["l", "L45 any include or reference", "    for (const [k, v] of Object.entries(TSCONFIG_FILES)) if (JSON.stringify(cfg[k]) !== JSON.stringify(v)) out.push(", "    for (const [k, v] of []) if (JSON.stringify(cfg[k]) !== JSON.stringify(v)) out.push("],
+  ["l", "L46 a reference not pinned", "references: [{ path: \"../shell-sdk\" }] });", "});"],
+  ["l", "L47 the file set keys allowed", "const TSCONFIG_KEYS = new Set([\"extends\", \"compilerOptions\", \"include\", \"references\"]);", "const TSCONFIG_KEYS = new Set([\"extends\", \"compilerOptions\", \"include\", \"exclude\", \"files\", \"references\"]);"],
   // The snapshot reader (section 4).
   ["s", "S1 an ordinary read instead of the descriptor", '    if (d === undefined || !("value" in d))\n        refuse("manifest_unreadable");\n    return d.value;', "    return value[key];"],
   ["s", "S2 no prototype check", "    if (proto !== Object.prototype && proto !== null)", "    if (false)"],
