@@ -120,7 +120,7 @@ export function checkModuleTyped(base, pkg, overlay = new Map()) {
   checkActivate(checker, kinds, entry, rel, out);
   const rule = exactRule(checker, program, kinds, ctxDecl, { srcDir, reactDir: join(base, "node_modules", "@types", "react") + sep });
   const react = reactRule(checker, kinds, rule, files);
-  const realm = realmRule(checker, kinds, rule);
+  const realm = realmRule(checker, program, kinds, rule);
   for (const sf of files) out.push(...scanFile(sf, rel(sf.fileName), checker, kinds, rule, react, realm));
   return [...new Set(out)];
 }

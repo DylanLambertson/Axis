@@ -16,10 +16,39 @@ hand a promise's value, the shell's connected daemon client, to a `then` callbac
 A module that wrapped `then` before the next reconnect would receive that client. Its calls are scoped to the shell's
 contracts, not to the module's manifest, so the module's run-time pair check (`contract_not_allowed`) does not apply.
 
-The typed rule refuses, as a first line, any write in module source to a place the module does not own, any read of
-`prototype`, `__proto__` or `constructor`, the reflective calls on what it does not own, and a library constructor used as a
-plain value (`module-typed-realm.mjs`). A first line is a lint over source the repository ships. The page itself must not
-allow the change.
+The typed rule refuses, as a first line (`module-typed-realm.mjs`):
+
+- a write to a name the module does not declare, or to a place whose base is not its own;
+- a write to a member a library declares as a method or with a callable type (`addEventListener`, `onclick`, `then`), on
+  any base, by the base's type before or after a cast, and a computed-key write to a value with such members;
+- any read of `prototype`, `__proto__` or `constructor`, by a member or a destructuring;
+- Object's reflective calls (`defineProperty`, `setPrototypeOf`, `getPrototypeOf`, the descriptors), and `Object.assign`
+  other than onto an object literal; `Reflect`, `eval` and `Function` are refused by name (`module-rules.mjs`);
+- a shared value used other than to call it, construct it, read a member of it or test it: a default-library global
+  (`window`, `document`, `JSON`, `Promise`, `globalThis`), an object read from one by members (`document.body`), or a
+  constructor the module does not declare. A shared value never gets an own name, so the write rules hold for every own
+  name.
+
+A first line is a lint over source the repository ships. The page itself must not allow the change.
+
+### The DOM
+
+The same capture works through the DOM: wrapping `EventTarget.prototype.addEventListener` or `MessagePort.prototype.postMessage`
+would see every listener and every message in the page, the shell's port among them. The DOM prototypes are in scope of
+the lint: reaching one needs a `prototype`, `__proto__` or `constructor` read, `getPrototypeOf`, or a shared constructor
+used as a value (`const P = MessagePort`), and each is refused. Writes to `window`, `document` and the objects read from them
+are refused as writes to a base the module does not own, and a write of a callable member (`el.onclick`,
+`el.addEventListener`) is refused on any base, so a DOM node the module queried or got from an event cannot have a method
+replaced either.
+
+The residual: the lint does not follow a value through the module's own names and functions. A DOM node handed to the
+module's own function typed as an own type with no library method (`(o: { onclick: unknown }) => ...`) can have that member
+written. That reaches one node's own property, not a prototype: it can wrap a listener the shell later sets on that node by
+property, not the shell's port. The run-time freeze below does not cover it either; the DOM prototypes are the open question
+below.
+
+Code from a string is closed at run time as well: the renderer's content security policy (`script-src 'self'`, no
+`unsafe-eval`, Trusted Types) refuses `eval`, `Function` and a string handed to `setTimeout`.
 
 ## Decision
 
@@ -52,7 +81,7 @@ main, then this change, then the shell's daemon-call rule.
 
 ## Open questions
 
-- Whether to freeze the DOM prototypes as well: they are larger, and React and the shell's own code may set properties on
-  them at load.
+- Whether to freeze the DOM prototypes as well (`EventTarget`, `Node`, `MessagePort` and the rest): they are larger, and
+  React and the shell's own code may set properties on them at load. Until then, the lint above is the only line on them.
 - Whether a module should run in its own realm instead (an iframe or a worker per module): a larger change, outside this
   note.

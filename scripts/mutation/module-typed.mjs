@@ -1,13 +1,14 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 //
 // Mutation run for the module daemon rule on the type checker (scripts/lint/module-typed*.mjs): one mutant per branch of the
-// Program's fail-closed checks and the scan (y), the compiler options (o), the identification walk (k) and the two exact types
-// in their five places (e).
+// Program's fail-closed checks and the scan (y), the compiler options (o), the identification walk (k), the two exact types
+// in their five places (e), the React elements (r) and the realm first line (m).
 //
 //   node scripts/mutation/module-typed.mjs "$PWD"
 //
 // Each mutant edits one lint file, runs the tests that must catch it, and restores the file (scripts/mutation/run.mjs). The
-// attack corpus (module-typed-attacks-*.test.mjs) is not run per mutant: the fixtures name each branch. Not part of the gate.
+// fixtures name each branch; the C mutants run the attack corpus (module-typed-attacks-*.test.mjs) alone, which pins each
+// case's exact violations. Not part of the gate.
 import { runMutants } from "./run.mjs";
 const root = process.argv[2];
 const L = `${root}/scripts/lint`;
@@ -87,7 +88,6 @@ const M = [
   ["r", "R4 a child in braces does not carry its parent", "(c) => (isElement(c) ? carries(c) : kids(c))", "(c) => (isElement(c) ? carries(c) : false)"],
   ["r", "R5 a component called by the module taken as rendered", "    return sym !== undefined && refsOf(sym).every(asTag);", "    return sym !== undefined;"],
   ["r", "R6 a tag of the module's own component takes a carrying child", '      return own ? "a JSX element carrying the context as a child of the module\'s own component" : undefined;', "      return undefined;"],
-  ["r", "R7 an intrinsic tag taken as the module's own", "!(ts.isIdentifier(tag) && /^[a-z]/.test(tag.text)) && ownDecl(declOf(tag))", "ownDecl(declOf(tag))"],
   ["r", "R8 a carrying element anywhere", '    return "a JSX element carrying the context outside a returned value or a JSX child";', "    return undefined;"],
   ["r", "R9 a function the module calls returns a carrying element", "    if (ts.isArrowFunction(p) && p.body === o) return routeCallback(p) || renderedOnly(p) ? undefined", "    if (ts.isArrowFunction(p) && p.body === o) return true ? undefined"],
   ["r", "R10 a return of a function the module calls", "      return f !== undefined && (routeCallback(f) || renderedOnly(f)) ? undefined", "      return f !== undefined ? undefined"],
@@ -96,23 +96,57 @@ const M = [
   ["r", "R13 an element destructured", "    if (ts.isVariableDeclaration(n) && !ts.isIdentifier(n.name) && n.initializer !== undefined && elementType(", "    if (false && elementType("],
   ["r", "R14 React's element APIs", "      if (d !== undefined && reactDecl(d)) return `React's", "      if (false) return `React's"],
   ["r", "R15 an own isValidElement taken as React's", "      if (d !== undefined && reactDecl(d)) return `React's", "      if (d !== undefined) return `React's"],
-  ["r", "R16 an element type not React's", "(s.declarations ?? []).some(reactDecl)", "true"],
   ["y", "R17 a carrying element not checked", "    if (react.isElement(n) && react.carries(n)) once(n, react.elementAt(n));", "    void 0;"],
   // The realm: writes, aliases and reflection on what the module does not own.
-  ["m", "M1 a write to anything", '!ts.isArrayLiteralExpression(strip(n.left)) && !own(n.left)) return "a write', '!ts.isArrayLiteralExpression(strip(n.left)) && false) return "a write'],
-  ["m", "M2 an increment of anything", '!ts.isIdentifier(strip(n.operand)) && !own(n.operand)) return "a write', '!ts.isIdentifier(strip(n.operand)) && false) return "a write'],
-  ["m", "M3 a delete of anything", '    if (ts.isDeleteExpression(n) && !own(n.expression)) return "a write', '    if (false) return "a write'],
-  ["m", "M4 prototype reads", '    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && PROTO.has(keyName(n) ?? "")) return', '    if (false) return'],
-  ["m", "M5 constructor read", 'const PROTO = new Set(["prototype", "__proto__", "constructor", ', 'const PROTO = new Set(["prototype", "__proto__", '],
-  ["m", "M6 a computed key anywhere", '!ts.isNumericLiteral(n.argumentExpression) && !own(n.expression)) return "a computed key', '!ts.isNumericLiteral(n.argumentExpression) && false) return "a computed key'],
-  ["m", "M7 reflection on anything", '      if (name === "getPrototypeOf" || n.arguments.length === 0 || !own(n.arguments[0])) return', "      if (false) return"],
-  ["m", "M8 getPrototypeOf on the module's own", '      if (name === "getPrototypeOf" || n.arguments.length === 0 || !own(n.arguments[0])) return', '      if (n.arguments.length === 0 || !own(n.arguments[0])) return'],
-  ["m", "M9 an own reflective call taken as Object's", "REFLECT.has(c.name.text) && (() => { const d = declOf(c.name); return d !== undefined && kinds.inLib(d); })()", "REFLECT.has(c.name.text)"],
-  ["m", "M10 a library constructor as a value", '      if (!allowed) return "a library constructor', '      if (false) return "a library constructor'],
-  ["m", "M11 a constructor handed to a reflective call", " && !reflective(p) && (() => { const d = checker.getResolvedSignature(p)?.declaration;", " && (() => { const d = checker.getResolvedSignature(p)?.declaration;"],
-  ["m", "M12 a constructor handed to the module's own function", "return d !== undefined && !ownDecl(d) && kinds.inLib(d); })());", "return d !== undefined; })());"],
-  ["m", "M13 any construct signature a library's", "    return t.getConstructSignatures().length > 0 && p !== undefined && d !== undefined && kinds.inLib(d) && !own(n);", "    return t.getConstructSignatures().length > 0 && p !== undefined && d !== undefined && !own(n);"],
-  ["m", "M14 this not the module's own", "    if (b.kind === ts.SyntaxKind.ThisKeyword) return true;\n", ""],
+  ["m", "M1 a write to anything", "    if (!own(e)) return WROTE;", "    if (false) return WROTE;"],
+  ["m", "M2 an increment not a write", "(n.operator === K.PlusPlusToken || n.operator === K.MinusMinusToken) ? [strip(n.operand)]", "(n.operator === K.PlusPlusToken || n.operator === K.MinusMinusToken) ? []"],
+  ["m", "M3 a delete not a write", "      : ts.isDeleteExpression(n) ? [strip(n.expression)]", "      : ts.isDeleteExpression(n) ? []"],
+  ["m", "M4 prototype reads", "    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && PROTO.has(keyName(n) ?? \"\")) return", "    if (false) return"],
+  ["m", "M5 constructor read", "const PROTO = new Set([\"prototype\", \"__proto__\", \"constructor\", ", "const PROTO = new Set([\"prototype\", \"__proto__\", "],
+  ["m", "M6 a computed key anywhere", "!ts.isNumericLiteral(n.argumentExpression) && !own(n.expression)) return \"a computed key", "!ts.isNumericLiteral(n.argumentExpression) && false) return \"a computed key"],
+  ["m", "M7 reflection on anything", "      if (n.name.text !== \"assign\" || p.arguments.length === 0 || !ts.isObjectLiteralExpression(strip(p.arguments[0]))) return", "      if (false) return"],
+  ["m", "M8 assign onto anything", "p.arguments.length === 0 || !ts.isObjectLiteralExpression(strip(p.arguments[0]))) return", "p.arguments.length === 0) return"],
+  ["m", "M9 an own reflective name taken as Object's", "REFLECT.has(c.name.text) && (() => { const d = declOf(c.name); return d !== undefined && kinds.inLib(d); })()", "REFLECT.has(c.name.text)"],
+  ["m", "M10 a reflective function as a value", "      if (!ts.isCallExpression(p) || p.expression !== n) return", "      if (false) return"],
+  ["m", "M11 a shared value anywhere", "      if (!allowed) return \"a shared value", "      if (false) return \"a shared value"],
+  ["m", "M12 a global name written", "    if (ts.isIdentifier(e)) return ownDecl(declOf(e)) ? undefined : WROTE;", "    if (ts.isIdentifier(e)) return undefined;"],
+  ["m", "M13 a library method written on an own base", "    if (key !== undefined) return bases.some(", "    if (key !== undefined) return false && bases.some("],
+  ["m", "M14 this not the module's own", "    if (b.kind === K.ThisKeyword) return true;\n", ""],
+  ["m", "M16 a computed write to a value with library methods", "!numberKey(e.argumentExpression) && bases.some(", "!numberKey(e.argumentExpression) && false && bases.some("],
+  ["m", "M17 a number key taken as a name", "ts.isElementAccessExpression(e) && !numberKey(e.argumentExpression) && ", "ts.isElementAccessExpression(e) && "],
+  ["m", "M18 the cast's type only", "[typeOf(e.expression), typeOf(strip(e.expression))].map(", "[typeOf(e.expression)].map("],
+  ["m", "M19 the type before the cast only", "[typeOf(e.expression), typeOf(strip(e.expression))].map(", "[typeOf(strip(e.expression))].map("],
+  ["m", "M20 an array pattern's targets not walked", "    if (ts.isArrayLiteralExpression(e)) e.elements", "    if (false) e.elements"],
+  ["m", "M21 an object pattern's targets not walked", "    else if (ts.isObjectLiteralExpression(e)) for (", "    else if (false) for ("],
+  ["m", "M22 a pattern default's target not walked", "    else if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsToken) targets(e.left, out);\n", ""],
+  ["m", "M23 a for head not a write", "(ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer) ? targets(", "false ? targets("],
+  ["m", "M24 a callable property not a method", "((ts.isPropertySignature(d) || ts.isPropertyDeclaration(d) || ts.isGetAccessorDeclaration(d)) && d.type !== undefined &&", "(false &&"],
+  ["m", "M25 a library method not callable", "(ts.isMethodSignature(d) || ts.isMethodDeclaration(d) || (", "(("],
+  ["m", "M26 an own callable member taken as a library's", "(p.declarations ?? []).some((d) => !ownDecl(d) && (", "(p.declarations ?? []).some((d) => ("],
+  ["m", "M27 a callable union not callable", "return (t.isUnion() ? t.types : [t]).some((x) => x.getCallSignatures().length > 0);", "return [t].some((x) => x.getCallSignatures().length > 0);"],
+  ["m", "M28 no global shared", "if (ts.isIdentifier(b) && globalName(b) && (n === b || objectLike(typeOf(n)))) return true;", "if (false) return true;"],
+  ["m", "M29 a member of a global not shared", "globalName(b) && (n === b || objectLike(typeOf(n)))", "globalName(b) && n === b"],
+  ["m", "M30 every member of a global shared", "globalName(b) && (n === b || objectLike(typeOf(n)))", "globalName(b)"],
+  ["m", "M31 a union of objects not an object", "const objectLike = (t) => (t.isUnionOrIntersection() ? t.types.some(objectLike) : (t.flags", "const objectLike = (t) => ((t.flags"],
+  ["m", "M32 globalThis not a global", "return d === undefined ? id.text === \"globalThis\" : defaultLib(d);", "return d === undefined ? false : defaultLib(d);"],
+  ["m", "M33 any name a global", "return d === undefined ? id.text === \"globalThis\" : defaultLib(d);", "return d === undefined ? id.text === \"globalThis\" : !ownDecl(d) || defaultLib(d) || true;"],
+  ["m", "M34 the module's own class foreign", "const foreignConstructor = (n) => typeOf(n).getConstructSignatures().length > 0 && !own(n);", "const foreignConstructor = (n) => typeOf(n).getConstructSignatures().length > 0;"],
+  ["m", "M35 no foreign constructor", "const foreignConstructor = (n) => typeOf(n).getConstructSignatures().length > 0 && !own(n);", "const foreignConstructor = (n) => false;"],
+  ["m", "M36 a member name taken as a value", "    if (ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) return false;\n", ""],
+  ["m", "M37 a shared callee refused", "const allowed = ((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === o) ||", "const allowed = "],
+  ["m", "M38 a shared member base refused", "|| ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === o) ||", "||"],
+  ["m", "M39 a tag refused", "|| (ts.isTaggedTemplateExpression(p) && p.tag === o) ||", "||"],
+  ["m", "M40 typeof refused", "|| ts.isTypeOfExpression(p) ||", "||"],
+  ["m", "M41 the tests refused", "|| (ts.isBinaryExpression(p) && TEST.has(p.operatorToken.kind)) ||", "||"],
+  ["m", "M42 a heritage refused", "|| ts.isExpressionWithTypeArguments(p) ||", "||"],
+  ["m", "M43 any shared value handed to a library", "ts.isIdentifier(n) && CONVERT.has(n.text) && (() =>", "(() =>"],
+  ["m", "M44 a conversion handed to the module's own function", "return d !== undefined && !ownDecl(d) && kinds.inLib(d); })());", "return d !== undefined; })());"],
+  ["m", "M45 a destructured prototype", "    if (ts.isBindingElement(n)) { const k", "    if (false) { const k"],
+  ["m", "M46 a type position checked", "&& ts.isExpressionNode(n) && !ts.isPartOfTypeNode(n) && shared(n)", "&& shared(n)"],
+  ["r", "R16 an element type not React's", "(s.declarations ?? []).some((d) => reactDecl(d) && (s.name !== \"Element\" || inJsx(d)))", "true"],
+  ["r", "R19 the DOM's Element taken as JSX's", "reactDecl(d) && (s.name !== \"Element\" || inJsx(d))", "reactDecl(d)"],
+  ["cm", "C15 a write to an intrinsic", "    if (!own(e)) return WROTE;", "    if (false) return WROTE;"],
+  ["cm", "C16 reflection on an intrinsic", "      if (n.name.text !== \"assign\" || p.arguments.length === 0 || !ts.isObjectLiteralExpression(strip(p.arguments[0]))) return", "      if (false) return"],
   ["y", "M15 the realm not checked", "    once(n, realm.realmAt(n));\n", ""],
   // The attack corpus alone kills each place and check removed.
   ["ce", "C1 place 2: any argument of an own function", "return param !== undefined && exactish(typeOf(param.name)) ? undefined", "return param !== undefined ? undefined"],
@@ -129,8 +163,6 @@ const M = [
   ["cy", "C12 the package's options", "  const out = [...optionErrors, ...refused.map(", "  const out = [...refused.map("],
   ["cr", "C13 a carrying element anywhere", '    return "a JSX element carrying the context outside a returned value or a JSX child";', "    return undefined;"],
   ["cr", "C14 an element read back", '    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && elementType(typeOf(n.expression))) return', "    if (false) return"],
-  ["cm", "C15 a write to an intrinsic", '!ts.isArrayLiteralExpression(strip(n.left)) && !own(n.left)) return "a write', '!ts.isArrayLiteralExpression(strip(n.left)) && false) return "a write'],
-  ["cm", "C16 reflection on an intrinsic", '      if (name === "getPrototypeOf" || n.arguments.length === 0 || !own(n.arguments[0])) return', "      if (false) return"],
   // The identification walk.
   ["k", "K1 nothing is daemon-like", 'parts(t).some((p) => prop(p, "request") !== undefined)', "false"],
   ["k", "K2 nothing is context-like", "return d !== undefined && daemonLike(typeOf(d));", "return false;"],

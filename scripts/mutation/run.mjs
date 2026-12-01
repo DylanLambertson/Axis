@@ -32,7 +32,7 @@ export function runMutants({ root, files, tests, mutants, timeoutMs = 300_000, n
       }
     }
   }
-  const runTests = (list) => spawnSync(process.execPath, [...nodeArgs, "--test", "--test-force-exit", "--test-timeout=60000", ...list], { cwd: root, encoding: "utf8", timeout: timeoutMs });
+  const runTests = (list) => spawnSync(process.execPath, [...nodeArgs, "--test", "--test-force-exit", "--test-timeout=60000", ...list], { cwd: root, encoding: "utf8", timeout: timeoutMs, maxBuffer: 1 << 28 });
   for (const list of new Set(Object.values(tests).map((l) => JSON.stringify(l)))) {
     const r = runTests(JSON.parse(list));
     if (r.status !== 0) {

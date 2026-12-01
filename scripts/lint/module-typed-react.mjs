@@ -79,7 +79,7 @@ export function reactRule(checker, kinds, ex, files) {
     if (ts.isJsxExpression(p)) p = p.parent;
     if (ts.isJsxElement(p) || ts.isJsxFragment(p)) {
       const tag = ts.isJsxElement(p) ? p.openingElement.tagName : undefined;
-      const own = tag !== undefined && !(ts.isIdentifier(tag) && /^[a-z]/.test(tag.text)) && ownDecl(declOf(tag));
+      const own = tag !== undefined && ownDecl(declOf(tag));
       return own ? "a JSX element carrying the context as a child of the module's own component" : undefined;
     }
     if (ts.isArrowFunction(p) && p.body === o) return routeCallback(p) || renderedOnly(p) ? undefined : "a JSX element carrying the context returned by a function the module calls";
@@ -91,7 +91,9 @@ export function reactRule(checker, kinds, ex, files) {
     return "a JSX element carrying the context outside a returned value or a JSX child";
   }
   /** A React element type (React's own declarations): JSX.Element, ReactElement, ReactPortal. */
-  const elementType = (t) => (t.isUnion() ? t.types : [t]).some((x) => { const s = x.aliasSymbol ?? x.getSymbol(); return s !== undefined && ELEMENT_TYPES.has(s.name) && (s.declarations ?? []).some(reactDecl); });
+  // React's global.d.ts also declares an empty global `Element` (merged with the DOM's): JSX.Element is the one in a JSX namespace.
+  const inJsx = (d) => ts.isModuleBlock(d.parent) && d.parent.parent.name.text === "JSX";
+  const elementType = (t) => (t.isUnion() ? t.types : [t]).some((x) => { const s = x.aliasSymbol ?? x.getSymbol(); return s !== undefined && ELEMENT_TYPES.has(s.name) && (s.declarations ?? []).some((d) => reactDecl(d) && (s.name !== "Element" || inJsx(d))); });
   /** Undefined unless `n` reads into a React element or names React's element APIs. */
   function readAt(n) {
     if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && elementType(typeOf(n.expression))) return "a member of a React element read in a module";
