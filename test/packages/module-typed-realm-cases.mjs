@@ -16,7 +16,7 @@ export const SUPPORT = {
 export const ELEMENTS_OK = {
   "el-component.tsx": `${H}${V}export function Panel({ ctx, show }: { readonly ctx: ModuleContext; readonly show: boolean }) {\n  return (\n    <div>\n      {show ? <View ctx={ctx} /> : null}\n      {show && <View ctx={ctx} />}\n      <>\n        <View ctx={ctx} />\n      </>\n    </div>\n  );\n}\nexport const Arrow = ({ ctx }: { readonly ctx: ModuleContext }) => <View ctx={ctx} />;\nexport const Use = ({ ctx }: { readonly ctx: ModuleContext }) => <Panel ctx={ctx} show={true} />;\n`,
   "el-route.tsx": `${H}${V}export function activate(ctx: ModuleContext): void {\n  ctx.bind.route("a", () => <View ctx={ctx} />);\n  ctx.bind.route("b", () => {\n    return <View ctx={ctx} />;\n  });\n}\n`,
-  "el-own-names.tsx": "function isValidElement(x: number) {\n  return x > 0;\n}\nconst Children = { count: (x: number) => x };\nexport function f(e: Element) {\n  return [isValidElement(1), Children.count(2), e.tagName];\n}\n",
+  "el-own-names.tsx": "function isValidElement(x: number) {\n  return x > 0;\n}\nconst Children = { count: (x: number) => x };\nexport function f() {\n  return [isValidElement(1), Children.count(2)];\n}\n",
   "el-plain.tsx": 'export function Plain({ n }: { readonly n: number }) {\n  const el = <p>{n}</p>;\n  return [1, 2].map((i) => <span key={i}>{el}</span>);\n}\n',
 };
 
@@ -30,6 +30,7 @@ export const ELEMENTS_NEAR = {
   "el-spread.tsx": `${H}${V}export function Two({ ctx }: { readonly ctx: ModuleContext }) {\n  return [<View key="a" {...{ ctx }} />];\n}\n`,
   "el-child.tsx": `${H}${V}export function Two({ ctx, show }: { readonly ctx: ModuleContext; readonly show: boolean }) {\n  return [\n    <div key="a">\n      <View ctx={ctx} />\n    </div>,\n    <div key="b">{show && <View ctx={ctx} />}</div>,\n  ];\n}\n`,
   "el-portal.tsx": 'import type { ReactPortal } from "react";\nexport function f(p: ReactPortal) {\n  return p.key;\n}\n',
+  "el-dom-element.tsx": "export function f(e: Element) {\n  return e.tagName;\n}\n",
   "el-apis.tsx": 'import { Children, cloneElement, isValidElement, type ReactNode } from "react";\nexport function Peek({ children }: { readonly children?: ReactNode }) {\n  return isValidElement(children) ? cloneElement(children) : Children.count(children);\n}\n',
   "el-destructure.tsx": "export function f() {\n  const { props } = <p>x</p>;\n  return props === undefined;\n}\n",
 };
@@ -38,7 +39,7 @@ export const ELEMENTS_NEAR = {
 export const REALM_OK = {
   "rm-own.ts": "class K {\n  x = 0;\n  set() {\n    this.x = 1;\n    this.x += 1;\n  }\n}\nexport function f(o: { a: number }, r: Record<string, number>) {\n  const local: { a: number } = { a: 1 };\n  local.a = 2;\n  o.a++;\n  r[\"k\"] = 1;\n  delete r[\"k\"];\n  const arr: number[] = [];\n  arr[0] = 1;\n  const reg = { assign: (n: number) => n, getPrototypeOf: (n: number) => n };\n  const h: { cb: () => void } = { cb: () => undefined };\n  h.cb = () => undefined;\n  const Kind = K;\n  return [local, arr, new K(), reg.assign(1), reg.getPrototypeOf(2), new Kind()];\n}\n",
   "rm-library.ts": "export function f(x: unknown, xs: readonly (string | null)[]) {\n  const m = new Map<string, number>();\n  return [m, Promise.resolve(1), x instanceof Error, typeof Promise, xs.filter(Boolean), xs.map(String), Object.keys({}), JSON.stringify({}), Array.isArray(x), Object.assign({}, { a: 1 }), \"a\" in Math, x === JSON, String.raw`x`];\n}\nexport class Q extends Error {}\nexport const p: Promise<number> | undefined = undefined;\nexport const t: typeof JSON | undefined = undefined;\n",
-  "rm-dom.tsx": 'import { useRef } from "react";\nexport function C({ n }: { readonly n: number }) {\n  const r = useRef<HTMLDivElement | null>(null);\n  const seen = useRef(0);\n  seen.current = n;\n  const title = String(n);\n  r.current?.focus();\n  return <div ref={r} onClick={(e) => { (e.target as HTMLElement).textContent = title; }} />;\n}\nexport function g(a: number[], o: { n: number }) {\n  a[0] = 1;\n  for (const v of a) a[0] = v;\n  [a[1], o.n] = [2, 3];\n  for (o.n of a) break;\n}\n',
+  "rm-dom.tsx": 'import { useRef } from "react";\nexport function C({ n }: { readonly n: number }) {\n  const r = useRef<HTMLDivElement | null>(null);\n  const seen = useRef(0);\n  seen.current = n;\n  const title = String(n);\n  r.current?.focus();\n  return <div ref={r} onClick={() => r.current?.focus()}>{title}</div>;\n}\nexport function g(a: number[], o: { n: number }) {\n  a[0] = 1;\n  for (const v of a) a[0] = v;\n  [a[1], o.n] = [2, 3];\n  for (o.n of a) break;\n}\n',
 };
 
 /** Each write, alias or reflection on what the module does not own, and each write of a library method. */

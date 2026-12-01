@@ -27,11 +27,13 @@ export interface Registration {
 }
 
 /**
- * Reads the module table. The table itself is the app's own code; each manifest in it is read as untrusted data. With
- * `allowed`, the app's first-party module ids, any other id is refused (`id_not_allowed`): modules share the shell's page,
- * so only modules reviewed in the repository load (renderer-lockdown.md).
+ * Reads the module table. The table itself is the app's own code; each manifest in it is read as untrusted data. `allowed`
+ * is the app's first-party module ids, an explicit trust decision: any other id is refused (`id_not_allowed`), and a
+ * caller that passes no list gets every module refused (fail closed). It decides which table rows load; it is not a barrier
+ * against code already in the bundle (renderer-lockdown.md).
  */
-export function registerModules(entries: readonly ModuleEntry[], allowed?: ReadonlySet<string>): Registration {
+export function registerModules(entries: readonly ModuleEntry[], allowed: ReadonlySet<string>): Registration {
+  const listed: ReadonlySet<string> = allowed instanceof Set ? allowed : new Set();
   const modules: RegisteredModule[] = [];
   const refusals: ModuleDiagnostic[] = [];
   entries.forEach((entry, index) => {
@@ -54,7 +56,7 @@ export function registerModules(entries: readonly ModuleEntry[], allowed?: Reado
       refusals.push({ code: "id_reserved", index });
       return;
     }
-    if (allowed !== undefined && !allowed.has(id)) {
+    if (!listed.has(id)) {
       refusals.push({ code: "id_not_allowed", index });
       return;
     }

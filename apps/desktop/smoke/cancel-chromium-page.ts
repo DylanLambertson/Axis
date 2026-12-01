@@ -55,7 +55,7 @@ async function run(): Promise<Record<string, unknown>> {
   for (let i = 0; i < 200 && !isUsable(client.status); i++) await tick();
   const manifest = { manifestVersion: 1, id: "axis.probe", version: "0.1.0", title: "probe", requires: { contracts: { "axis.projects/1": ["list"] } }, contributes: {} };
   let ctx: ModuleContext | undefined;
-  const reg = registerModules([{ manifest, load: async () => ({ activate: (c: ModuleContext) => void (ctx = c) }) }]);
+  const reg = registerModules([{ manifest, load: async () => ({ activate: (c: ModuleContext) => void (ctx = c) }) }], new Set([manifest.id]));
   const send = createModuleSend(client, new Set(["axis.projects/1 list"]), { shared: createModulesBudget() });
   const host = new ModuleHost(reg.modules, { send: (c, m, p, s) => send(c, m, p, s), registerCommand: () => ({ dispose() {} }), navigate() {}, enabled: () => true, report() {}, ui: Object.freeze({}) });
   const state = await host.use("axis.probe");

@@ -22,7 +22,7 @@ import { sampleModule } from "./fixtures/sample-module.js";
 /** The sample fixture's id, the only module these renders allow (the app allows its first-party list only). */
 const SAMPLE_ONLY: ReadonlySet<string> = new Set(["axis.sample"]);
 
-const registration = registerModules([sampleModule()]);
+const registration = registerModules([sampleModule()], SAMPLE_ONLY);
 const routes = moduleRouteTable(registration);
 
 test("the router names only registered module routes, in exactly their form; anything else is home", () => {
@@ -58,7 +58,7 @@ test("the rail item and the route table come from the manifest, titles cleaned a
 });
 
 async function activeHost(entry = sampleModule()) {
-  const reg = registerModules([entry]);
+  const reg = registerModules([entry], SAMPLE_ONLY);
   const host = new ModuleHost(reg.modules, modulePorts(reg, undefined, new CommandRegistry("other"), () => {}, () => {}));
   await host.use("axis.sample");
   return host;
@@ -105,7 +105,7 @@ test("the ports: every module switched on (until OS-4), commands namespaced in t
 
 test("the ports: a window's modules share one message budget (20 a second, a burst of 40), besides each module's own 30", async () => {
   const second = sampleModule();
-  const reg = registerModules([sampleModule(), { ...second, manifest: { ...(second.manifest as Record<string, unknown>), id: "axis.second" } }]);
+  const reg = registerModules([sampleModule(), { ...second, manifest: { ...(second.manifest as Record<string, unknown>), id: "axis.second" } }], new Set(["axis.sample", "axis.second"]));
   const fake = new AxisFakeDaemonClient({ ...DEMO_SCENARIO, "axis.files/1 list": { entries: [] } }, { contracts: ["axis.projects", "axis.files"] });
   const ports = modulePorts(reg, fake, new CommandRegistry("other"), () => {}, () => {});
   const go = (id: string) => ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, id).then((r) => (r.ok ? "ok" : r.code));
@@ -136,7 +136,7 @@ test("disposing the host retires every module: off, and its commands gone from t
   const reg = registerModules([{ ...sampleModule((ctx) => {
     ctx.bind.route("view", () => null);
     ctx.bind.route("ws", () => null);
-  }), manifest: { ...(sampleModule().manifest as any), contributes: { ...(sampleModule().manifest as any).contributes, commands: [{ id: "go", title: "Go" }] } } }]);
+  }), manifest: { ...(sampleModule().manifest as any), contributes: { ...(sampleModule().manifest as any).contributes, commands: [{ id: "go", title: "Go" }] } } }], SAMPLE_ONLY);
   const host = new ModuleHost(reg.modules, modulePorts(reg, undefined, commands, () => {}, () => {}));
   await host.use("axis.sample");
   assert.equal(host.stateOf("axis.sample"), "active");
@@ -149,7 +149,7 @@ test("disposing the host retires every module: off, and its commands gone from t
 });
 
 test("a manifest title is cleaned for the rail and the route title (a private-use character is replaced)", () => {
-  const odd = registerModules([{ ...sampleModule(), manifest: { ...(sampleModule().manifest as any), contributes: { routes: [{ id: "view", title: "View" }], navItems: [{ id: "view", title: "Nav", icon: "files", route: "view" }] } } }]);
+  const odd = registerModules([{ ...sampleModule(), manifest: { ...(sampleModule().manifest as any), contributes: { routes: [{ id: "view", title: "View" }], navItems: [{ id: "view", title: "Nav", icon: "files", route: "view" }] } } }], SAMPLE_ONLY);
   assert.equal(moduleNavItems(odd)[0]!.label, "Nav�");
   assert.equal(moduleRouteTable(odd).get("m/sample/view")!.title, "View�");
 });
@@ -178,7 +178,7 @@ test("a module route: only a workspace key of the snapshot (never a project id),
 });
 
 test("each module reaches only its own declared pairs: a second module cannot use the first one's", async () => {
-  const two = registerModules([sampleModule(), { manifest: { ...(sampleModule().manifest as any), id: "axis.other", requires: { contracts: { "axis.projects/1": ["list"] } }, contributes: {} }, load: async () => ({ activate: () => {} }) }]);
+  const two = registerModules([sampleModule(), { manifest: { ...(sampleModule().manifest as any), id: "axis.other", requires: { contracts: { "axis.projects/1": ["list"] } }, contributes: {} }, load: async () => ({ activate: () => {} }) }], new Set(["axis.sample", "axis.other"]));
   const fake = new AxisFakeDaemonClient({ ...DEMO_SCENARIO, "axis.files/1 list": { entries: [] } }, { contracts: ["axis.projects", "axis.files"] });
   const ports = modulePorts(two, fake, new CommandRegistry("other"), () => {}, () => {});
   const s = new AbortController().signal;

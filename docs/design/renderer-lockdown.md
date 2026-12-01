@@ -37,7 +37,11 @@ third-party or user modules. This is enforced in two places:
   same modules (`test/packages/module-boundary.test.mjs`). A new `packages/module-*` directory fails until it is added to all
   three, which is a reviewed change;
 - at run time, the registry refuses any module whose id is not in the first-party list (`registerModules(entries, allowed)`,
-  `id_not_allowed`). Only tests and the dev-only smoke pages pass another list.
+  `id_not_allowed`); the list is a required argument, and a caller that passes none gets every module refused. Only tests
+  and the dev-only smoke pages pass another list.
+
+The list is an explicit trust decision about which rows of the module table load. It is not a barrier against code already
+in the bundle: anything bundled into the page runs with the page's authority whether or not it is registered.
 
 The rest of this note is defence in depth for those first-party modules, not a boundary against a hostile one.
 
@@ -51,12 +55,19 @@ What it refuses:
 - **Globals.** A module names only a closed list of globals (`GLOBALS`): ECMAScript's own values, the timers, the clock and
   `AbortController`. Every other name the default library declares is refused: `window`, `document`, `self`,
   `globalThis`, `addEventListener`, `onmessage`, `postMessage`, `localStorage`, `top`, `parent`, `opener`, `fetch`,
-  `navigator`, `location`, `MessageChannel` and the rest, so no window or document listener (`message`, `keydown`).
-- **The page's own values.** No expression may have a page type (the window, the document, storage, a location or
-  history, a port or a channel, a message event, a worker), however it is reached (`event.view`, `el.ownerDocument`, a
-  cast).
-- **React's internals and computed keys.** No DOM object may be enumerated or copied (`Object.keys`/`values`/`entries`, an
-  object spread, `for...in`). An element access takes a string or number literal key only, and a computed property name
+  `navigator`, `location`, `MessageChannel` and the rest, so a module cannot NAME the window or the document to add a
+  listener to them (`message`, `keydown`). It can still reach them from a DOM node it holds, which the next items narrow and
+  the residual below covers.
+- **The page's own values, by static type.** No expression may have a page type (the window, the document, storage, a
+  location or history, a port or a channel, a message event, a worker): `event.view`, `el.ownerDocument`, or a cast TO one
+  of them. A value whose static type is something else (a cast to an own type, `object`) is not recognised.
+- **The DOM, by a closed list.** On a DOM node, a DOM or React event, an AbortController or the clock, a module uses only
+  the members in `DOM_MEMBERS` (today `focus`, `abort`, `signal`, `now`), by a member read or a destructuring. A cast whose
+  operand is a DOM value is refused, and so is `.call`, `.apply` or `.bind` on a function the module does not declare
+  (`el.addEventListener.call(win, ...)`).
+- **React's internals and computed keys.** No value whose static type is a DOM object may be enumerated or copied
+  (`Object.keys`/`values`/`entries`, an object spread, `for...in`); with the cast refusal above, a DOM node cannot be
+  retyped first. An element access takes a string or number literal key only, and a computed property name
   (in a literal or a destructuring, `const { ["__proto__"]: p } = o` included) a number literal only.
 - **Prototypes.** No read of `prototype`, `__proto__` or `constructor` (by a member, a literal key or a destructuring), no
   `__proto__` in an object literal, and none of Object's reflective calls (`defineProperty`, `setPrototypeOf`,
@@ -73,10 +84,16 @@ module's own parameters, returns and casts, and an own name typed as an own type
 Before the literal-keys rule, that was enough to reach a prototype: `new MessageChannel().port1` read by a computed
 `__proto__` key, then a computed `postMessage` write, replaced `MessagePort.prototype.postMessage` (which the bridge calls on
 the daemon port), and the same route replaced `Promise.prototype.then`. The rules that do not depend on ownership (the closed
-globals, the page types, literal keys and number-only computed names, no prototype names) refuse every route the reviews
-found, `document.addEventListener("keydown", ..., true)` (every key typed in the shell) among them. Ownership by name is
-open-world, so the lint is not the boundary: until the private port delivery and the freeze land, a route the lint misses
-still reaches the prototypes, and through them the shell's port and client.
+globals, the page types, literal keys and number-only computed names, no prototype names) refuse the routes found by
+attacking the page by name, `document.addEventListener("keydown", ..., true)` (every key typed in the shell) among them.
+Attacks that start from a held node then showed that a DOM node the module holds legitimately (a ref, an event target) leads to the document, the window and React's
+internals by its ordinary members (`el.ownerDocument.defaultView`, `el.getRootNode()`, a parent walk), by a cast to an own
+type and `.call`, and by enumerating it after a cast (`Object.entries(el as unknown as object)` lists `__reactFiber$...`,
+whose `memoizedProps` hold every component's props). The closed list of DOM members, the DOM-cast refusal and the `.call`
+refusal close those routes in the lint. Each check still judges a value by its static type, and ownership by name is
+open-world, so the lint is not the boundary: a held DOM node is a path to the document, the window and React's internals,
+and until the private port delivery, the freeze and per-module realms land, a route the lint misses still reaches the
+prototypes, and through them the shell's port and client.
 
 ## The residual, and the structural fixes
 
