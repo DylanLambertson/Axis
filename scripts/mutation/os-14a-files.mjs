@@ -97,6 +97,10 @@ const M = [
   ["c", "C32 a page without the folder's signal", "cursor: l.nextCursor }, { signal: this.folder.signal })", "cursor: l.nextCursor })"],
   ["c", "C33 a new file keeps the earlier read", "        this.reading.abort();\n        this.reading = new AbortController();\n", "        this.reading = new AbortController();\n"],
   ["c", "C34 dispose cancels nothing", "        this.disposed = true;\n        this.folder.abort();\n        this.reading.abort();\n", "        this.disposed = true;\n"],
+  ["pk", "P30 no retry on Busy", '|| tries >= PICK_RETRIES || !live())', '|| true || !live())'],
+  ["pk", "P31 a retry on any error", 'if (!(error instanceof DaemonError) || error.code !== "E_BACKPRESSURE" || tries', 'if (!(error instanceof DaemonError) || tries'],
+  ["pk", "P32 a closed page keeps asking", '|| tries >= PICK_RETRIES || !live())', '|| tries >= PICK_RETRIES)'],
+  ["pk", "P33 no wait between retries", "            await wait(PICK_RETRY_MS);\n", ""],
   ["t", "T30 the daemon's unavailable as not connected", '    if (code === "E_UNAVAILABLE")\n        return TEXT.unavailableNow;\n', ""],
   ["t", "T31 this side's unavailable as the neutral sentence", '    if (code === "unavailable")\n        return TEXT.notConnected;\n', ""],
 ];
