@@ -60,6 +60,21 @@ test("options and signal are read once: an accessor runs once, a Proxy's traps o
   assert.equal(own, 0, "the signal's own `aborted` is never read");
 });
 
+test("a Proxy around a real signal: refused E_INVALID_ARGUMENT, never a throw out of request (Node's getter lets it through; Chromium's does not)", async () => {
+  const { r, ctx } = await active();
+  const proxied = new Proxy(new AbortController().signal, {});
+  let thrown: unknown;
+  let p: Promise<unknown> | undefined;
+  try {
+    p = ask(ctx, { signal: proxied });
+  } catch (e) {
+    thrown = e;
+  }
+  assert.equal(thrown, undefined, "no synchronous throw");
+  await assert.rejects(p!, { code: "E_INVALID_ARGUMENT" });
+  assert.equal(r.sends.length, 0);
+});
+
 test("an already-aborted signal rejects E_CANCELLED and sends nothing", async () => {
   const { r, ctx } = await active();
   const ac = new AbortController();
@@ -96,7 +111,7 @@ test("an abort cancels this call only: its send's signal aborts, the module gets
   c.abort();
 });
 
-test("10,000 calls on one long-lived signal leave no listener on it, and their per-call signals are collectable", async () => {
+test("10,000 calls on one long-lived signal: their per-call signals are collectable (and no listener is left: a regression guard, since AbortSignal.any adds none)", async () => {
   setFlagsFromString("--expose-gc");
   const gc = runInNewContext("gc") as () => void;
   const { r, ctx } = await active();

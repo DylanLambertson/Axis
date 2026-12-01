@@ -356,7 +356,12 @@ export class ModuleHost {
           const opts = readCallOptions(options);
           if (!opts.ok) return Promise.reject(new DaemonError("E_INVALID_ARGUMENT"));
           if (signalState(opts.signal) === "aborted") return Promise.reject(new DaemonError("E_CANCELLED"));
-          const callAbort = callSignal(ctx.abort.signal, opts.signal);
+          let callAbort: AbortSignal;
+          try {
+            callAbort = callSignal(ctx.abort.signal, opts.signal);
+          } catch {
+            return Promise.reject(new DaemonError("E_INVALID_ARGUMENT")); // a look-alike that passed the getter but not AbortSignal.any
+          }
           let sent: Promise<SendResult>;
           try {
             sent = Promise.resolve(this.ports.send(contract, method, data, callAbort, manifest.id));
