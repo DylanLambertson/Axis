@@ -222,4 +222,3 @@ test("a successful deferred spend forgets the challenge: its issued tier is kept
   assert.equal(executeRows(), after + 1, "after: the gate no longer knows the challenge, so the manager answers (and audits)");
   assert.equal(r.approvals.stats().pending, 0);
 });
-
