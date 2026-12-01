@@ -46,7 +46,7 @@ const M = [
   ["v", "a workspace with its worktree in place erased", "if (intact) {", "if (false) {"],
   ["v", "an unfinished erase recorded REMOVED", "if (!erased.done) {", "if (false) {"],
   // remove.
-  ["s", "a running discard not refusing the removal", "if (deps.discardRemoval?.busy(ws.id) === true)", "if (false)"],
+  ["s", "a running discard not refusing the removal", "if (deps.discardRemoval?.busy(ws.id) === true)", "if (false)", "equivalent: remove's content hook makes the same check under the same project mutex right before the handler runs (the gate spends in between, under that lock), so it always refuses first; this second check is defence in depth"],
   ["s", "a stopped removal answered as cleaned", "if (!erased.done)", "if (false)"],
   ["s", "a REMOVING workspace not resumable", "if (ws.state !== \"FINALISED\" && ws.state !== \"REMOVING\")", "if (ws.state !== \"FINALISED\")"],
   ["s", "changed counts not refused at REMOVING", "if (now.operations !== confirmed.operations || now.bytes !== confirmed.bytes)", "if (false)"],
