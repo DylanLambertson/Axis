@@ -28,8 +28,8 @@ const spendWith = (user: Client, method: string, i: Issued, key = i.key) => user
 const phases = (r: Rig): string[] => r.challengeEvents.filter((e) => e.action === "tier4.execute").map((e) => `${e.outcome}:${String(e.payload["phase"])}`);
 const authorised = (r: Rig): number => phases(r).filter((p) => p === "success:authorised").length;
 
-async function rigged(t: TestContext) {
-  const { r, user } = await setup(t);
+async function rigged(t: TestContext, options: Parameters<typeof setup>[1] = {}) {
+  const { r, user } = await setup(t, options);
   return { r, user };
 }
 
@@ -202,9 +202,24 @@ test("the deferred path makes execute's own checks first: a challenge issued at 
   assert.equal(r.challengeEvents.filter((e) => e.action === "tier4.execute").length, n, "nothing prepared: no execute row");
 });
 
-test("a successful deferred spend forgets the challenge's listing", async (t) => {
+test("a successful deferred spend forgets the challenge: its issued tier is kept BEFORE the spend and gone AFTER it", async (t) => {
+  const { requestDigest } = await import("@axis/daemon");
   const { r, user } = await rigged(t);
   const i = await approved(r, user, "defer4");
+  const conn = "conn-1".padEnd(22, "_");
+  // A call claiming tier 3 for this challenge: while the gate still knows it was issued at 4, it refuses before the manager
+  // is asked (no execute row); once forgotten, the manager is asked and writes its own refusal row.
+  const claim = () => r.approvals.gate.execute(
+    { identity: { actor: "user", actorId: "user-id", connectionId: conn, windowId: "win-1", trusted: true, clientKind: "desktop" }, actor: "user", connectionId: conn, requestId: "q", correlationId: "c", contract: "axis.test", contractVersion: 1, method: "defer4", tier: 3, args: { id: "ws-1" }, digest: requestDigest("axis.test", 1, "defer4", { id: "ws-1" }), signal: new AbortController().signal } as never,
+    { challengeId: i.challengeId }, { target: "request:x", contentDigest: "0".repeat(64) }, async () => 1,
+  );
+  const executeRows = (): number => r.challengeEvents.filter((e) => e.action === "tier4.execute").length;
+  await assert.rejects(claim(), (e: unknown) => (e as { code?: string }).code === "E_CONFLICT");
+  assert.equal(executeRows(), 0, "before: refused by the gate's own record, nothing asked of the manager");
   assert.equal((await spendWith(user, "defer4", i)).ok, true);
+  const after = executeRows();
+  await assert.rejects(claim());
+  assert.equal(executeRows(), after + 1, "after: the gate no longer knows the challenge, so the manager answers (and audits)");
   assert.equal(r.approvals.stats().pending, 0);
 });
+
