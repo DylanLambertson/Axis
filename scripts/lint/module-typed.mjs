@@ -8,13 +8,14 @@
 // Fail closed, before any rule runs, the package is refused on: any diagnostic (config, options, global, syntactic,
 // semantic); a ModuleContext in the SDK that is missing or has no daemon with a request; a source file missing from the
 // Program; a declaration file (`.d.ts`, `.d.<ext>.ts`), a script that is not `.ts` or `.tsx`, a `node_modules` or `@types`
-// directory or a symbolic link under src/. The package's own options cannot loosen the check: the strict flags, noCheck,
-// moduleSuffixes, types, typeRoots, customConditions, allowArbitraryExtensions, rootDirs and baseUrl are forced, and
-// @axis/shell-sdk resolves to the SDK's own sources.
+// directory or a symbolic link under src/; a package tsconfig that sets an option the repository's build does not set, or
+// another value (module-typed-options.mjs). The scan never takes the package's options: it has its own complete set, and
+// @axis/shell-sdk resolves to the SDK's own sources. It expects node_modules at its real path (a symbolic link to it makes
+// React's declarations another path, and the rule then refuses the module's React calls: it fails closed).
 //
 // Besides the places, a module's src has no ambient declaration (`declare`, `declare global`, `declare module`, a
 // namespace, `export =`, `import x =`), no written `any`, no `@ts-ignore`/`@ts-expect-error`/`@ts-nocheck`, no non-null `!`,
-// no `arguments`, no dynamic import(), no triple-slash reference; a cast to a type that holds the daemon is refused, and a cast
+// no `arguments`, no dynamic import(), no triple-slash reference, no JSX pragma; a cast to a type that holds the daemon is refused, and a cast
 // from unknown, any, `object`, `{}` or `Object` only targets a type with no call or construct signature and no `request` or
 // `daemon` member anywhere; the entry's `activate` takes a context-like parameter. The run-time pair check in shell-sdk
 // host.ts (`contract_not_allowed`) stays the backstop behind both rules.
@@ -23,9 +24,13 @@ import { join, relative, sep } from "node:path";
 import ts from "typescript6";
 import { typeKinds } from "./module-typed-kinds.mjs";
 import { exactRule } from "./module-typed-exact.mjs";
+import { fixedOptions, packageOptionViolations } from "./module-typed-options.mjs";
 
 const SDK_SRC = "packages/shell-sdk/src";
 const DIRECTIVE = /@ts-(ignore|expect-error|nocheck)\b/;
+/** A JSX pragma (`@jsx`, `@jsxFrag`, `@jsxImportSource`, `@jsxRuntime`, any case, any comment form): it would make JSX call a
+ * function the rule never saw take the props. Any `@jsx` text is refused, strings included. */
+const JSX_PRAGMA = /@jsx/gi;
 const LIBS = new Map();
 /** A declaration file: `x.d.ts`, or `x.d.<ext>.ts`, which TypeScript also reads as one (allowArbitraryExtensions). */
 const isDeclarationName = (name) => /\.d\.ts$|\.d\.[^./\\]+\.ts$/.test(name);
@@ -57,13 +62,8 @@ export function moduleProgram(base, pkg, overlay = new Map()) {
   const cfgErrors = [];
   const sys = { ...ts.sys, readFile: (f) => (overlay.has(f) ? (overlay.get(f) ?? undefined) : ts.sys.readFile(f)), fileExists: (f) => overlay.has(f) || ts.sys.fileExists(f) };
   const parsed = ts.getParsedCommandLineOfConfigFile(join(base, "packages", pkg, "tsconfig.json"), {}, { ...sys, onUnRecoverableConfigFileDiagnostic: (d) => cfgErrors.push(d) });
-  const options = {
-    ...(parsed?.options ?? {}),
-    ...{ noEmit: true, composite: false, declaration: false, declarationMap: false, sourceMap: false, incremental: false, tsBuildInfoFile: undefined, rootDir: undefined, outDir: undefined },
-    ...{ strict: true, noImplicitAny: true, strictNullChecks: true, strictBindCallApply: true, strictFunctionTypes: true, useUnknownInCatchVariables: true, noImplicitThis: true, alwaysStrict: true, allowJs: false, checkJs: false },
-    ...{ noCheck: false, moduleSuffixes: undefined, types: [], typeRoots: undefined, customConditions: undefined, allowArbitraryExtensions: false, rootDirs: undefined, baseUrl: undefined, noLib: false, noResolve: false },
-    paths: { "@axis/shell-sdk": [join(base, SDK_SRC, "index.ts")] },
-  };
+  // The package's options are never taken (module-typed-options.mjs): the scan's own set, the package's checked apart.
+  const options = fixedOptions(join(base, SDK_SRC, "index.ts"));
   const host = ts.createCompilerHost(options, true);
   const getSourceFile = host.getSourceFile.bind(host);
   const libDir = join(base, "node_modules") + sep;
@@ -84,15 +84,16 @@ export function moduleProgram(base, pkg, overlay = new Map()) {
   const roots = [...new Set([...disk, ...extra.filter((f) => /\.tsx?$/.test(f) && !bad(f))])].sort();
   const refused = [...disk.refused, ...extra.filter(bad)];
   const program = ts.createProgram({ rootNames: roots, options, host });
-  return { program, roots, refused, srcDir, cfgErrors: [...cfgErrors, ...(parsed?.errors ?? [])] };
+  const optionErrors = packageOptionViolations(parsed, join(base, "packages", pkg).split(sep).join("/"), `packages/${pkg}/tsconfig.json`);
+  return { program, roots, refused, srcDir, cfgErrors: [...cfgErrors, ...(parsed?.errors ?? [])], optionErrors };
 }
 
 /** The type rules over one module package; returns its violations (`<repo path>:<line>: <what>`). */
 export function checkModuleTyped(base, pkg, overlay = new Map()) {
-  const { program, roots, refused, srcDir, cfgErrors } = moduleProgram(base, pkg, overlay);
+  const { program, roots, refused, srcDir, cfgErrors, optionErrors } = moduleProgram(base, pkg, overlay);
   const checker = program.getTypeChecker();
   const rel = (f) => relative(base, f).split(sep).join("/");
-  const out = refused.map((f) => `${rel(f)}: a declaration file, a script that is not .ts or .tsx, a node_modules or @types directory, or a symbolic link in a module's src`);
+  const out = [...optionErrors, ...refused.map((f) => `${rel(f)}: a declaration file, a script that is not .ts or .tsx, a node_modules or @types directory, or a symbolic link in a module's src`)];
   const say = (d) => {
     const msg = ts.flattenDiagnosticMessageText(d.messageText, " ");
     out.push(d.file === undefined ? `${pkg}: diagnostic TS${d.code}: ${msg}` : `${rel(d.file.fileName)}:${d.file.getLineAndCharacterOfPosition(d.start ?? 0).line + 1}: diagnostic TS${d.code}: ${msg}`);
@@ -145,6 +146,7 @@ function scanFile(sf, file, checker, kinds, rule) {
   const out = [];
   const flag = (n, what) => out.push(`${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}: ${what}`);
   for (const m of sf.getFullText().matchAll(new RegExp(DIRECTIVE, "g"))) out.push(`${file}:${sf.getLineAndCharacterOfPosition(m.index).line + 1}: a @ts-${m[1]} directive`);
+  for (const m of sf.getFullText().matchAll(JSX_PRAGMA)) out.push(`${file}:${sf.getLineAndCharacterOfPosition(m.index).line + 1}: a JSX pragma`);
   // A triple-slash reference adds files, types or libs the forced options keep out (`types: []`, no typeRoots).
   for (const r of [...sf.referencedFiles, ...sf.typeReferenceDirectives, ...sf.libReferenceDirectives]) out.push(`${file}:${sf.getLineAndCharacterOfPosition(r.pos).line + 1}: a triple-slash reference directive`);
   const typeOf = (n) => checker.getTypeAtLocation(n);

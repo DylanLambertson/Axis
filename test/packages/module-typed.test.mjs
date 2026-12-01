@@ -121,11 +121,11 @@ test("the package's own tsconfig cannot loosen strict, and a bad option refuses 
   const base = JSON.parse(readFileSync(cfg, "utf8"));
   const loose = JSON.stringify({ ...base, compilerOptions: { ...base.compilerOptions, strict: false, noImplicitAny: false } });
   const v = checkModuleTyped(REPO, "module-files", new Map([[cfg, loose], [join(SRC, "loose.ts"), "export const f = (x) => x;\n"]]));
-  assert.deepEqual(v.map((x) => x.replace(/: Parameter .*/, "")), ["packages/module-files/src/loose.ts:1: diagnostic TS7006"]);
+  assert.deepEqual(v.map((x) => x.replace(/: Parameter .*/, "")), ["packages/module-files/tsconfig.json: module tsconfig sets strict", "packages/module-files/tsconfig.json: module tsconfig sets noImplicitAny", "packages/module-files/src/loose.ts:1: diagnostic TS7006"]);
   const bad = JSON.stringify({ ...base, compilerOptions: { ...base.compilerOptions, jsx: "nope" } });
   assert.ok(checkModuleTyped(REPO, "module-files", new Map([[cfg, bad]])).some((x) => /^packages\/module-files\/tsconfig\.json:1: diagnostic TS6046: /.test(x)));
   const clash = JSON.stringify({ ...base, compilerOptions: { ...base.compilerOptions, moduleResolution: "bundler" } });
-  assert.ok(checkModuleTyped(REPO, "module-files", new Map([[cfg, clash]])).some((x) => /^module-files: diagnostic TS5095: /.test(x)));
+  assert.deepEqual(checkModuleTyped(REPO, "module-files", new Map([[cfg, clash]])), ["packages/module-files/tsconfig.json: module tsconfig sets moduleResolution"], "the value never reaches the Program (it would be TS5095 there)");
 });
 
 test("a with statement does not type-check in a module, so the diagnostics refuse it", () => {

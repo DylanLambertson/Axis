@@ -103,3 +103,14 @@ test("a triple-slash reference and a .d.<ext>.ts name are refused in a module's 
     `${AT}x.d.json.ts: a declaration file, a script that is not .ts or .tsx, a node_modules or @types directory, or a symbolic link in a module's src`,
   ]);
 });
+
+test("a JSX pragma is refused in every comment form and case TypeScript reads (and as any @jsx text)", () => {
+  const P = {
+    "j-jsx.ts": "/** @jsx h */\nexport const a = 1;\n",
+    "j-frag.ts": "/* @jsxFrag F */\nexport const a = 1;\n",
+    "j-source.ts": "// @jsxImportSource x\nexport const a = 1;\n",
+    "j-runtime.ts": "/** @JSXRuntime classic */\nexport const a = 1;\n",
+    "j-text.ts": 'export const a = "@jsx";\n',
+  };
+  assert.deepEqual(runSet(P), Object.fromEntries(Object.keys(P).map((k) => [k, ["1: a JSX pragma"]])));
+});

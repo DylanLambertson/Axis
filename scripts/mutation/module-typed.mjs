@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
 //
 // Mutation run for the module daemon rule on the type checker (scripts/lint/module-typed*.mjs): one mutant per branch of the
-// Program's fail-closed checks and the scan (y), the identification walk (k) and the two exact types in their five places (e).
+// Program's fail-closed checks and the scan (y), the compiler options (o), the identification walk (k) and the two exact types
+// in their five places (e).
 //
 //   node scripts/mutation/module-typed.mjs "$PWD"
 //
@@ -10,16 +11,11 @@
 import { runMutants } from "./run.mjs";
 const root = process.argv[2];
 const L = `${root}/scripts/lint`;
-const F = { y: `${L}/module-typed.mjs`, k: `${L}/module-typed-kinds.mjs`, e: `${L}/module-typed-exact.mjs` };
+const F = { y: `${L}/module-typed.mjs`, k: `${L}/module-typed-kinds.mjs`, e: `${L}/module-typed-exact.mjs`, o: `${L}/module-typed-options.mjs` };
 const TESTS = ["test/packages/module-typed.test.mjs", "test/packages/module-typed-places.test.mjs", "test/packages/module-typed-limits.test.mjs"];
-const T = { y: TESTS, k: TESTS, e: TESTS };
+const T = { y: TESTS, k: TESTS, e: TESTS, o: TESTS };
 const M = [
   // The Program and its fail-closed checks.
-  ["y", "Y1 the module's own options loosen strict", "    ...{ strict: true, noImplicitAny: true, strictNullChecks: true, strictBindCallApply: true, strictFunctionTypes: true, useUnknownInCatchVariables: true, noImplicitThis: true, alwaysStrict: true, allowJs: false, checkJs: false },\n", ""],
-  ["y", "Y2 noCheck, moduleSuffixes and types not forced", "    ...{ noCheck: false, moduleSuffixes: undefined, types: [], typeRoots: undefined, customConditions: undefined, allowArbitraryExtensions: false, rootDirs: undefined, baseUrl: undefined, noLib: false, noResolve: false },\n", ""],
-  ["y", "Y3 moduleSuffixes not forced", "noCheck: false, moduleSuffixes: undefined, types: []", "noCheck: false, types: []"],
-  ["y", "Y4 types not forced", "moduleSuffixes: undefined, types: [], typeRoots", "moduleSuffixes: undefined, typeRoots"],
-  ["y", "Y5 the SDK resolved to its build output", '    paths: { "@axis/shell-sdk": [join(base, SDK_SRC, "index.ts")] },\n', ""],
   ["y", "Y6 a symbolic link in src taken", "      if (st.isSymbolicLink()) refused.push(p);\n      else if", "      if"],
   ["y", "Y7 a node_modules directory in src walked", 'if (name === "node_modules" || name === "@types") refused.push(p);', 'if (name === "@types") refused.push(p);'],
   ["y", "Y8b a .js or .mts file in src skipped", ' || (/\\.[cm]?[jt]sx?$/.test(name) && !/\\.tsx?$/.test(name))) refused.push(p);', ") refused.push(p);"],
@@ -47,18 +43,35 @@ const M = [
   ["y", "Y8 a declaration file in src skipped", '      } else if (isDeclarationName(name) || (', '      } else if (false || ('],
   ["y", "Y8d a .d.<ext>.ts name taken", 'const isDeclarationName = (name) => /\\.d\\.ts$|\\.d\\.[^./\\\\]+\\.ts$/.test(name);', 'const isDeclarationName = (name) => /\\.d\\.ts$/.test(name);'],
   ["y", "Y29c a cast from {} not checked", "((t.flags & ts.TypeFlags.Object) !== 0 && checker.getPropertiesOfType(t).length === 0 && t.getCallSignatures().length === 0 && t.getConstructSignatures().length === 0 && checker.getIndexInfosOfType(t).length === 0) ||", "false ||"],
-  ["y", "Y40 typeRoots not forced", "types: [], typeRoots: undefined, ", "types: [], "],
-  ["y", "Y41 customConditions not forced", "customConditions: undefined, ", ""],
-  ["y", "Y42 allowArbitraryExtensions not forced", "allowArbitraryExtensions: false, ", ""],
-  ["y", "Y43 rootDirs not forced", "rootDirs: undefined, ", ""],
-  ["y", "Y44 useUnknownInCatchVariables not forced", "useUnknownInCatchVariables: true, ", ""],
-  ["y", "Y45 strictBindCallApply not forced", "strictBindCallApply: true, ", ""],
   ["y", "Y46 a triple-slash reference allowed", "  for (const r of [...sf.referencedFiles, ...sf.typeReferenceDirectives, ...sf.libReferenceDirectives]) out.push(", "  for (const r of []) out.push("],
   ["y", "Y47 a cast to a holder allowed", '      if (kinds.holds(typeOf(n))) flag(n, "a cast to a type that holds the daemon");\n      else if', "      if"],
   ["y", "Y48 declarations not checked", "    once(n, rule.declaration(n));\n", ""],
   ["y", "Y49 the daemon value not checked", '      if (rule.isDaemon(t)) once(n, rule.requestReceiver(n) ? undefined : ', '      if (rule.isDaemon(t)) once(n, true ? undefined : '],
   ["y", "Y50 a holder's place not checked", "      else if (rule.isHolder(t)) once(n, rule.holderAt(n));", "      else if (rule.isHolder(t)) once(n, undefined);"],
   ["y", "Y51 another holding value not checked", "      else if (kinds.holds(t)) once(n, rule.otherAt(n));", "      else if (kinds.holds(t)) once(n, undefined);"],
+  // The compiler options: the scan's own set, and the package's checked apart.
+  ["y", "O1 the package's options taken by the scan", '  const options = fixedOptions(join(base, SDK_SRC, "index.ts"));', '  const options = { ...(parsed?.options ?? {}), ...fixedOptions(join(base, SDK_SRC, "index.ts")), ...(parsed?.options ?? {}) };'],
+  ["y", "O2 the package's options not checked", "  const out = [...optionErrors, ...refused.map(", "  const out = [...refused.map("],
+  ["y", "O3 a JSX pragma allowed", "  for (const m of sf.getFullText().matchAll(JSX_PRAGMA)) out.push(", "  for (const m of []) out.push("],
+  ["y", "O4 a JSX pragma in another case allowed", "const JSX_PRAGMA = /@jsx/gi;", "const JSX_PRAGMA = /@jsx/g;"],
+  ["o", "O5 any top-level key allowed", "  for (const k of Object.keys(parsed?.raw ?? {})) if (!TOP.has(k)) out.push(", "  for (const k of []) if (!TOP.has(k)) out.push("],
+  ["o", "O6 the file set keys refused", 'const TOP = new Set(["extends", "compilerOptions", "include", "exclude", "files", "references"]);', 'const TOP = new Set(["extends", "compilerOptions", "include", "references"]);'],
+  ["o", "O7 an option the build does not set allowed", "    if (ok === undefined || !ok(v, dir)) out.push(", "    if (ok !== undefined && !ok(v, dir)) out.push("],
+  ["o", "O8 any value of an allowed option", "    if (ok === undefined || !ok(v, dir)) out.push(", "    if (ok === undefined) out.push("],
+  ["o", "O9 TypeScript's own bookkeeping refused", 'const INTERNAL = new Set(["configFilePath", "pathsBasePath"]);', "const INTERNAL = new Set([]);"],
+  ["o", "O10 any rootDir", "  rootDir: (v, dir) => v === dir,", "  rootDir: () => true,"],
+  ["o", "O11 any outDir", "  outDir: (v, dir) => v === `${dir}/dist`,", "  outDir: () => true,"],
+  ["o", "O12 global types in the scan", "    types: [],\n", '    types: ["node"],\n'],
+  ["o", "O13 the SDK resolved to its build output", '    paths: { "@axis/shell-sdk": [sdkIndex] },\n', ""],
+  ["o", "O14 no JSX mode in the scan", "    jsx: ts.JsxEmit.ReactJSX,\n    strict", "    strict"],
+  ["o", "O15 classic resolution in the scan", "    moduleResolution: ts.ModuleResolutionKind.NodeNext,\n    jsx", "    jsx"],
+  ["o", "O16 no lib in the scan", '    lib: ["lib.es2023.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],\n    module', "    module"],
+  ["o", "O17 strict off in the scan", "    strict: true,\n    noImplicitAny", "    noImplicitAny"],
+  ["o", "O18 implicit any in the scan", "    noImplicitAny: true,\n", ""],
+  ["o", "O19 unknown catch variables off in the scan", "    useUnknownInCatchVariables: true,\n", "    useUnknownInCatchVariables: false,\n"],
+  ["o", "O20 strictBindCallApply off in the scan", "    strictBindCallApply: true,\n    strictProperty", "    strictBindCallApply: false,\n    strictProperty"],
+  ["o", "O21 the build's checking flag left out of the scan", "    noUncheckedIndexedAccess: true,\n    exactOptional", "    exactOptional"],
+  ["o", "O22 an allowed value changed", '  moduleResolution: SAME(ts.ModuleResolutionKind.NodeNext),', '  moduleResolution: SAME(ts.ModuleResolutionKind.Bundler),'],
   // The identification walk.
   ["k", "K1 nothing is daemon-like", 'parts(t).some((p) => prop(p, "request") !== undefined)', "false"],
   ["k", "K2 nothing is context-like", "return d !== undefined && daemonLike(typeOf(d));", "return false;"],

@@ -2,7 +2,7 @@
 // The typed module rule's places (scripts/lint/module-typed-exact.mjs): the positions an open-world rule would allow are
 // refused but for the files module's own forms; a holder under each other syntax kind is refused; binding patterns, leaks,
 // ambient declarations and the cast rule; files the checker would misread (a declaration file, node_modules, a symbolic link
-// in src); options a package cannot loosen. COMPLETENESS: every syntax kind TypeScript has is decided by the rule, refused
+// in src); a package tsconfig that sets anything the build does not. COMPLETENESS: every syntax kind TypeScript has is decided by the rule, refused
 // with a fixture here, or listed below as never having a value child, and that list is checked against every source file in
 // the repository, so a TypeScript upgrade or a construct nobody considered fails this test instead of passing silently.
 import { test } from "node:test";
@@ -13,6 +13,7 @@ import { join } from "node:path";
 import ts from "typescript6";
 import { checkModuleTyped } from "../../scripts/lint/module-typed.mjs";
 import { DECIDED, kindName } from "../../scripts/lint/module-typed-exact.mjs";
+import { PACKAGE_ALLOWED, fixedOptions } from "../../scripts/lint/module-typed-options.mjs";
 import { KIND_FIXTURES, KIND_SUPPORT, OPEN_WORLD, PATTERNS, ESCAPES, WIDENING } from "./module-typed-cases.mjs";
 import { AMBIENT, ARG, AT, BINDING, CAST, DAEMON, ELEMENT, MEMBER, OTHER, PARAM, PLACE, PROP, REPO, RET, runSet, SRC, TYPE, VAR } from "./module-typed-messages.mjs";
 
@@ -177,30 +178,68 @@ test("a declaration file, a .js or .mts script, a node_modules or @types directo
   }
 });
 
-test("the package's tsconfig cannot turn off checking or redirect files: every forced option, against a hostile value", () => {
+test("a package tsconfig that sets any option the build does not, or another value, is refused, and the value never reaches the scan", () => {
   const cfg = join(REPO, "packages/module-files/tsconfig.json");
   const base = JSON.parse(readFileSync(cfg, "utf8"));
-  const with_ = (o) => JSON.stringify({ ...base, compilerOptions: { ...base.compilerOptions, ...o } });
-  const bad = "export const n: number = \"x\";\n";
-  assert.match(checkModuleTyped(REPO, "module-files", new Map([[cfg, with_({ noCheck: true })], [join(SRC, "nc.ts"), bad]])).join("\n"), /nc\.ts:1: diagnostic TS2322/, "noCheck is forced off");
-  const suffixed = new Map([[cfg, with_({ moduleSuffixes: [".evil", ""] })], [join(SRC, "h.evil.ts"), "export const h = 1;\n"], [join(SRC, "h.ts"), "export const h = 2;\n"], [join(SRC, "use.ts"), 'import { h } from "./h.js";\nexport const u: 2 = h;\n']]);
-  assert.deepEqual(checkModuleTyped(REPO, "module-files", suffixed).filter((x) => x.includes("use.ts")), [], "moduleSuffixes is forced off: ./h.js is h.ts (h.evil.ts would not type-check)");
-  assert.deepEqual(checkModuleTyped(REPO, "module-files", new Map([[cfg, with_({ types: ["node"] })], [join(SRC, "t.ts"), "export const t = typeof process;\n"]])).filter((x) => /TS2580|TS2591|TS2304/.test(x)).length, 1, "types is forced empty: no node globals");
-  const one = (o, files, re, why) => assert.match(checkModuleTyped(REPO, "module-files", new Map([[cfg, with_(o)], ...Object.entries(files).map(([k, t]) => [join(SRC, k), t])])).join("\n"), re, why);
-  one({ strictFunctionTypes: false }, { "sf.ts": "export const g: (x: string | number) => void = (x: string) => void x;\n" }, /sf\.ts:1: diagnostic TS2322/, "strictFunctionTypes is forced on");
-  one({ noImplicitThis: false }, { "nt.ts": "export function f() {\n  return this;\n}\n" }, /nt\.ts:2: diagnostic TS2683/, "noImplicitThis is forced on");
-  // Each forced option against a hostile value that changes the result when the option is not forced.
-  one({ rootDirs: ["./src", "./test"] }, { "rd.ts": 'export { render } from "./render.js";\n' }, /rd\.ts:1: diagnostic TS2307: /, "rootDirs is forced off: src/ cannot reach test/ as its own");
-  one({ typeRoots: ["../../node_modules/zod"] }, { "tr.ts": '/// <reference types="v3" />\nexport const t = 1;\n' }, /tr\.ts:1: diagnostic TS2688: /, "typeRoots is forced off: a reference finds no other root");
+  const with_ = (o, top = {}) => JSON.stringify({ ...base, ...top, compilerOptions: { ...base.compilerOptions, ...o } });
+  const scan = (text, files = {}) => checkModuleTyped(REPO, "module-files", new Map([[cfg, text], ...Object.entries(files).map(([k, t]) => [k.startsWith("<repo>/") ? join(REPO, k.slice(7)) : join(SRC, k), t])]));
+  const SETS = (k) => `packages/module-files/tsconfig.json: module tsconfig sets ${k}`;
   const rp = JSON.parse(readFileSync(join(REPO, "node_modules/@types/react/package.json"), "utf8"));
   const evil = JSON.stringify({ ...rp, exports: { ...rp.exports, ".": { evil: { default: "./evil.d.ts" }, ...rp.exports["."] } } });
-  const conditioned = new Map([[cfg, with_({ customConditions: ["evil"] })], [join(REPO, "node_modules/@types/react/package.json"), evil], [join(REPO, "node_modules/@types/react/evil.d.ts"), "export declare const onlyEvil: number;\n"], [join(SRC, "cc.ts"), 'export { onlyEvil } from "react";\n']]);
-  assert.deepEqual(checkModuleTyped(REPO, "module-files", conditioned).map((x) => x.replace(/: Module .*/, "")), ["packages/module-files/src/cc.ts:1: diagnostic TS2305"], "customConditions is forced off: react is its types condition");
-  assert.match(checkModuleTyped(REPO, "module-files", new Map([[cfg, with_({ allowArbitraryExtensions: true })], [join(SRC, "style.d.css.ts"), "export declare const k: number;\n"], [join(SRC, "ae.ts"), 'import { k } from "./style.css";\nexport const u = k;\n']])).join("\n"), /ae\.ts:1: diagnostic TS6263: /, "allowArbitraryExtensions is forced off");
-  one({ useUnknownInCatchVariables: false }, { "uc.ts": "export function f() {\n  try {\n    return 1;\n  } catch (e) {\n    return e.anything;\n  }\n}\n" }, /uc\.ts:5: diagnostic TS18046: /, "useUnknownInCatchVariables is forced on");
-  one({ strictBindCallApply: false }, { "bc.ts": "const n = (s: string) => s.length;\nexport const f = () => n.call(undefined, 5);\n" }, /bc\.ts:2: diagnostic TS2345: /, "strictBindCallApply is forced on");
-  one({ baseUrl: "." }, { "bu.ts": 'export { x } from "src/text.js";\n' }, /bu\.ts:1: diagnostic TS2307/, "baseUrl is forced off");
-  one({ paths: { react: ["./src/fake-react.ts"] } }, { "fake-react.ts": "export const onlyInFake = 1;\n", "pr.ts": 'export { onlyInFake } from "react";\n' }, /pr\.ts:1: diagnostic TS2305/, "paths is replaced: react is the installed one");
+  const FACTORY = { "fact.ts": 'import { createElement } from "react";\nexport function h(t: Parameters<typeof createElement>[0], p: object | null) {\n  return createElement(t, p);\n}\n', "fh.tsx": 'import { h } from "./fact.js";\nexport const e = <p>x</p>;\n' };
+  // [options, the fixture's files, what the fixed scan gives for them (each hostile value would change it)]
+  const CASES = [
+    [{ noCheck: true }, { "nc.ts": 'export const n: number = "x";\n' }, /nc\.ts:1: diagnostic TS2322/],
+    [{ moduleSuffixes: [".evil", ""] }, { "h.evil.ts": "export const h = 1;\n", "h.ts": "export const h = 2;\n", "use.ts": 'import { h } from "./h.js";\nexport const u: 2 = h;\n' }, null],
+    [{ types: ["node", "react"] }, { "t.ts": "export const t = typeof process;\n" }, /t\.ts:1: diagnostic TS2(580|591|304)/],
+    [{ strict: false, noImplicitAny: false }, { "loose.ts": "export const f = (x) => x;\n" }, /loose\.ts:1: diagnostic TS7006/],
+    [{ strictFunctionTypes: false }, { "sf.ts": "export const g: (x: string | number) => void = (x: string) => void x;\n" }, /sf\.ts:1: diagnostic TS2322/],
+    [{ noImplicitThis: false }, { "nt.ts": "export function f() {\n  return this;\n}\n" }, /nt\.ts:2: diagnostic TS2683/],
+    [{ useUnknownInCatchVariables: false }, { "uc.ts": "export function f() {\n  try {\n    return 1;\n  } catch (e) {\n    return e.anything;\n  }\n}\n" }, /uc\.ts:5: diagnostic TS18046/],
+    [{ strictBindCallApply: false }, { "bc.ts": "const n = (s: string) => s.length;\nexport const f = () => n.call(undefined, 5);\n" }, /bc\.ts:2: diagnostic TS2345/],
+    [{ rootDirs: ["./src", "./test"] }, { "rd.ts": 'export { render } from "./render.js";\n' }, /rd\.ts:1: diagnostic TS2307/],
+    [{ baseUrl: "." }, { "bu.ts": 'export { x } from "src/text.js";\n' }, /bu\.ts:1: diagnostic TS2307/],
+    [{ paths: { react: ["./src/fake-react.ts"] } }, { "fake-react.ts": "export const onlyInFake = 1;\n", "pr.ts": 'export { onlyInFake } from "react";\n' }, /pr\.ts:1: diagnostic TS2305/],
+    [{ typeRoots: ["../../node_modules/zod"] }, { "tr.ts": '/// <reference types="v3" />\nexport const t = 1;\n' }, /tr\.ts:1: diagnostic TS2688/],
+    [{ customConditions: ["evil"] }, { "<repo>/node_modules/@types/react/package.json": evil, "<repo>/node_modules/@types/react/evil.d.ts": "export declare const onlyEvil: number;\n", "cc.ts": 'export { onlyEvil } from "react";\n' }, /cc\.ts:1: diagnostic TS2305/],
+    [{ allowArbitraryExtensions: true }, { "ae.ts": 'import { k } from "./style.css";\nexport const u = k;\n' }, /ae\.ts:1: diagnostic TS2307/],
+    [{ jsx: "react", jsxFactory: "h" }, FACTORY, /fh\.tsx:1: diagnostic TS6133/],
+    [{ jsx: "react", jsxFactory: "h", jsxFragmentFactory: "h" }, FACTORY, /fh\.tsx:1: diagnostic TS6133/],
+    [{ jsx: "react", reactNamespace: "h" }, FACTORY, /fh\.tsx:1: diagnostic TS6133/],
+    [{ jsxImportSource: "preact" }, { "pi.tsx": "export const e = <p>x</p>;\n" }, null],
+    [{ moduleResolution: "bundler", module: "preserve" }, { "mr.ts": 'export { x } from "./text";\n' }, /mr\.ts:1: diagnostic TS2835/],
+    [{ allowImportingTsExtensions: true }, { "ie.ts": 'export { TEXT } from "./text.ts";\n' }, /ie\.ts:1: diagnostic TS5097/],
+    [{ noUncheckedIndexedAccess: false }, { "ui.ts": "export const f = (a: readonly string[]): string => a[0];\n" }, /ui\.ts:1: diagnostic TS2322/],
+    [{ exactOptionalPropertyTypes: false }, { "eo.ts": "export const o: { a?: string } = { a: undefined };\n" }, /eo\.ts:1: diagnostic TS2375/],
+    [{ lib: ["ES2023"] }, { "lb.ts": "export const d = typeof document;\n" }, null],
+    [{ target: "ES5" }, null, null],
+    [{ plugins: [{ name: "x" }] }, null, null],
+    [{ rootDir: "./src" }, null, null],
+    [{ outDir: "out" }, null, null],
+    [{ resolveJsonModule: true }, null, null],
+    [{ isolatedModules: false, verbatimModuleSyntax: false }, null, null],
+  ];
+  for (const [o, files, re] of CASES) {
+    const got = scan(with_(o), files ?? {});
+    for (const k of Object.keys(o)) assert.ok(got.includes(SETS(k)), `${k}: ${got.slice(0, 4).join(" | ")}`);
+    const fixed = scan(JSON.stringify(base), files ?? {});
+    assert.deepEqual(got.filter((x) => !x.includes("module tsconfig sets")), fixed, `${Object.keys(o).join(",")}: the scan is the same as with the build's own tsconfig`);
+    if (re !== null) assert.match(fixed.join("\n"), re, Object.keys(o).join(","));
+  }
+  assert.deepEqual(scan(with_({}, { watchOptions: { watchFile: "useFsEvents" } })), [SETS("watchOptions")], "a top-level key past the file set");
+  assert.deepEqual(scan(with_({}, { exclude: ["test"], files: [] })), [], "the file set keys");
+  assert.deepEqual(scan(JSON.stringify({ ...base, extends: undefined })).filter((x) => x.includes("module tsconfig")), [], "an option the build does not set may also be left out");
+});
+
+test("the scan's fixed options equal what the build's tsconfig sets (types and the emit options apart)", () => {
+  const fixed = fixedOptions("sdk");
+  for (const [k, ok] of Object.entries(PACKAGE_ALLOWED)) {
+    if (["types", "declaration", "composite", "sourceMap", "rootDir", "outDir"].includes(k)) continue;
+    assert.ok(ok(fixed[k], "/p"), k);
+  }
+  assert.deepEqual(fixed.types, [], "no global types");
+  assert.deepEqual(fixed.paths, { "@axis/shell-sdk": ["sdk"] });
+  for (const k of ["noImplicitAny", "strictNullChecks", "strictFunctionTypes", "strictBindCallApply", "strictPropertyInitialization", "useUnknownInCatchVariables", "noImplicitThis", "alwaysStrict"]) assert.equal(fixed[k], true, k);
 });
 
 // ---- completeness ------------------------------------------------------------------------------------------------------
