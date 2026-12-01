@@ -148,6 +148,7 @@ export function loadPreload(code) {
   const calls = [];
   const listeners = new Map();
   const windowListeners = new Map();
+  const captures = new Map();
   const exposed = [];
   const posts = [];
   const state = { phase: "load" };
@@ -174,7 +175,10 @@ export function loadPreload(code) {
   const window = {
     location: { origin: PAGE_ORIGIN, href: `${PAGE_ORIGIN}/index.html` },
     postMessage: (message, targetOrigin, transfer) => void posts.push({ message, targetOrigin, transfer }),
-    addEventListener: (type, l) => void windowListeners.set(String(type), [...(windowListeners.get(String(type)) ?? []), l]),
+    addEventListener: (type, l, options) => {
+      windowListeners.set(String(type), [...(windowListeners.get(String(type)) ?? []), l]);
+      captures.set(String(type), options === true || (typeof options === "object" && options !== null && options.capture === true));
+    },
     removeEventListener: () => {},
   };
   window.window = window;
@@ -259,7 +263,7 @@ export function loadPreload(code) {
       }
     }
   };
-  return { loaded, problems, calls, listeners, windowListeners, exposed, posts, state, settle, reply, dispatch, window, ipcRenderer };
+  return { loaded, problems, calls, listeners, windowListeners, captures, exposed, posts, state, settle, reply, dispatch, window, ipcRenderer };
 }
 
 /** Runs `code` and returns the list of contract violations (empty when it holds). */
@@ -283,6 +287,7 @@ export async function preloadProblems(code) {
   const replyChannels = Object.values(IPC_REPLY_CHANNELS);
   if (JSON.stringify([...listeners.keys()].map(String).sort()) !== JSON.stringify([...replyChannels].sort())) problems.push(`listens on ${JSON.stringify([...listeners.keys()].map(String))}`);
   if (JSON.stringify([...p.windowListeners.keys()].sort()) !== JSON.stringify(["message", "pagehide"]) || [...p.windowListeners.values()].some((l) => l.length !== 1)) problems.push(`window listeners ${JSON.stringify([...p.windowListeners].map(([k, l]) => [k, l.length]))}`);
+  if (p.captures.get("message") !== true) problems.push("the handoff listener is not in the capture phase");
   if (loadCalls.length !== 0) problems.push(`sent at load: ${JSON.stringify(loadCalls.map((c) => String(c.channel)))}`);
 
   // `private`: a nonce of the contract's shape on the first call, undefined on every later one; it never sends.

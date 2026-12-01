@@ -26,7 +26,8 @@ export type AxisDaemonStatus =
 	| { readonly kind: 'failed'; readonly reason: AxisDaemonFailureReason }
 	| { readonly kind: 'down' };
 
-const FAILURE_REASONS: ReadonlySet<string> = new Set<AxisDaemonFailureReason>(['lock_held', 'bad_config', 'pty_required', 'pty_unavailable', 'degraded', 'crash_loop', 'cannot_connect']);
+/** The reasons a status read from outside may carry. `cannot_connect` is the window's own, never read from a status it is given. */
+const FAILURE_REASONS: ReadonlySet<string> = new Set<AxisDaemonFailureReason>(['lock_held', 'bad_config', 'pty_required', 'pty_unavailable', 'degraded', 'crash_loop']);
 
 /** An own data property of `value`, or undefined: a getter is never run. A Proxy trap that throws throws here; the caller catches it. */
 function ownData(value: object, key: string): unknown {

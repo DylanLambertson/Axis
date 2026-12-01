@@ -6,6 +6,8 @@
 // daemon-entry.cjs) is what the probe runs. Only the renderer differs: the probe drives the page through the preload itself and
 // makes the document's handoff itself (docs/design/renderer-lockdown.md: the product entry takes the one-shot `private()`
 // first, so a probe cannot share its page). Electron runs it as `electron <dir>`: main finds its bundle at <dir>/dist/app.
+// It does not check that the smoke bundle is fresh: `npm run smoke` and CI rebuild it first; a probe smoke run by hand after
+// editing main runs the old main until `node scripts/bundle.mjs --smoke` is run again.
 import { cpSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";

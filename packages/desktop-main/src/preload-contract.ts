@@ -25,6 +25,8 @@ export type PreloadSendFunction = Exclude<PreloadFunction, "private">;
  * The preload repeats these literals (it imports nothing but electron); test/preload-pin.test.mjs holds them equal.
  */
 export const PRIVATE_CHANNEL = "axis:private";
+/** The preload's acknowledgement on the private port, sent once on adoption before any answer (the page's bound waits for it). */
+export const PRIVATE_READY_CHANNEL = "axis:private-ready";
 export const PRIVATE_NONCE = /^[0-9a-f]{32}$/;
 export const PRIVATE_WAITING_MAX = 8;
 

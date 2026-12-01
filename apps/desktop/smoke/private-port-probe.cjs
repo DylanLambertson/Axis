@@ -3,7 +3,7 @@
 // index.html and CSP, an entry built from the real bridge, a hostile chunk) through the axis-app scheme in the product's
 // hardened session, with the REAL built preload and the product's web preferences. As main it answers `axis:connect` with a
 // port (and the protocol's welcome over it) and `axis:terminalPort` with a port, both by `webContents.postMessage`, as the real
-// main does. One window: `late`, then a reload of it, then `early` and `control`, each a new document; it reports each page's
+// main does. One window: `late`, then a reload of it, then `early`, `pagehide` and `control`, each a new document; it reports each page's
 // title, with what main saw: each connect's nonce and whether its port was closed (the old document's is dead), and how many
 // terminal ports the page closed. One line `AXIS_PRIVATE_PROBE <json>`.
 const { app, BrowserWindow, ipcMain, MessageChannelMain, protocol, session } = require("electron");
@@ -74,6 +74,7 @@ app.whenReady().then(async () => {
     result.reloadConnects = connects.slice(before - 1).map((c) => ({ closed: c.closed }));
     result.freshNonce = connects.length === before + 1 && connects[before].nonce !== connects[before - 1].nonce;
     result.early = await open("early");
+    result.pagehide = await open("pagehide");
     result.control = await open("control");
     win.destroy();
     result.connects = connects.length;

@@ -11,7 +11,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  DEBUG_FLAG_EXIT, IPC_CHANNELS, IPC_REPLY_CHANNELS, PRELOAD_FUNCTIONS, PRELOAD_GLOBAL, PRIVATE_CHANNEL, PRIVATE_NONCE, PRIVATE_WAITING_MAX, debugFlagRefusals, parseConnect, parseOpenExternal,
+  DEBUG_FLAG_EXIT, IPC_CHANNELS, IPC_REPLY_CHANNELS, PRELOAD_FUNCTIONS, PRELOAD_GLOBAL, PRIVATE_CHANNEL, PRIVATE_NONCE, PRIVATE_READY_CHANNEL, PRIVATE_WAITING_MAX, debugFlagRefusals, parseConnect, parseOpenExternal,
   PACKAGED_ALLOWED_SWITCHES, REFUSED_SWITCHES, parseProjectAction, parseTerminalPort, switchName,
 } from "../src/index.js";
 
@@ -73,6 +73,7 @@ test("preload contract is pinned", () => {
   assert.equal(PRELOAD_GLOBAL, "axis");
   assert.deepEqual(PRELOAD_FUNCTIONS, ["connect", "projectAction", "terminalPort", "openExternal", "private"], "P1");
   assert.equal(PRIVATE_CHANNEL, "axis:private");
+  assert.equal(PRIVATE_READY_CHANNEL, "axis:private-ready");
   assert.equal(PRIVATE_WAITING_MAX, 8);
   assert.ok(PRIVATE_NONCE.test("0123456789abcdef0123456789abcdef"));
   for (const n of ["0123456789abcdef0123456789abcde", "0123456789abcdef0123456789abcdef0", "0123456789ABCDEF0123456789abcdef", "0123456789abcdef0123456789abcdeg"]) assert.equal(PRIVATE_NONCE.test(n), false, n);

@@ -6,17 +6,19 @@ import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { PROJECT_RESULT_CHANNEL, connectOnce, handoff, preloadDaemonClient, wrapPort, type Link } from "../renderer/data/bridge.js";
+import { HANDOFF_READY_MS, connectOnce, preloadDaemonClient, wrapPort } from "../renderer/data/bridge.js";
+import { PROJECT_RESULT_CHANNEL, handoff, type Link } from "../renderer/data/handoff.js";
 import { fakePage, fakePort, onPage, type FakePage } from "./fake-private-page.js";
 
 const ORIGIN = "axis-app://shell";
 const WELCOME = { type: "welcome", protocolVersion: 1, contracts: [{ id: "axis.projects", version: 1 }, { id: "axis.audit", version: 1 }], limits: { maxMessageBytes: 1_048_576, maxInFlight: 16, maxTimeoutMs: 30_000 } };
 
-/** Runs `body` on a fresh fake page after the bridge's handoff. */
+/** Runs `body` on a fresh fake page after the handoff and the preload's acknowledgement. */
 async function linked<T>(body: (f: FakePage, link: Link) => Promise<T> | T, f = fakePage()): Promise<T> {
   return onPage(f, async () => {
     const link = handoff();
     assert.equal(link?.kind, "private");
+    f.ready();
     return body(f, link!);
   });
 }
@@ -220,10 +222,94 @@ test("a second handoff in the same page cannot be made: the preload's private() 
   });
 });
 
-test("the bridge's handoff constants are the contract's", async () => {
-  const { PRIVATE_CHANNEL, PRIVATE_NONCE } = await import("@axis/desktop-main");
-  const bridge = await import("../renderer/data/bridge.js");
-  assert.equal(bridge.PRIVATE_CHANNEL, PRIVATE_CHANNEL);
-  const source = readFileSync(fileURLToPath(new URL("../../../renderer/data/bridge.ts", import.meta.url)), "utf8");
+test("the handoff's constants are the contract's", async () => {
+  const { PRIVATE_CHANNEL, PRIVATE_NONCE, PRIVATE_READY_CHANNEL } = await import("@axis/desktop-main");
+  const handoffModule = await import("../renderer/data/handoff.js");
+  assert.equal(handoffModule.PRIVATE_CHANNEL, PRIVATE_CHANNEL);
+  assert.equal(handoffModule.PRIVATE_READY_CHANNEL, PRIVATE_READY_CHANNEL);
+  const source = readFileSync(fileURLToPath(new URL("../../../renderer/data/handoff.ts", import.meta.url)), "utf8");
   assert.ok(source.includes(`const PRIVATE_NONCE = ${PRIVATE_NONCE.toString()};`));
+});
+
+test("the link is an opaque frozen token: its kind and nothing else", async () => {
+  await linked((_f, link) => {
+    assert.deepEqual(Reflect.ownKeys(link), ["kind"]);
+    assert.ok(Object.isFrozen(link));
+  });
+  await onPage(fakePage({ private: () => undefined }), () => {
+    const cannot = handoff()!;
+    assert.deepEqual(Reflect.ownKeys(cannot), ["kind"]);
+    assert.ok(Object.isFrozen(cannot));
+  });
+});
+
+test("a channel or a window post that throws: the window cannot connect (never a blank page)", async () => {
+  const noChannel = fakePage();
+  const g = globalThis as { MessageChannel?: unknown };
+  await onPage(noChannel, () => {
+    g.MessageChannel = class {
+      constructor() {
+        throw new Error("no channel");
+      }
+    };
+    assert.equal(handoff()?.kind, "cannot");
+  });
+  const noPost = fakePage();
+  noPost.page["postMessage"] = () => {
+    throw new Error("no post");
+  };
+  await onPage(noPost, () => assert.equal(handoff()?.kind, "cannot"));
+});
+
+test("no acknowledgement within the bound: the attempt fails cannot_connect without asking main; a late one lets the next attempt through", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const f = fakePage();
+    await onPage(f, async () => {
+      const link = handoff()!;
+      const first = connectOnce(link, f.connect, () => undefined);
+      assert.equal(await outcome(connectOnce(link, f.connect, () => undefined)), "busy", "one attempt at a time, while it waits too");
+      mock.timers.tick(HANDOFF_READY_MS - 1);
+      await flush();
+      assert.deepEqual(f.nonces, [], "main is not asked before the acknowledgement");
+      mock.timers.tick(1);
+      assert.equal(await outcome(first), "stopped_cannot_connect");
+      assert.deepEqual(f.nonces, [], "nor after the bound");
+      const stray = fakePort();
+      f.answer({ nonce: "0".repeat(32) }, [stray]);
+      assert.equal(stray.closed, 1);
+      const second = connectOnce(link, f.connect, () => undefined);
+      f.ready();
+      await flush();
+      assert.equal(f.nonces.length, 1, "the acknowledgement lets the waiting attempt ask main");
+      const port = fakePort();
+      f.answer({ nonce: f.nonces[0], pty: "x" }, [port]);
+      port.answer(WELCOME);
+      assert.equal(await outcome(second), "resolved");
+    });
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test("the reconnecting client says cannot_connect at once when the acknowledgement never comes; main's own stopped_cannot_connect is a plain refusal", async () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    const f = fakePage();
+    await onPage(f, async () => {
+      const client = preloadDaemonClient(handoff())!;
+      mock.timers.tick(HANDOFF_READY_MS);
+      await flush();
+      assert.deepEqual(client.status, { kind: "failed", reason: "cannot_connect" });
+      assert.deepEqual(f.nonces, []);
+      (client as unknown as { dispose(): void }).dispose();
+    });
+  } finally {
+    mock.timers.reset();
+  }
+  await linked(async (f, link) => {
+    const pending = connectOnce(link, f.connect, () => undefined);
+    f.answer({ nonce: f.nonces[0], error: "stopped_cannot_connect" });
+    assert.equal(await outcome(pending), "refused", "cannot_connect is the window's own reason, never main's");
+  });
 });

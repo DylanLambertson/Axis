@@ -133,7 +133,7 @@ suite('Axis daemon replies', () => {
 
 	test('status and error codes are read from the closed sets only', () => {
 		assert.deepStrictEqual(sanitizeStatus({ kind: 'failed', reason: 'crash_loop' }), { kind: 'failed', reason: 'crash_loop' });
-		assert.deepStrictEqual(sanitizeStatus({ kind: 'failed', reason: 'cannot_connect' }), { kind: 'failed', reason: 'cannot_connect' });
+		assert.deepStrictEqual(sanitizeStatus({ kind: 'failed', reason: 'cannot_connect' }), { kind: 'down' }, 'the window\'s own reason is never read from a status it is given');
 		assert.deepStrictEqual(sanitizeStatus({ kind: 'failed', reason: '<img src=x>' }), { kind: 'down' });
 		assert.deepStrictEqual(sanitizeStatus({ kind: 'failed' }), { kind: 'down' });
 		assert.deepStrictEqual(sanitizeStatus({ kind: 'ready', reason: 'x', extra: 1 }), { kind: 'ready' }, 'extra fields are not carried');

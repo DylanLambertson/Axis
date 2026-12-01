@@ -5,7 +5,7 @@
 // the preload is built as the bundle builds it and run against a fake electron (test/preload-behaviour.mjs). Mutants each test kills: P5 a second or renamed global, or one that is
 // not frozen; P6 a function added, renamed or removed; P7 a function sending another channel, a renderer-chosen channel (also
 // through an alias or a computed member) or more than once; P8 any other ipcRenderer member read, or another module required;
-// P9 a reply carrying the IPC event; Z3/H6 an answer on the window; H1-H13 the private port handoff (preload-handoff.mjs); V3 a
+// P9 a reply carrying the IPC event; Z3/H6 an answer on the window; H1-H19 the private port handoff (preload-handoff.mjs); V3 a
 // backdoor keyed on an argument the page chooses; V4 a second global made only where real timers exist; V5 a second global made in a microtask.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -40,19 +40,27 @@ for (const channel of ["axis:connectResult", "axis:projectActionResult", "axis:t
   });
 }
 
-window.addEventListener("message", (event: MessageEvent) => {
-  if (gone || port !== undefined || nonce === undefined || event.source !== window || event.origin !== window.location.origin) return;
-  const message: unknown = event.data;
-  if (typeof message !== "object" || message === null || event.ports.length !== 1) return;
-  const { channel, nonce: answered } = message as { readonly channel?: unknown; readonly nonce?: unknown };
-  if (channel !== "axis:private" || answered !== nonce) return;
-  const adopted = event.ports[0]!;
-  port = adopted;
-  for (const a of waiting) adopted.postMessage({ channel: a.channel, data: a.data }, a.ports);
-  waiting = [];
-});
+window.addEventListener(
+  "message",
+  (event: MessageEvent) => {
+    const message: unknown = event.data;
+    if (typeof message !== "object" || message === null) return;
+    const { channel, nonce: answered } = message as { readonly channel?: unknown; readonly nonce?: unknown };
+    if (channel !== "axis:private") return;
+    event.stopImmediatePropagation();
+    if (!event.isTrusted || gone || port !== undefined || nonce === undefined || event.source !== window || event.origin !== window.location.origin) return;
+    if (event.ports.length !== 1 || answered !== nonce) return;
+    const adopted = event.ports[0]!;
+    port = adopted;
+    adopted.postMessage({ channel: "axis:private-ready", data: null }, []);
+    for (const a of waiting) adopted.postMessage({ channel: a.channel, data: a.data }, a.ports);
+    waiting = [];
+  },
+  true,
+);
 
-window.addEventListener("pagehide", () => {
+window.addEventListener("pagehide", (event: Event) => {
+  if (!event.isTrusted) return;
   gone = true;
   port?.close();
   for (const a of waiting) closeAll(a.ports);
@@ -109,8 +117,8 @@ test("known-bad edits are caught", async () => {
     "H1 any nonce adopted": edit(' || answered !== nonce) return;', ") return;"),
     "H2 any source adopted": edit(" || event.source !== window", ""),
     "H3 any origin adopted": edit(" || event.origin !== window.location.origin", ""),
-    "H4 more than one port adopted": edit(" || event.ports.length !== 1) return;", ") return;"),
-    "H5 a second handoff adopted": edit("if (gone || port !== undefined || nonce", "if (gone || nonce"),
+    "H4 more than one port adopted": edit("if (event.ports.length !== 1 || answered", "if (answered"),
+    "H5 a second handoff adopted": edit(" || gone || port !== undefined || nonce", " || gone || nonce"),
     "H6 answers on the window": edit(answer, "else if (port !== undefined) window.postMessage({ channel, data }, window.location.origin, ports);"),
     "H7 the waiting answers unbounded": edit("else if (waiting.length < 8)", "else if (waiting.length < 1000)"),
     "H8 an answer beyond the bound kept": edit("    else closeAll(ports);\n  });", "  });"),
@@ -118,6 +126,12 @@ test("known-bad edits are caught", async () => {
     "H10 the port kept after pagehide": edit("  port?.close();\n", ""),
     "H11 answers delivered after pagehide": edit("    if (gone) closeAll(ports);\n    else if (port", "    if (port"),
     "H12 a handoff before private()": edit("port !== undefined || nonce === undefined ||", "port !== undefined ||"),
+    "H14 a synthetic pagehide obeyed": edit("  if (!event.isTrusted) return;\n  gone = true;", "  gone = true;"),
+    "H15 a synthetic handoff adopted": edit("if (!event.isTrusted || gone", "if (gone"),
+    "H16 the handoff seen by the page's other listeners": edit("    event.stopImmediatePropagation();\n", ""),
+    "H17 the handoff listener after the page's": edit("  },\n  true,\n);", "  },\n  false,\n);"),
+    "H18 no acknowledgement": edit('    adopted.postMessage({ channel: "axis:private-ready", data: null }, []);\n', ""),
+    "H19 a stray handoff let through after the adoption": edit("    if (channel !== \"axis:private\") return;\n    event.stopImmediatePropagation();\n    if (!event.isTrusted || gone || port !== undefined", "    if (channel !== \"axis:private\") return;\n    if (port === undefined) event.stopImmediatePropagation();\n    if (!event.isTrusted || gone || port !== undefined"),
     "H13 the waiting answers dropped": edit("  for (const a of waiting) adopted.postMessage({ channel: a.channel, data: a.data }, a.ports);\n", ""),
   };
   for (const [name, text] of Object.entries(bad)) {

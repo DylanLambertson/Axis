@@ -77,6 +77,8 @@ export function fakePage(options: FakePageOptions = {}) {
     },
     post,
     answer: (data: unknown, ports: unknown[] = []) => post({ channel: "axis:connectResult", data }, ports),
+    /** The preload's acknowledgement of the handoff. */
+    ready: () => post({ channel: "axis:private-ready", data: null }),
     project: (data: unknown, ports: unknown[] = []) => post({ channel: "axis:projectActionResult", data }, ports),
     FakeChannel,
   };

@@ -4,14 +4,13 @@
 // test/packages/renderer-boundary.test.mjs): any other importer could send main a bare request or hold the daemon connection.
 //
 // The private port (docs/design/renderer-lockdown.md). Main's answers never travel as window messages, where every window
-// `message` listener in the page would see their ports (the daemon's, each terminal's). `handoff()` is the entry's FIRST
-// statement (pinned: test/entry-handoff.test.mjs), before any module chunk can load: it takes the preload's one-shot nonce
-// (`axis.private()`), makes a MessageChannel, and posts `{ channel: "axis:private", nonce }` to this window with port2. The
-// preload adopts that port once, for that nonce, and from then on sends every answer on it. port1 never leaves this file: the
-// link the entry gets back is an opaque token. This file has no window `message` listener and posts no other window message
-// (pinned): there is no fallback. When the handoff cannot be made (no `private`, or it gives no nonce: a later call, a broken
-// build), the window cannot connect, for good: the daemon client is down at once (`cannot_connect`, no retry, `axis.connect`
-// never called) and every project action is answered `unavailable` without asking main.
+// `message` listener in the page would see their ports (the daemon's, each terminal's). The handoff is made by data/handoff.ts,
+// the entry's first import and the first page code that runs; this file reads main's answers only through its routes. It has no
+// window `message` listener and posts no window message (pinned): there is no fallback. A connect waits for the preload's
+// acknowledgement of the handoff (at most HANDOFF_READY_MS) before it asks main; with none, the attempt fails as the closed
+// `cannot_connect` (said at once, without asking main; a later attempt checks again, still without asking main). When the
+// handoff could not be made at all, the window cannot connect, for good: the daemon client is down at once (`cannot_connect`, no
+// retry, `axis.connect` never called) and every project action is answered `unavailable` without asking main.
 //
 // - Project actions (OS-9): main's answer is read strictly by @axis/shell-core's client (readOwnProjectAnswer); nothing here
 //   reads or shows its text.
@@ -30,23 +29,15 @@
 // because it runs before any chunk loads, and the entry's static imports add none (pinned). No untrusted script runs in the
 // page: the CSP (script-src 'self', no inline, no eval) and Trusted Types back that at run time.
 import { AXIS_SHELL_CONTRACTS, AXIS_WELCOME_TIMEOUT_MS, AxisOwnProjectClient, axisCannotConnectClient, AxisReconnectingDaemonClient, AxisRendererPortClient, type AxisOwnProjectRequest, type IAxisConnectedClient, type IAxisDaemonClient, type IAxisProjectBridge, type IAxisRendererPort } from "@axis/shell-core";
+import { closeAll, own, preloadApi, routesOfLink, type Link, type Routes } from "./handoff.js";
 
-/** The channels of main's answers on the private port (apps/desktop/preload/preload.ts), and the handoff's own. */
-export const PROJECT_RESULT_CHANNEL = "axis:projectActionResult";
-export const CONNECT_RESULT_CHANNEL = "axis:connectResult";
-export const TERMINAL_RESULT_CHANNEL = "axis:terminalPortResult";
-export const PRIVATE_CHANNEL = "axis:private";
-/** The preload's handoff nonce: 16 random bytes, hex (PRIVATE_NONCE of @axis/desktop-main; equal by test). */
-const PRIVATE_NONCE = /^[0-9a-f]{32}$/;
+export type { Link } from "./handoff.js";
 
 type ProjectAction = (nonce: string, action: string, projectId?: string) => void;
 export type Connect = (nonce: string) => void;
 
-/** An own data property's value, or undefined (an accessor is never run). */
-function own(value: object, key: string): unknown {
-  const d = Object.getOwnPropertyDescriptor(value, key);
-  return d !== undefined && "value" in d ? d.value : undefined;
-}
+/** How long a connect waits for the preload's acknowledgement of the handoff before the window says it cannot connect. */
+export const HANDOFF_READY_MS = 5_000;
 
 /** The preload's function `name`, read once as an own data property, or undefined. */
 function preload(name: string): ((...args: never[]) => unknown) | undefined {
@@ -56,76 +47,11 @@ function preload(name: string): ((...args: never[]) => unknown) | undefined {
   return typeof f === "function" ? (f as (...args: never[]) => unknown) : undefined;
 }
 
-/** The preload's global, or undefined (no preload: the development bundle, a test page). */
-function preloadApi(): object | undefined {
-  const api: unknown = (window as unknown as { readonly axis?: unknown }).axis;
-  return typeof api === "object" && api !== null ? api : undefined;
-}
-
-const closeAll = (ports: readonly MessagePort[]): void => {
-  for (const p of ports) {
-    try {
-      p.close();
-    } catch {
-      // already closed
-    }
-  }
-};
-
-/** What the private port routes to: the project listeners, and the one connect attempt waiting (if any). */
-interface Routes {
-  readonly projects: Set<(data: unknown) => void>;
-  connect: ((data: unknown, ports: readonly MessagePort[]) => void) | undefined;
-}
-
-/** The entry's link to the preload: an opaque token. `cannot` when the handoff could not be made. */
-export type Link = { readonly kind: "private" } | { readonly kind: "cannot" };
-const routesOf = new WeakMap<Link, Routes>();
-const CANNOT: Link = Object.freeze({ kind: "cannot" });
-
-/**
- * The handoff: the entry's first statement. Undefined without a preload (the development bundle). Otherwise the link: the
- * private port is set up (port1 kept here, port2 posted to this window with the preload's nonce), or the window cannot connect.
- */
-export function handoff(): Link | undefined {
-  if (preloadApi() === undefined) return undefined;
-  const give = preload("private");
-  let nonce: unknown;
-  try {
-    nonce = give === undefined ? undefined : give();
-  } catch {
-    nonce = undefined;
-  }
-  if (typeof nonce !== "string" || !PRIVATE_NONCE.test(nonce)) return CANNOT;
-  const w = window;
-  const channel = new MessageChannel();
-  w.postMessage({ channel: PRIVATE_CHANNEL, nonce }, w.location.origin, [channel.port2]);
-  const routes: Routes = { projects: new Set(), connect: undefined };
-  const port = channel.port1;
-  port.addEventListener("message", (event: MessageEvent) => {
-    const ports = [...(event.ports ?? [])];
-    const message: unknown = event.data;
-    try {
-      const name = typeof message === "object" && message !== null ? own(message, "channel") : undefined;
-      const data = typeof message === "object" && message !== null ? own(message, "data") : undefined;
-      if (name === CONNECT_RESULT_CHANNEL && routes.connect !== undefined) return routes.connect(data, ports);
-      closeAll(ports); // a project answer carries none; a terminal port has no consumer yet; a stray connect answer's is not ours
-      if (name === PROJECT_RESULT_CHANNEL) for (const l of [...routes.projects]) l(data);
-    } catch {
-      closeAll(ports); // a message whose properties cannot be read settles nothing
-    }
-  });
-  port.start();
-  const link: Link = Object.freeze({ kind: "private" });
-  routesOf.set(link, routes);
-  return link;
-}
-
 /** The project bridge over the private port, or undefined without a preload. A window that cannot connect answers every action
  * `unavailable` itself, without asking main. */
 export function preloadProjectBridge(link: Link | undefined): IAxisProjectBridge | undefined {
   if (link === undefined) return undefined;
-  const routes = routesOf.get(link);
+  const routes = routesOfLink(link);
   const projectAction = routes === undefined ? undefined : preload("projectAction");
   if (routes === undefined || projectAction === undefined) {
     const listeners = new Set<(data: unknown) => void>();
@@ -215,9 +141,33 @@ export function wrapPort(port: MessagePort): IAxisRendererPort {
  * imports this file (pinned), so no renderer file can reach a connection through it.
  */
 export function connectOnce(link: Link, connect: Connect, onClose: () => void): Promise<IAxisConnectedClient> {
-  const routes = routesOf.get(link);
+  const routes = routesOfLink(link);
   if (routes === undefined) return Promise.reject(new Error("cannot_connect"));
   if (routes.connect !== undefined) return Promise.reject(new Error("busy"));
+  if (routes.ready) return attempt(routes, connect, onClose);
+  // The attempt holds the slot from here; until its nonce is sent, any connect answer is not ours.
+  routes.connect = (_data, ports) => closeAll(ports);
+  const ready = new Promise<boolean>((resolve) => {
+    const done = (): void => {
+      clearTimeout(bound);
+      resolve(true);
+    };
+    const bound = setTimeout(() => {
+      routes.whenReady.delete(done);
+      resolve(false);
+    }, HANDOFF_READY_MS);
+    routes.whenReady.add(done);
+  });
+  return ready.then((adopted) => {
+    routes.connect = undefined;
+    if (adopted) return attempt(routes, connect, onClose);
+    // The preload never acknowledged the handoff: main is not asked (its answer would wait in the preload, or go nowhere).
+    throw new Error("stopped_cannot_connect");
+  });
+}
+
+/** One attempt on an acknowledged private port: a fresh nonce, main's answer for it (once), the port, the protocol's hello. */
+function attempt(routes: Routes, connect: Connect, onClose: () => void): Promise<IAxisConnectedClient> {
   const nonce = connectNonce();
   return new Promise<IAxisConnectedClient>((resolve, reject) => {
     const settle = () => {
@@ -237,7 +187,8 @@ export function connectOnce(link: Link, connect: Connect, onClose: () => void): 
       const keys = Object.keys(data as object).sort().join(",");
       if (error !== undefined) {
         closeAll(ports);
-        return reject(new Error(typeof error === "string" && REASON.test(error) ? error : "refused"));
+        // `cannot_connect` is this window's own reason, never main's.
+        return reject(new Error(typeof error === "string" && REASON.test(error) && error !== "stopped_cannot_connect" ? error : "refused"));
       }
       if (ports.length !== 1 || (keys !== "nonce,pty" && keys !== "nonce")) {
         closeAll(ports);
@@ -265,7 +216,7 @@ export function connectOnce(link: Link, connect: Connect, onClose: () => void): 
 export function preloadDaemonClient(link: Link | undefined): IAxisDaemonClient | undefined {
   if (link === undefined) return undefined;
   const connect = preload("connect");
-  if (!routesOf.has(link) || connect === undefined) return axisCannotConnectClient();
+  if (routesOfLink(link) === undefined || connect === undefined) return axisCannotConnectClient();
   const call = connect as unknown as Connect;
   return new AxisReconnectingDaemonClient({
     connect: (onClose) => connectOnce(link, call, onClose),
