@@ -138,10 +138,10 @@ shell's port and client.
      `Node`, `Element`, `HTMLElement`, `Document` and `Window`'s, each `prototype` frozen;
    - the event family, so a module cannot re-point a real trusted click or key (its `target`, `isTrusted` path) or forge a
      user gesture: `Event`, `UIEvent`, `MouseEvent`, `KeyboardEvent` and `PointerEvent`'s prototypes, and
-     `UserActivation`'s;
+     `UserActivation` and `Navigator`'s;
    - `Crypto` and `crypto` (`getRandomValues`, `randomUUID`), so a module cannot force a nonce or key to repeat;
-   - `IntersectionObserver`, `HTMLDialogElement` and `ShadowRoot`'s prototypes (what an approval surface relies on to be
-     seen and to hold focus).
+   - `IntersectionObserver`, `MutationObserver`, `HTMLDialogElement` and `ShadowRoot`'s prototypes (what an approval
+     surface relies on to be seen, to hold focus and to notice a change made to it).
    Where a prototype cannot be frozen without breaking a library, the core captures the getters and methods it uses at boot
    instead and calls only its captured copies.
    The core's approval card and gate keep ALL their state in core closures, never in React state, refs or props: a module
