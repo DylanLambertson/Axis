@@ -45,8 +45,8 @@ test("per-call cancel, Busy, the files module and another workspace, on the real
     await t.test("more than 64 cancels: one cancel frame each, sent before the rejection; late answers expected; the slot free at once", async () => {
       const ids = [];
       const order = [];
-      for (let batch = 0; batch < 20; batch++) {
-        const calls = c.contexts.slice(0, 4).flatMap((x) => [0, 1, 2, 3].map(() => {
+      for (let batch = 0; batch < 10; batch++) {
+        const calls = c.contexts.slice(0, 2).flatMap((x) => [0, 1, 2, 3].map(() => {
           const ac = new AbortController();
           const p = list(x, ac.signal);
           const id = requests(w).at(-1).id;
@@ -54,61 +54,90 @@ test("per-call cancel, Busy, the files module and another workspace, on the real
           return { ac, id, p: p.then(() => "ok", (e) => { order.push(cancels(w).includes(id)); return e.code; }) };
         }));
         for (const call of calls) call.ac.abort();
-        // This side's slots are free at once: a full burst of 16 right after the aborts is all sent. The daemon holds its
-        // own slot for a cancelled call until its handler ends, so it may answer some of the burst E_BACKPRESSURE itself.
+        // This side's slots are free at once: as many calls right after the aborts are all sent. The daemon holds its own
+        // slot for a cancelled call until its handler ends, so it may answer some of them E_BACKPRESSURE itself.
         if (batch === 0) {
           const mark = requests(w).length;
-          const burst = c.contexts.slice(0, 4).flatMap((x) => [0, 1, 2, 3].map(() => code(list(x))));
-          assert.equal(requests(w).length - mark, 16, "16 sent right after 16 cancels: no slot held on this side");
+          const burst = c.contexts.slice(0, 2).flatMap((x) => [0, 1, 2, 3].map(() => code(list(x))));
+          assert.equal(requests(w).length - mark, 8, "8 sent right after 8 cancels: no slot held on this side");
           const burstIds = requests(w).slice(mark).map((m) => m.id);
-          assert.deepEqual(await Promise.all(calls.map((x) => x.p)), new Array(16).fill("E_CANCELLED"));
+          assert.deepEqual(await Promise.all(calls.map((x) => x.p)), new Array(8).fill("E_CANCELLED"));
           const got = await Promise.all(burst);
           got.forEach((g, i) => assert.ok(g === "ok" || (g === "E_BACKPRESSURE" && w.received.some((m) => m?.id === burstIds[i] && m.ok === false && m.error?.code === "E_BACKPRESSURE")), `${g}: ok, or the daemon's own busy answer`));
         } else {
-          assert.deepEqual(await Promise.all(calls.map((x) => x.p)), new Array(16).fill("E_CANCELLED"));
+          assert.deepEqual(await Promise.all(calls.map((x) => x.p)), new Array(8).fill("E_CANCELLED"));
         }
         // Each batch's late answers arrive before the next batch (while 64 are still expected a new call is busy by design;
         // the port client's unit tests cover a burst that outruns the answers).
         await until(() => calls.every((x) => answersFor(w, x.id) >= 1), 10_000, "the batch's late answers");
-        // Paced within the message budgets (axisRateBudget.ts: 20 a second per module, 80 per connection, two per call):
-        // each batch is 32 messages, 8 from each of the 4 modules.
-        await new Promise((r) => setTimeout(r, 500));
+        // Paced within the modules' shared budget (axisRateBudget.ts: 20 a second, a burst of 40; a request and its cancel
+        // are 2): each batch is 16 messages.
+        await new Promise((r) => setTimeout(r, 1_000));
       }
-      assert.equal(ids.length, 320);
+      assert.equal(ids.length, 80);
       assert.ok(order.every(Boolean), "each cancel frame was on the wire when the module saw E_CANCELLED");
       const sent = cancels(w);
       assert.deepEqual(sent.filter((id) => ids.includes(id)).sort(), [...ids].sort(), "exactly one cancel frame per cancelled call");
       await until(() => ids.every((id) => answersFor(w, id) >= 1), 20_000, "the daemon's late answers");
       assert.ok(ids.every((id) => answersFor(w, id) === 1), "the daemon answers each cancelled call once");
       assert.equal(c.wires.length, 1, "the same connection throughout: no late answer counted as a stray");
-      const again = c.contexts.slice(0, 4).flatMap((x) => [0, 1, 2, 3].map(() => code(list(x))));
-      assert.deepEqual(await Promise.all(again), new Array(16).fill("ok"), "once the daemon has ended them, a full burst is served");
+      await new Promise((r) => setTimeout(r, 2_000));
+      const again = c.contexts.slice(0, 2).flatMap((x) => [0, 1, 2, 3].map(() => code(list(x))));
+      assert.deepEqual(await Promise.all(again), new Array(8).fill("ok"), "once the daemon has ended them, the calls are served");
     });
 
-    await t.test("a module looping request and abort is held to its own budget: the connection stays, others and the shell go on", async () => {
+    const loopFor = async (x, ms) => {
+      const end = Date.now() + ms;
+      let n = 0;
+      while (Date.now() < end) {
+        const ac = new AbortController();
+        const p = list(x, ac.signal);
+        ac.abort();
+        await code(p);
+        n++;
+        if (n % 50 === 0) await new Promise((r) => setImmediate(r));
+      }
+    };
+
+    await t.test("a module looping request and abort is held to its budget: the connection stays and the shell goes on", async () => {
       await new Promise((r) => setTimeout(r, 2_500)); // the budgets refill after the case above
       const loop = c.contexts[4];
-      const codes = [];
       const mark = requests(w).length;
       const started = Date.now();
       for (let i = 0; i < 300; i++) {
         const ac = new AbortController();
         const p = list(loop, ac.signal);
         ac.abort();
-        codes.push(await code(p));
+        assert.equal(await code(p), "E_CANCELLED", "an aborted call is E_CANCELLED to the module, sent or not");
       }
       const seconds = (Date.now() - started) / 1000;
       const sentNow = requests(w).length - mark;
-      assert.ok(sentNow >= 20 && sentNow <= 20 + Math.ceil(seconds * 10) + 1, `${sentNow} sent in ${seconds} s: the burst of 20, then 10 a second`);
-      assert.ok(codes.every((x) => x === "E_CANCELLED"), "an aborted call is E_CANCELLED to the module, sent or not");
-      const busy = await code(list(loop));
-      assert.equal(busy, "E_BACKPRESSURE", "and its next call is its own Busy");
-      assert.equal(await code(list(ctx)), "ok", "another module is untouched");
-      assert.equal(await c.client.request("axis.projects", "list", {}).then(() => "ok", (e) => e.code), "ok", "the shell's own call goes");
+      assert.ok(sentNow >= 15 && sentNow <= 15 + Math.ceil(seconds * 7.5) + 1, `${sentNow} sent in ${seconds} s: 15 (30 messages with their cancels), then 7.5 a second`);
+      assert.equal(await code(list(loop)), "E_BACKPRESSURE", "and its next call is its own Busy");
+      assert.equal(await c.client.request("axis.projects", "list", {}).then(() => "ok", (e) => e.code), "ok", "the shell's own call goes at once: it is not budgeted");
+      await new Promise((r) => setTimeout(r, 1_500));
+      assert.equal(await code(list(ctx)), "ok", "another module goes once the shared budget refills (modules share 20 a second)");
+      assert.equal(c.wires.length, 1, "the daemon never closed the connection");
+    });
+
+    await t.test("four modules looping for 5 s never starve the shell or close the connection", async () => {
+      await new Promise((r) => setTimeout(r, 2_500));
+      const shell = [];
+      const polling = (async () => {
+        const end = Date.now() + 5_000;
+        while (Date.now() < end) {
+          shell.push(await c.client.request("axis.projects", "list", {}).then(() => "ok", (e) => e.code));
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      })();
+      await Promise.all([...c.contexts.slice(1, 5).map((x) => loopFor(x, 5_000)), polling]);
+      assert.ok(shell.length > 50, `${shell.length} shell calls`);
+      assert.deepEqual(shell.filter((x) => x !== "ok"), [], "every shell call answered");
       assert.equal(c.wires.length, 1, "the daemon never closed the connection");
     });
 
     await t.test("Busy: a module's 5th call and the connection's 17th are the closed Busy text; nothing is sent for them", async () => {
+      await new Promise((r) => setTimeout(r, 2_500)); // the modules' shared budget refills after the loops
       const before = requests(w).length;
       const own = [0, 1, 2, 3, 4].map(() => list(ctx).then(() => "ok", (e) => e));
       const fifth = await own[4];

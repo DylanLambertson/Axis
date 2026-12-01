@@ -4,7 +4,7 @@
 // the reconnecting client -> the renderer's port client (the welcome's maxInFlight, 16 on the real daemon) -> the daemon.
 // The port records every frame each way, so a test can count what reached the wire.
 import { ModuleHost, registerModules } from "@axis/shell-sdk";
-import { AXIS_SHELL_CONTRACTS, AxisReconnectingDaemonClient, AxisRendererPortClient, createModuleSend, isUsable } from "@axis/shell-core";
+import { AXIS_SHELL_CONTRACTS, AxisReconnectingDaemonClient, AxisRendererPortClient, createModuleSend, createModulesBudget, isUsable } from "@axis/shell-core";
 import { manifest as filesManifest } from "../../packages/module-files/dist/src/manifest.js";
 
 /** A host connection as the renderer's port, recording what was sent and received. */
@@ -57,7 +57,8 @@ export async function chain(sup, { windowId = "win-1", count = 1 } = {}) {
   const manifests = Array.from({ length: count }, (_, i) => ({ ...structuredClone(filesManifest), id: i === 0 ? "axis.files" : `axis.m${i}` }));
   const contexts = new Array(count);
   const reg = registerModules(manifests.map((m, i) => ({ manifest: m, load: async () => ({ activate: (ctx) => void (contexts[i] = ctx) }) })));
-  const sends = new Map(manifests.map((m) => [m.id, createModuleSend(client, new Set(Object.entries(m.requires.contracts).flatMap(([c, ms]) => ms.map((x) => `${c} ${x}`))))]));
+  const shared = createModulesBudget(); // one budget all the modules share, as useModules.ts makes it
+  const sends = new Map(manifests.map((m) => [m.id, createModuleSend(client, new Set(Object.entries(m.requires.contracts).flatMap(([c, ms]) => ms.map((x) => `${c} ${x}`))), { shared })]));
   const host = new ModuleHost(reg.modules, {
     send: (contract, method, params, signal, moduleId) => sends.get(moduleId)(contract, method, params, signal),
     registerCommand: () => ({ dispose() {} }),

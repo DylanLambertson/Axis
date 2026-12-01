@@ -122,12 +122,12 @@ async function walk(win, theme, reports) {
   for (const f of ["README.md", "logo.png", "dump.sql", "<img src=x onerror=alert(1)>.md"]) await d.click(f);
   await d.click("Show more");
   await d.until("the last read answers", () => d.has("The file behind a hostile name."), 100);
-  r.rapid = { ...(await d.look()), busySeen: await d.has("Busy: another list or file is still loading.") };
+  r.rapid = { ...(await d.look()), busySeen: await d.has("Busy right now.") };
   // The daemon answering a read at its own limit (E_BACKPRESSURE): the closed Busy sentence, the folder kept.
   await d.open(page, "/m/files/tree/ws-proration", "scenario=busy");
   await d.until("the busy tree", () => d.has("README.md"));
   await d.click("README.md");
-  await d.until("busy", () => d.has("Busy: another list or file is still loading."));
+  await d.until("busy", () => d.has("Busy right now."));
   r.busy = { ...(await d.look()), bytes: await d.shoot(`files-busy-${theme}`) };
   // The fixture page: a throwing component, a slow module, a module failing late.
   const fx = path.join(fixture, "index.html");
@@ -158,6 +158,11 @@ app.whenReady().then(async () => {
       if (/Content Security Policy|Trusted ?Types|TrustedHTML|TrustedScript/i.test(message)) reports.push(message.slice(0, 200));
     });
     for (const theme of ["dark", "light"]) result[theme] = await walk(win, theme, reports);
+    // The per-call cancel in Chromium's realm (cancel-chromium-page.ts).
+    await win.loadURL("about:blank");
+    await win.loadFile(path.join(fixture, "cancel", "index.html"));
+    for (let i = 0; i < 100 && !(await win.webContents.executeJavaScript("window.__axisCancelProbe !== undefined")); i++) await settle(100);
+    result.cancel = await win.webContents.executeJavaScript("window.__axisCancelProbe");
   } catch (e) {
     result.error = String(e && e.stack ? e.stack : e);
   }
