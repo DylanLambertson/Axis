@@ -47,7 +47,7 @@ const M = [
   ["t", "T1 the in-flight cap is an error, not busy", '    if (code === "E_BACKPRESSURE")\n        return TEXT.busy;\n', ""],
   ["t", "T2 no axis.files in the welcome is an error", '    if (code === "E_VERSION_UNSUPPORTED")\n        return TEXT.notAvailable;\n', ""],
   ["t", "T3 any object's code is trusted", "error instanceof DaemonError || error instanceof ModuleError ? error.code : undefined", "error?.code"],
-  ["t", "T4 not connected is an error", 'if (code === "E_UNAVAILABLE" || code === "unavailable")', 'if (code === "E_UNAVAILABLE")'],
+  ["t", "T4 not connected is an error", '    if (code === "unavailable")\n', '    if (code === "not-unavailable")\n'],
   // Opening an entry and what a read shows.
   ["c", "W1 a cut text is shown", 'read.kind === "text" && read.complete ?', 'read.kind === "text" ?'],
   ["c", "W2 a symlink is followed", ' || entry.kind === "symlink" || entry.kind === "other")\n        return { kind: "none" };', ' || entry.kind === "other")\n        return { kind: "none" };'],

@@ -89,7 +89,7 @@ const M = [
   ["h", "H21 an unfrozen ui accepted", "        if (!Object.isFrozen(ports.ui))", "        if (false)"],
   ["h", "H22 bind_missing not reported at activation", "        if (declaredAll.some((k) => !ctx.bound.has(k)))", "        if (false)"],
   ["h", "H23 a pair of non-strings checked by conversion", '                    if (typeof contract !== "string" || typeof method !== "string")', "                    if (false)"],
-  ["h", "H24 params sent as given", "this.ports.send(contract, method, data, ctx.abort.signal, manifest.id)", "this.ports.send(contract, method, params, ctx.abort.signal, manifest.id)"],
+  ["h", "H24 params sent as given", "this.ports.send(contract, method, data, callAbort, manifest.id)", "this.ports.send(contract, method, params, callAbort, manifest.id)"],
   ["h", "H25 params not checked", "                    const data = readData(params);", "                    const data = params;"],
   ["h", "H26 a reply passed by identity", "                            const copy = readData(result.value);", "                            const copy = result.value;"],
   ["h", "H27 an event shared by identity", "                            const copy = readData(event);", "                            const copy = event;"],

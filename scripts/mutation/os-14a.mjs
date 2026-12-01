@@ -77,7 +77,7 @@ const M = [
   ["s", "P3 dot segments pass", "s === '' || s === '.' || s === '..' || ", "s === '' || "],
   ["s", "P4 any cursor passes", "typeof p.cursor === 'string' && AXIS_FILES_CURSOR.test(p.cursor) ? p.cursor : refuse()", "p.cursor"],
   ["s", "P5 includeLocal of any type", "typeof p.includeLocal === 'boolean' ? p.includeLocal : refuse()", "p.includeLocal"],
-  ["s", "P6 no in-flight cap", "        if (inFlight >= AXIS_MODULE_IN_FLIGHT) {", "        if (false) {"],
+  ["s", "P6 no in-flight cap", "        if (inFlight >= AXIS_MODULE_IN_FLIGHT || ", "        if (false || "],
   ["f", "P7 the read kind taken from the prototype", "    const kind = d !== undefined && 'value' in d ? d.value : undefined;", "    const kind = value?.kind;"],
   ["sr", "P8 a hyphen in a command suffix", '                if (typeof r.id !== "string" || !COMMAND_SUFFIX.test(r.id))', "                if (false)"],
   ["si", "P9 a hyphen in a module id", "export const MODULE_ID = /^axis\\.[a-z][a-z0-9]{0,30}$/;", "export const MODULE_ID = /^axis\\.[a-z][a-z0-9-]{0,30}$/;"],
