@@ -74,6 +74,9 @@ const EXTRA_TEXT: Readonly<Record<string, string>> = {
   unverified: "The earlier finalise could not be verified; it needs attention.",
   unsafe_path: "A path in the request is not a plain file path inside the workspace.",
   partial_restore: "Some files were restored before the request failed.",
+  operation_busy: "A discard or restore in this workspace is still running. Try again when it ends.",
+  backups_changed: "The workspace's discard backups changed after you confirmed. Review and confirm again.",
+  history_stuck: "The workspace's discard history cannot be pruned. It needs attention.",
 };
 
 const reasonText = (reason: string): string | undefined =>

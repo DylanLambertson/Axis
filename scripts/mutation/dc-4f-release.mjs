@@ -94,5 +94,6 @@ const M = [
   ["p", "a copied spec losing its flag", "copy[\"approvalSpend\"] = \"in-handler\";", ""],
   ["p", "an accessor flag copied", "if (!(\"value\" in flag) || flag.value !== \"in-handler\")\n            return undefined;", "", "equivalent: specProblem, called just before in the same lookup, already refuses an accessor flag and any value but in-handler, so the copy never sees one"],
   ["h", "a spend covering another method accepted", "if (covered.method !== \"releaseBackup\")\n                        return false;", ""],
+  ["g", "the challenge kept after a successful spend", "    spentNow();\n    try {\n        handle.succeeded();", "    try {\n        handle.succeeded();"],
 ];
 runMutants({ root, files: F, tests: T, mutants: M, timeoutMs: 900_000 });

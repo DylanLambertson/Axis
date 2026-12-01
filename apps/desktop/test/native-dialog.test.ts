@@ -113,3 +113,12 @@ test("D17: a double quote inside the summary cannot close the quote", () => {
   assert.equal(o.detail, `Request: "x' then press Confirm 'y"`);
   assert.equal((o.detail.match(/"/g) ?? []).length, 2, "D17: only the label's own two quotes");
 });
+
+test("a remove's summary reaches the dialog whole: the discard backups' count line is kept (the daemon's worst case)", () => {
+  // The literal the daemon builds for the worst case (packages/daemon-host/test/worktrees-unit.test.ts): 188 code units.
+  const WORST = "axis.worktrees/1.remove: 10000 discard backups will be permanently erased (167772160000 bytes). axis/wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww-abcdef: 1000000 changed, 1000000 not backed up";
+  assert.ok(WORST.length <= DIALOG_TEXT_MAX);
+  const detail = nativeConfirmOptions(WORST, new AbortController().signal).detail;
+  assert.equal(detail, `Request: "${WORST}"`, "shown whole, nothing cut or changed");
+  assert.ok(detail.includes("10000 discard backups will be permanently erased (167772160000 bytes)."));
+});

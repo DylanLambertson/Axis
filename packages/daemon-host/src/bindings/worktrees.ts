@@ -21,7 +21,7 @@ import { assertSafeRestorePath } from "../worktrees/restore-paths.js";
 import type { WorkspaceTerminals } from "../worktrees/guards.js";
 import { createWorktreeLocator } from "../worktrees/locator.js";
 import { ProjectMutex } from "../worktrees/project-mutex.js";
-import { createWorktreesService, type ServiceJournal } from "../worktrees/service.js";
+import { createWorktreesService, type ServiceJournal, type WorktreesServiceDeps } from "../worktrees/service.js";
 import type { ManagerShape } from "../worktrees/shapes.js";
 
 export interface WorktreesBindingDeps {
@@ -45,7 +45,9 @@ export interface WorktreesBindingDeps {
   /** How long a mutating call waits for another process's workspace lock (default: the package's own). */
   readonly lockTimeoutMs?: number;
   /** Told what a discard would lose, for the native dialog (`createWorktreesApprovals().onPreview`). */
-  readonly onPreview?: (target: string, contentDigest: string, text: string) => void;
+  readonly onPreview?: (target: string, contentDigest: string, text: string, fingerprint?: string) => void;
+  /** DC-4f: the erase of a removed workspace's discard backups (`discard/removal.ts`); absent: none to erase. */
+  readonly discardRemoval?: WorktreesServiceDeps["discardRemoval"];
 }
 
 /**
@@ -163,7 +165,14 @@ function build(deps: WorktreesBindingDeps, seams: WorktreesTestSeams): Worktrees
     platform: deps.platform,
     resolveRepo: (p) => resolveRepo(p),
   });
+  // DC-4f: the counts `remove`'s hook confirmed, handed to `remove` under the same mutex (one per workspace, taken once).
+  const confirmed = new Map<string, { readonly operations: number; readonly bytes: number }>();
   const runtime = createWorktreesService({
+    confirmedCounts: { take: (id) => {
+      const c = confirmed.get(id);
+      confirmed.delete(id);
+      return c;
+    } },
     journal: deps.journal,
     audit: deps.audit,
     transact: deps.transact,
@@ -172,6 +181,7 @@ function build(deps: WorktreesBindingDeps, seams: WorktreesTestSeams): Worktrees
     mutex,
     runs: deps.runs,
     ...(deps.terminals === undefined ? {} : { terminals: deps.terminals }),
+    ...(deps.discardRemoval === undefined ? {} : { discardRemoval: deps.discardRemoval }),
     now: deps.now,
     random: deps.random,
     platform: deps.platform,
@@ -192,6 +202,8 @@ function build(deps: WorktreesBindingDeps, seams: WorktreesTestSeams): Worktrees
     manager: shape,
     mutex,
     needsAttention: runtime.needsAttention,
+    confirmCounts: (id, counts) => void confirmed.set(id, counts),
+    ...(deps.discardRemoval === undefined ? {} : { discardBusy: (id: string) => (deps.discardRemoval as NonNullable<typeof deps.discardRemoval>).busy(id) }),
     ...(deps.onPreview === undefined ? {} : { onPreview: deps.onPreview }),
   });
   return { service: runtime.service, locator, content, needsAttention: runtime.needsAttention, mutex, assertNoDrift: (w) => driftFor(w.workTree) };

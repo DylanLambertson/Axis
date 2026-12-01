@@ -12,9 +12,9 @@ import type { HandlerRig } from "./discard-handler-rig.js";
 const CONN = "conn-1".padEnd(22, "_");
 const CONTENT = createHash("sha256").update("the backup").digest("hex");
 
-export function releaseRig(r: HandlerRig) {
+export function releaseRig(r: HandlerRig, o: { failAudit?: (e: { payload?: Record<string, unknown> }) => boolean } = {}) {
   const clock = { mono: 1_000 };
-  const manager = new ChallengeManager({ audit: createChallengeAuditSink({ append: (e) => r.log.append(e as never) }), monotonic: () => clock.mono, now: () => 1_700_000_000_000 });
+  const manager = new ChallengeManager({ audit: createChallengeAuditSink({ append: (e) => (o.failAudit?.(e as never) === true ? ((): never => { throw new Error("audit down"); })() : r.log.append(e as never)) }), monotonic: () => clock.mono, now: () => 1_700_000_000_000 });
   const handler = createReleaseHandler({ journal: r.journal, mutex: r.deps.mutex, settlement: r.settlement, running: r.running, release: r.release });
   const target = `workspace:${r.workspaceId}`;
   const argsOf = (operationId: string) => ({ id: r.workspaceId, operationId });

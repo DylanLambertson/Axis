@@ -12,6 +12,7 @@ import { withTransaction, type AuditEventInput, type DatabaseSync } from "@axis/
 import { OPERATION_ID, type Journal } from "@axis/journal";
 import type { BackupStore } from "../bindings/backup-store.js";
 import { closed, discardError } from "./errors.js";
+import { removalActor } from "./removal-token.js";
 
 /**
  * The approval of ONE release call, given by DC-4f's tier-4 path (`ChallengeManager.prepare` and its spend,
@@ -23,7 +24,7 @@ export interface ReleaseApproval {
 }
 
 export interface DiscardReleaseDeps {
-  readonly journal: Pick<Journal, "discards" | "discardReads">;
+  readonly journal: Pick<Journal, "discards" | "discardReads" | "getWorkspace">;
   /** The sealed writer, sharing the journal's database (as for the core). */
   readonly audit: { append(e: AuditEventInput): unknown };
   /** The journal handle's transaction pair, from `journalTx(db)` only. */
@@ -73,14 +74,14 @@ export function createDiscardRelease(deps: DiscardReleaseDeps) {
    */
   /** Completions in flight, by operation: a second one joins the first instead of removing the same blobs again. */
   const completing = new Map<string, Promise<void>>();
-  const complete = (operationId: string, actor: "user" | "daemon"): Promise<void> => {
+  const complete = (operationId: string, actor: "user" | "daemon", rows = true): Promise<void> => {
     const running = completing.get(operationId);
     if (running !== undefined) return running;
-    const p = completeOnce(operationId, actor).finally(() => completing.delete(operationId));
+    const p = completeOnce(operationId, actor, rows).finally(() => completing.delete(operationId));
     completing.set(operationId, p);
     return p;
   };
-  const completeOnce = async (operationId: string, actor: "user" | "daemon"): Promise<void> => {
+  const completeOnce = async (operationId: string, actor: "user" | "daemon", rows: boolean): Promise<void> => {
     const d = journal.discardReads.detail(operationId);
     if (d === undefined || d.operation.kind !== "discard") throw discardError("operation_not_found");
     if (committedRelease(operationId) === "done") return;
@@ -98,7 +99,7 @@ export function createDiscardRelease(deps: DiscardReleaseDeps) {
       const now = journal.discardReads.detail(operationId)?.operation.release;
       if (now === "done") return; // another settlement finished first: its row is the one
       journal.discards.releaseDone(operationId);
-      row(d.operation.workspaceId, operationId, "done", actor);
+      if (rows) row(d.operation.workspaceId, operationId, "done", actor);
     });
   };
 
@@ -131,6 +132,40 @@ export function createDiscardRelease(deps: DiscardReleaseDeps) {
         });
         await complete(op, "user");
         return { released: true };
+      } catch (e) {
+        throw closed(e);
+      }
+    },
+    /**
+     * A workspace removal's release of one operation (docs/design/discard-workspace-removal.md sections 2 and 3), with
+     * no approval: its authority is the removal's live token for this workspace, or startup recovery's `RECOVERY`
+     * (`removal-token.ts`; only the removal imports it). Inside the intent's transaction, from the journal: the
+     * authority, the workspace still `REMOVING`, the operation a discard of it, and its release `none` (an intent
+     * already recorded, by a release call or an interrupted removal, is completed instead; a done one is skipped). An
+     * operation that holds bytes gets its `start` and `done` rows, as a release call's; one without gets none (the
+     * removal's own row counts it). Answers whether this call recorded the intent.
+     */
+    async releaseForRemoval(operationId: string, authority: unknown): Promise<"released" | "completed" | "skipped"> {
+      try {
+        const op = entry(operationId);
+        const d = journal.discardReads.detail(op);
+        if (d === undefined || d.operation.kind !== "discard") throw discardError("operation_not_found");
+        const workspaceId = d.operation.workspaceId;
+        const holds = journal.discardReads.privateFiles(op).reduce((n, f) => n + f.bytes, 0) > 0;
+        const actor = removalActor(authority, workspaceId);
+        if (actor === undefined) throw discardError("not_allowed");
+        const recorded = transact((): "released" | "completed" | "skipped" => {
+          if (removalActor(authority, workspaceId) !== actor) throw discardError("not_allowed"); // ended meanwhile
+          if (journal.getWorkspace(workspaceId)?.state !== "REMOVING") throw discardError("workspace_not_ready");
+          const now = journal.discardReads.detail(op)?.operation.release;
+          if (now === "done") return "skipped";
+          if (now === "pending") return "completed";
+          if (journal.discards.releaseIntent(op) !== "pending") throw discardError("not_allowed");
+          if (holds) row(workspaceId, op, "start", actor);
+          return "released";
+        });
+        if (recorded !== "skipped") await complete(op, actor, holds);
+        return recorded;
       } catch (e) {
         throw closed(e);
       }

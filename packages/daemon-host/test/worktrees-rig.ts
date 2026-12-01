@@ -27,6 +27,7 @@ import {
   type WorktreesBinding,
 } from "../src/index.js";
 import { createWorktreesBindingForTest, type WorktreesTestSeams } from "../src/bindings/worktrees.js";
+import { discardStack, type DiscardStack } from "./worktrees-discard-rig.js";
 import { memoryChannelPair } from "../testing/memory-channel.js";
 import { memoryPair } from "@axis/daemon";
 import { Client, newKey, type Msg } from "./approvals-rig.js";
@@ -52,6 +53,8 @@ export function gitSkipReason(): string | undefined {
 }
 
 export interface Rig {
+  /** The discard pieces, when the rig was opened with `discard`. */
+  readonly discard?: DiscardStack;
   readonly tmp: string;
   readonly repo: string;
   readonly root: string;
@@ -120,6 +123,8 @@ export interface RigOptions {
   hasActiveRun?: (workspaceId: string) => boolean;
   /** DC-3a: the plain terminals finalise and remove close first. */
   terminals?: { closeWorkspace(workspaceId: string): boolean; busy(workspaceId: string): boolean };
+  /** DC-4f: the discard pieces over this rig's journal, and `remove`'s erase of the backups (its budget per call, ms). */
+  discard?: { budgetMs?: number; countsDelta?: number };
 }
 
 export async function worktreesRig(options: RigOptions = {}): Promise<Rig> {
@@ -182,7 +187,9 @@ export async function worktreesRig(options: RigOptions = {}): Promise<Rig> {
     ...(options.preflight === undefined ? {} : { preflight: options.preflight }),
   });
   let manager: ManagerShape | undefined;
+  const discard = options.discard === undefined ? undefined : await discardStack(tmp, db, journal, audit, options.discard);
   const binding = createWorktreesBindingForTest({
+    ...(discard === undefined ? {} : { discardRemoval: discard.removal }),
     journal,
     audit: { append: (e) => (options.failAudit?.(e) === true ? ((): never => { throw new Error("audit down"); })() : audit.append(e)) },
     transact: (fn) => withTransaction(db, fn),
@@ -222,6 +229,7 @@ export async function worktreesRig(options: RigOptions = {}): Promise<Rig> {
   });
   const ports: Array<{ close(): void }> = [];
   return {
+    ...(discard === undefined ? {} : { discard }),
     tmp, repo, root, db, journal, binding, manager: manager as ManagerShape, approvals, daemon, rpcEvents, supervisor, active, script, trust, gate, home, gitPath, gitLog, projectId,
     audit, clock, channel: b, control,
     git: g,

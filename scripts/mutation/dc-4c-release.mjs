@@ -30,7 +30,7 @@ const M = [
   ["r", "a deletion without a recorded intent (the first check)", 'if (committedRelease(operationId) !== "pending")\n            throw discardError("not_allowed");\n        for', "for", "equivalent: the loop re-reads the committed state before each removal and refuses the same states, and an operation has at least one file (file_count BETWEEN 1 AND the bound), so no removal happens either way"],
   ["r", "a finalisation without the deletion", "for (const f of journal.discardReads.privateFiles(operationId)) {", "for (const f of []) {"],
   ["r", "a second finalisation attempted", 'if (now === "done")\n                return; // another settlement finished first: its row is the one', ""],
-  ["r", "no done row", '            row(d.operation.workspaceId, operationId, "done", actor);', ""],
+  ["r", "no done row", 'if (rows)\n                row(d.operation.workspaceId, operationId, "done", actor);', ""],
   ["r", "settlement's done row written as the user", 'await complete(entry(operationId), "daemon");', 'await complete(entry(operationId), "user");'],
   ["r", "concurrent completions not joined", "if (running !== undefined)\n            return running;", ""],
   ["r", "another instance's finished release answered not_allowed", "            if (now === \"done\")\n                return; // another release instance finished it", "            if (now === \"done\")\n                throw discardError(\"not_allowed\"); // another release instance finished it"],
