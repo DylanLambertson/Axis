@@ -52,6 +52,7 @@ import { createTaskStart } from "./tasks/start.js";
 import { createTasksContentHooks } from "./tasks/confirm.js";
 import type { TasksService } from "./tasks/service.js";
 import { createProvidersHandlers } from "./handlers/providers.js";
+import { FilesCallLimit } from "./bindings/files-admission.js";
 import { createFilesServing } from "./files-serving.js";
 import { createReviewAuditSink } from "./handlers/review-audit.js";
 import { createReviewHandlers } from "./handlers/review.js";
@@ -134,6 +135,9 @@ export function servingGitPortDeps(services: Pick<HostServices, "gitPath" | "exc
 
 /** The services of a healthy host, each registered through the registrar and nothing else. */
 export function registerServing(registrar: HandlerRegistrar, services: HostServices, ctx: ServingContext): void {
+  // The host's ONE files call limit (32 calls, 8 per project): axis.files/1 and the discard's file system (DC-4f) share it,
+  // so a project's file pressure is one number. registerServing runs once per host.
+  const filesLimit = new FilesCallLimit();
   const { built, config, control, ports, pty, logger } = ctx;
   const options = { runHooks: ctx.runHooks, sshSpawn: ctx.sshSpawn };
   const { worktrees, runs, approvals, composer, agent, providers } = built;
@@ -230,9 +234,10 @@ export function registerServing(registrar: HandlerRegistrar, services: HostServi
       shell: () => pickShell({ env: ports.env, platform: config.platform }), env: () => plainTerminalEnv(ports.env, config.platform), now: () => ports.clock.monotonic(), audit: (e) => (audit.append(e), services.anchors.noteWrite()),
     }));
   }
-  // DC-1a PR 5b: axis.files/1 only when the composition kept it (Linux, files-compose.ts). One daemon-wide call limit.
+  // DC-1a PR 5b: axis.files/1 only when the composition kept it (Linux, files-compose.ts), with the host's one files call
+  // limit (`filesLimit`, above).
   if (services.served.includes(FILES_CONTRACT)) {
-    const files = createFilesServing({ journal, platform: config.platform, uid: typeof process.getuid === "function" ? process.getuid() : undefined, audit, noteWrite: () => services.anchors.noteWrite() });
+    const files = createFilesServing({ journal, platform: config.platform, uid: typeof process.getuid === "function" ? process.getuid() : undefined, audit, noteWrite: () => services.anchors.noteWrite(), limit: filesLimit });
     registrar.register(FILES_CONTRACT, FILES_VERSION, files.handlers);
   }
   registrar.register(

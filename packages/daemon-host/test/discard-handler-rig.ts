@@ -79,6 +79,8 @@ export interface HandlerKnobs {
   /** The broker file system the discard's file system uses (hooks), and its clock for the sweep's grace. */
   brokerFs?: import("../src/bindings/files-fs.js").BrokerFs;
   fsNow?: () => number;
+  /** The files call limit the discard's file system takes a slot of (the host's shared one; default a fresh one). */
+  limit?: FilesCallLimit;
 }
 
 /** Opens (or reopens) the rig's journal, store and services. The first open records the project and the workspace. */
@@ -98,7 +100,7 @@ export async function openHandlerRig(spec: RigSpec, knobs: HandlerKnobs = {}) {
   const coreStore = knobs.onUsage === undefined ? store : { ...store, usage: async () => ((knobs.onUsage as () => void)(), store.usage()) };
   const rawCore = createDiscardCore({ journal, audit: { append: (e) => log.append(e) }, transact: (fn) => withTransaction(db, fn), store: coreStore, now: () => clock.t });
   const release = createDiscardRelease({ journal, audit: { append: (e) => log.append(e) }, tx: journalTx(db), store });
-  const dfs = createDiscardFs({ journal, limit: new FilesCallLimit(), platform: "linux", maxFileBytes: FILE_BYTES, ...(knobs.brokerFs === undefined ? {} : { fs: knobs.brokerFs }), ...(knobs.fsNow === undefined ? {} : { now: knobs.fsNow }) });
+  const dfs = createDiscardFs({ journal, limit: knobs.limit ?? new FilesCallLimit(), platform: "linux", maxFileBytes: FILE_BYTES, ...(knobs.brokerFs === undefined ? {} : { fs: knobs.brokerFs }), ...(knobs.fsNow === undefined ? {} : { now: knobs.fsNow }) });
   const observe = dfs.observe;
   const settlement = createDiscardSettlement({
     journal, store, core: rawCore, release, observe,

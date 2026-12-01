@@ -316,6 +316,10 @@ descriptors have one owner, a fixed budget, and a settlement rule.
   `E_UNAVAILABLE` (like any other from the daemon) as a neutral "not available right now, try again" sentence, true for
   both causes; a distinct code for the budget would change an existing refusal, a new major version under ADR 0003 D2, not
   an additive fix.
+  The discard's file system (DC-4f) takes its slots from the SAME limit (one per discard or restore, for the whole call),
+  so a project's file pressure is one number: with a discard running, a read of that project is refused only when the
+  project's other 7 slots are taken too, and it sees the same neutral sentence. The discard methods answer a full limit
+  with their own bare `E_BACKPRESSURE` (a new method's answer, not a change to files').
 - **No inheritance.** Node opens these descriptors close-on-exec. They are never passed as child stdio, and files runs no
   child process with them open. A test checks the flag in `/proc/self/fdinfo` and that an exec'd child does not inherit
   the anchor.

@@ -25,7 +25,7 @@ import { DaemonError, type Handler, type HandlerContext } from "@axis/daemon";
 import type { Journal } from "@axis/journal";
 import { DISCARD_HUNKS_REASONS, discardHunksRequestSchema, discardHunksResponseSchema } from "@axis/protocol";
 import { contentDigest } from "../bindings/backup-store.js";
-import { DiscardFsRefusal, type DiscardFs, type DiscardWorkspace, type IntakeFile } from "../bindings/discard-fs.js";
+import type { DiscardFs, DiscardWorkspace, IntakeFile } from "../bindings/discard-fs.js";
 import { projectGated, trustCallOf, type ProjectTrustGate } from "../gate/project-trust.js";
 import { mapRefusal, type ReasonSet } from "../handlers/review-errors.js";
 import { resolveSelection } from "../handlers/review-select.js";
@@ -34,7 +34,7 @@ import type { ReviewService } from "../ports/review.js";
 import type { ProjectMutex } from "../worktrees/project-mutex.js";
 import { OPERATION_BYTES, type createDiscardCore } from "./core.js";
 import { discardError } from "./errors.js";
-import { cancelled, finishOrSettle, fsAnswer, trustReader } from "./handler-common.js";
+import { cancelled, finishOrSettle, fsAnswer, trustReader, workspaceCallAnswer } from "./handler-common.js";
 import { notAvailable } from "./reads.js";
 import type { BackupAdmission, RunningRegistry } from "./running.js";
 import type { createDiscardSettlement, ObservePort } from "./settle.js";
@@ -196,8 +196,7 @@ export function createDiscardHunksHandler(deps: DiscardHandlerDeps): Handler {
       }
     }).catch((e: unknown) => {
       // A refusal of the workspace call itself: an unadmitted workspace, a full file-call limit, another platform.
-      if (e instanceof DiscardFsRefusal) throw e.reason === "not_found" ? discardError("workspace_not_ready") : new AxisError("E_UNAVAILABLE", "refused");
-      throw e;
+      return workspaceCallAnswer(e);
     });
   }
 

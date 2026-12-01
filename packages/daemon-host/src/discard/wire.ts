@@ -6,14 +6,15 @@
 // - `journal_refused` and `not_allowed` are defects past the schemas and the core's own checks: a bare `E_INTERNAL`,
 //   counted through `onDefect` (a closed name, no text) so they show in the daemon's diagnostics;
 // - a handler's own reason that the protocol names (head_moved, truncated_hunk, ...) passes with its code;
-// - `E_UNAVAILABLE` and `E_CANCELLED` stay bare; anything else is a bare `E_INTERNAL`.
+// - `E_UNAVAILABLE`, `E_BACKPRESSURE` (the shared files call limit full, before any effect) and `E_CANCELLED` stay bare;
+//   anything else is a bare `E_INTERNAL`.
 // Messages are fixed per code; the only detail is the closed reason (no core text, path, digest or id).
 import { AxisError } from "@axis/audit";
 import { DaemonError } from "@axis/daemon";
 import { DISCARD_HUNKS_REASONS, DISCARD_OPERATION_REASONS, DISCARD_OPERATIONS_REASONS, RELEASE_BACKUP_REASONS, RESTORE_BACKUP_REASONS } from "@axis/protocol";
 import { CODES, type DiscardReason } from "./errors.js";
 
-type WireCode = "E_CONFLICT" | "E_NOT_FOUND" | "E_INVALID_ARGUMENT" | "E_UNAVAILABLE" | "E_CANCELLED" | "E_INTERNAL";
+type WireCode = "E_CONFLICT" | "E_NOT_FOUND" | "E_INVALID_ARGUMENT" | "E_UNAVAILABLE" | "E_BACKPRESSURE" | "E_CANCELLED" | "E_INTERNAL";
 export type WireAnswer = { readonly code: WireCode; readonly reason?: string };
 
 /** The one wire answer of each core reason. */
@@ -41,6 +42,7 @@ const MESSAGES: Readonly<Record<WireCode, string>> = Object.freeze({
   E_NOT_FOUND: "Not found",
   E_INVALID_ARGUMENT: "The request is not valid",
   E_UNAVAILABLE: "The discard is unavailable now",
+  E_BACKPRESSURE: "Too many file calls are running on this project. Try again shortly.",
   E_CANCELLED: "The discard was cancelled",
   E_INTERNAL: "The discard could not be completed",
 });
@@ -81,7 +83,7 @@ export function toWire(method: DiscardMethod, e: unknown, onDefect: (kind: "not_
     if (e instanceof AxisError && table !== undefined) {
       const code: unknown = e.code;
       const reason: unknown = e.detail["reason"];
-      if (code === "E_UNAVAILABLE" || code === "E_CANCELLED") {
+      if (code === "E_UNAVAILABLE" || code === "E_BACKPRESSURE" || code === "E_CANCELLED") {
         // bare, whatever reason or detail the error carried: the code decides before any reason is looked up
         answer = new DaemonError(code, MESSAGES[code]);
       } else if (typeof code === "string" && CODES_ON_WIRE.has(code)) {
