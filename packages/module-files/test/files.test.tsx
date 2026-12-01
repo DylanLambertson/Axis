@@ -9,7 +9,7 @@ import { DaemonError, ModuleError, readManifest } from "@axis/shell-sdk";
 import { manifest } from "../src/manifest.js";
 import { TEXT, failureText, sizeText } from "../src/text.js";
 import { TreeBody, actionOf, announcementOf, childPath, shownOf, type Entry, type Listing, type Shown } from "../src/tree.js";
-import { PICK_RETRIES, PICK_RETRY_MS, PickBody, loadPick } from "../src/pick.js";
+import { PICK_RETRIES, PICK_RETRY_MS, PICK_TOTAL_MS, PickBody, loadPick } from "../src/pick.js";
 import type { TreeState } from "../src/treeState.js";
 import { activate } from "../src/module-files.js";
 import { propValues, render, text, walk } from "./render.js";
@@ -160,7 +160,9 @@ test("source pins: no reveal anywhere, no raw HTML, one <pre> holding the text, 
   assert.equal(uses.length, 4, uses.join(" | "));
   for (const u of uses) assert.match(u, /(e|entry)\.name === null|childPath\(parent, entry\.name\)/, u);
   // The read sends the action's path and nothing else: the reveal parameter never appears (above), and no spread of a value.
-  assert.match(st, /ctx\.daemon\.request\("axis\.files\/1", "read", \{ target: \{ workspaceId: this\.workspaceId \}, path: action\.path \}, \{ signal: this\.reading\.signal \}\)/);
+  assert.match(st, /this\.calls\.read\(\{ target: \{ workspaceId: this\.workspaceId \}, path: action\.path \}, this\.reading\.signal\)/);
+  assert.match(t, /read: \(params, signal\) => ctx\.daemon\.request\("axis\.files\/1", "read", params, \{ signal \}\)/, "the view's read call passes the controller's params as they are");
+  assert.doesNotMatch(st, /ModuleContext|\bctx\b|\.daemon\b/, "the controller holds no context and reads no daemon");
   assert.equal(st.match(/<pre\b/g), null, "the state holds no markup");
   assert.match(t, /controller\.go\(""\);\n    return \(\) => controller\.dispose\(\);\n  \}, \[ctx, workspaceId\]\);/, "the view disposes its controller when it closes");
   assert.doesNotMatch(t, /\{\s*(e|entry)\.name\s*\}/, "never a JSX child");
@@ -307,4 +309,25 @@ test("the start page asks a Busy call again, PICK_RETRY_MS apart, so a long list
   assert.deepEqual(await loadPick(refused, () => true, async () => undefined), { kind: "failed", text: TEXT.gone });
   assert.equal(asked, 1, "a refusal that is not Busy is never asked again");
   assert.equal(failureText(new DaemonError("E_CANCELLED")), TEXT.unreadable, "a cancelled call is never shown, and maps to the closed fallback");
+});
+
+test("the start page against an always-Busy daemon: exactly 1 + PICK_RETRIES asks a call, and all asking again stops at PICK_TOTAL_MS", async () => {
+  assert.equal(TEXT.busy, "Busy right now. Try again in a moment.", "the Busy sentence, true for every cause");
+  assert.equal(failureText(new DaemonError("E_BACKPRESSURE")), "Busy right now. Try again in a moment.");
+  let asked = 0;
+  const busy = { daemon: { request: async () => ((asked++), Promise.reject(new DaemonError("E_BACKPRESSURE"))) } };
+  assert.deepEqual(await loadPick(busy, () => true, async () => undefined, () => 0), { kind: "failed", text: TEXT.busy });
+  assert.equal(asked, 1 + PICK_RETRIES, "bounded: never an endless retry");
+  const clock = { t: 0 };
+  let rowAsks = 0;
+  const slow = { daemon: { request: async (c: string) => {
+    if (c === "axis.projects/1") return Array.from({ length: 5 }, (_, i) => ({ id: `p${i}`, name: `n${i}` }));
+    rowAsks++;
+    throw new DaemonError("E_BACKPRESSURE");
+  } } };
+  const got = await loadPick(slow, () => true, async (ms) => void (clock.t += ms), () => clock.t);
+  assert.equal(PICK_TOTAL_MS, 10_000);
+  assert.ok(clock.t <= PICK_TOTAL_MS, `waited ${clock.t} ms in all`);
+  assert.equal(got?.kind === "ready" ? got.rows.filter((r) => !Array.isArray(r.workspaces)).length : -1, 5, "past the cap each row is Busy at once, with its Try again");
+  assert.equal(rowAsks, 5 + Math.floor(PICK_TOTAL_MS / PICK_RETRY_MS), "each row asked once, plus every wait the 10 s cap allows (33), then Busy at once");
 });

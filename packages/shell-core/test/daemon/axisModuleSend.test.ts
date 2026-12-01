@@ -184,7 +184,17 @@ suite('Axis module send (OS-14a)', () => {
 		assert.ok(b.take(1));
 		clock.t += 60_000;
 		assert.ok(b.take(20) && !b.take(1), 'a long idle refills to the burst, not past it');
-		assert.strictEqual(typeof new AxisRateBudget(1, 1).has(1), 'boolean', 'the default clock is the monotonic performance.now');
+		// The default clock is the monotonic performance.now: moving it moves the budget, whatever Date.now does.
+		const real = performance.now.bind(performance);
+		const defaults = new AxisRateBudget(10, 10);
+		assert.ok(defaults.take(10) && !defaults.take(1));
+		const start = real();
+		performance.now = () => start + 60_000;
+		try {
+			assert.ok(defaults.take(10), 'a minute on performance.now refills it');
+		} finally {
+			performance.now = real;
+		}
 	});
 
 	test('a call that settled before its abort is charged no cancel', async () => {
