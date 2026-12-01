@@ -12,7 +12,7 @@
 import { CancellationTokenSource } from '../base/cancellation.js';
 import { AXIS_ERROR_CODES, AxisDaemonCallError, type AxisCallErrorCode, type IAxisDaemonClient } from './axisDaemonClient.js';
 import { readProjects, readWorktrees } from './axisDaemonReplies.js';
-import { AXIS_MESSAGES_PER_CALL, AXIS_MODULE_MESSAGE_BURST, AXIS_MODULE_MESSAGES_PER_SECOND, AxisRateBudget } from './axisRateBudget.js';
+import { AXIS_MODULE_MESSAGE_BURST, AXIS_MODULE_MESSAGES_PER_SECOND, AxisRateBudget, createModulesBudget } from './axisRateBudget.js';
 import { AXIS_FILES_CURSOR, readFilesList, readFilesRead, readFilesStat } from './axisFilesReplies.js';
 import { AXIS_ID_PATTERN } from '../workspaces/axisWorkspaceData.js';
 
@@ -93,13 +93,15 @@ function path(v: unknown, root: boolean): string {
 /**
  * The host's `send` for one module: `declared` is the module's manifest pairs (`<contract>/<version> <method>`). A pair is
  * sent only when both are primitive strings, the pair is in `AXIS_MODULE_PAIRS` and in `declared`, the params pass the
- * pair's rules, the module has fewer than `AXIS_MODULE_IN_FLIGHT` calls in flight, and its message budget (axisRateBudget.ts:
- * 20 a second, a burst of 40, two per call) has room (else `E_BACKPRESSURE`, nothing sent). The module
+ * pair's rules, the module has fewer than `AXIS_MODULE_IN_FLIGHT` calls in flight, and both its own message budget and the one
+ * all modules share (`options.shared`; axisRateBudget.ts) have room for the request (else `E_BACKPRESSURE`, nothing sent). A
+ * call cancelled before it settles is charged its cancel too, into debt if need be. The module
  * never sends `reveal` (the sensitive-file reveal is a separate, audited path).
  */
-export function createModuleSend(client: IAxisDaemonClient, declared: ReadonlySet<string>, options: { readonly now?: () => number } = {}) {
+export function createModuleSend(client: IAxisDaemonClient, declared: ReadonlySet<string>, options: { readonly now?: () => number; readonly shared?: AxisRateBudget } = {}) {
 	let inFlight = 0;
-	const budget = new AxisRateBudget(AXIS_MODULE_MESSAGES_PER_SECOND, AXIS_MODULE_MESSAGE_BURST, options.now ?? Date.now);
+	const budget = new AxisRateBudget(AXIS_MODULE_MESSAGES_PER_SECOND, AXIS_MODULE_MESSAGE_BURST, options.now);
+	const shared = options.shared ?? createModulesBudget(options.now);
 	return async (contract: unknown, method: unknown, params: unknown, signal: AbortSignal): Promise<AxisModuleSendResult> => {
 		if (typeof contract !== 'string' || typeof method !== 'string' || typeof params !== 'object' || params === null || Array.isArray(params)) {
 			return { ok: false, code: 'E_POLICY_DENIED' };
@@ -108,9 +110,11 @@ export function createModuleSend(client: IAxisDaemonClient, declared: ReadonlySe
 		if (!(AXIS_MODULE_PAIRS as readonly string[]).includes(pair) || !declared.has(pair)) {
 			return { ok: false, code: 'E_POLICY_DENIED' };
 		}
-		if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.take(AXIS_MESSAGES_PER_CALL)) {
+		if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.has(1) || !shared.has(1)) {
 			return { ok: false, code: 'E_BACKPRESSURE' };
 		}
+		budget.take(1);
+		shared.take(1);
 		inFlight++;
 		// The slot is released once: on an abort right after the cancel ran (the port client has queued the cancel frame
 		// and rejected the call by then), so a new call in the same tick has it; otherwise when the call settles.
@@ -123,6 +127,11 @@ export function createModuleSend(client: IAxisDaemonClient, declared: ReadonlySe
 		};
 		const cancel = new CancellationTokenSource();
 		const onAbort = () => {
+			if (held) {
+				// Still waiting: its cancel frame goes out now, charged to both budgets (never refused).
+				budget.charge(1);
+				shared.charge(1);
+			}
 			cancel.cancel();
 			release();
 		};

@@ -7,7 +7,7 @@ import { suite, test } from 'node:test';
 import { AxisDaemonCallError } from '../../src/daemon/axisDaemonClient.js';
 import { AXIS_FILES_TEXT_BYTES, readFilesList, readFilesRead, readFilesStat } from '../../src/daemon/axisFilesReplies.js';
 import { AXIS_MODULE_IN_FLIGHT, AXIS_MODULE_PAIRS, createModuleSend } from '../../src/daemon/axisModuleSend.js';
-import { AXIS_MESSAGES_PER_CALL, AXIS_MODULE_MESSAGE_BURST, AXIS_MODULE_MESSAGES_PER_SECOND } from '../../src/daemon/axisRateBudget.js';
+import { AXIS_MODULE_MESSAGE_BURST, AXIS_MODULE_MESSAGES_PER_SECOND, AXIS_MODULES_MESSAGE_BURST, AXIS_MODULES_MESSAGES_PER_SECOND, AxisRateBudget, createModulesBudget } from '../../src/daemon/axisRateBudget.js';
 import { ensureNoDisposablesAreLeakedInTestSuite } from '../testing.js';
 import { FakeDaemonClient } from './axisDaemonFixtures.js';
 
@@ -138,8 +138,8 @@ suite('Axis module send (OS-14a)', () => {
 		c.dispose();
 	});
 
-	test('a module\'s message budget: a request/abort loop stops at 20 calls (40 messages) then 10 a second; another module is untouched', async () => {
-		assert.deepStrictEqual([AXIS_MESSAGES_PER_CALL, AXIS_MODULE_MESSAGES_PER_SECOND, AXIS_MODULE_MESSAGE_BURST], [2, 20, 40]);
+	test('a module\'s budget: one per request, one more per cancel (into debt); a request/abort loop sends 15, then about 7.5 a second; all modules share 20 a second', async () => {
+		assert.deepStrictEqual([AXIS_MODULE_MESSAGES_PER_SECOND, AXIS_MODULE_MESSAGE_BURST, AXIS_MODULES_MESSAGES_PER_SECOND, AXIS_MODULES_MESSAGE_BURST], [15, 30, 20, 40]);
 		const c = client();
 		let requests = 0;
 		(c as { request: unknown }).request = (_c: never, _m: string, _p: object, t: { onCancellationRequested(l: () => void): { dispose(): void } }) =>
@@ -148,34 +148,68 @@ suite('Axis module send (OS-14a)', () => {
 				const sub = t.onCancellationRequested(() => (sub.dispose(), reject(new AxisDaemonCallError('E_CANCELLED'))));
 			});
 		const clock = { t: 5_000 };
-		const looping = createModuleSend(c, ALL, { now: () => clock.t });
-		const other = createModuleSend(c, ALL, { now: () => clock.t });
-		const loop = async (n: number) => {
-			const codes: string[] = [];
+		const now = () => clock.t;
+		const shared = createModulesBudget(now);
+		const looping = createModuleSend(c, ALL, { now, shared });
+		const other = createModuleSend(c, ALL, { now, shared });
+		const loop = async (send: typeof looping, n: number) => {
+			const before = requests;
 			for (let i = 0; i < n; i++) {
 				const ctl = new AbortController();
-				const p = looping('axis.files/1', 'list', { target, path: '' }, ctl.signal);
+				const p = send('axis.files/1', 'list', { target, path: '' }, ctl.signal);
 				ctl.abort();
-				const r = await p;
-				codes.push(r.ok ? 'ok' : r.code);
+				await p;
 			}
-			return codes;
+			return requests - before;
 		};
-		const first = await loop(30);
-		assert.strictEqual(first.filter(x => x === 'E_CANCELLED').length, 20, 'the burst');
-		assert.ok(first.slice(20).every(x => x === 'E_BACKPRESSURE'));
-		assert.strictEqual(requests, 20, 'nothing sent past it');
-		const ctl = new AbortController();
-		const theirs = other('axis.files/1', 'list', { target, path: '' }, ctl.signal);
-		ctl.abort();
-		assert.deepStrictEqual(await theirs, { ok: false, code: 'E_CANCELLED' }, 'another module has its own budget');
-		clock.t -= 1_000;
-		assert.deepStrictEqual(await loop(1), ['E_BACKPRESSURE'], 'a clock going back refills nothing');
-		clock.t += 1_000 + 500;
-		const half = await loop(10);
-		assert.strictEqual(half.filter(x => x === 'E_CANCELLED').length, 5, 'half a second refills 10 messages: 5 calls');
-		clock.t += 60_000;
-		assert.strictEqual((await loop(25)).filter(x => x === 'E_CANCELLED').length, 20, 'refilled to the burst, not past it');
+		assert.strictEqual(await loop(looping, 30), 15, 'the burst: 30 messages, 15 requests with their cancels');
+		assert.strictEqual(await loop(other, 30), 5, 'the shared budget had 10 left: another module gets 5 calls, not its own 15');
+		clock.t += 1_000;
+		assert.strictEqual(await loop(looping, 30), 8, 'a second later: 15 tokens, 8 requests (the last cancel goes into debt)');
+		c.dispose();
+	});
+
+	test('the budget: a clock step back re-anchors (no credit, the normal refill after it); a cancel goes into debt, at most one burst', () => {
+		const clock = { t: 1_000 };
+		const b = new AxisRateBudget(10, 20, () => clock.t);
+		assert.ok(b.take(20) && !b.take(1));
+		clock.t -= 3_600_000;
+		assert.strictEqual(b.has(1), false, 'no credit for the step back');
+		clock.t += 500;
+		assert.ok(b.take(5) && !b.take(1), 'half a second after it: 5 tokens, not frozen for the hour');
+		b.charge(100);
+		clock.t += 2_000;
+		assert.strictEqual(b.has(1), false, 'debt is at most one burst: 20 owed, 20 refilled, none left');
+		clock.t += 100;
+		assert.ok(b.take(1));
+		assert.strictEqual(typeof new AxisRateBudget(1, 1).has(1), 'boolean', 'the default clock is the monotonic performance.now');
+	});
+
+	test('a call that settled before its abort is charged no cancel', async () => {
+		const c = client();
+		const releases: (() => void)[] = [];
+		(c as { request: unknown }).request = () => new Promise(resolve => releases.push(() => resolve({ entries: [] })));
+		const own = new AxisRateBudget(1000, 1000, () => 0);
+		const send = createModuleSend(c, ALL, { now: () => 0, shared: own });
+		for (let i = 0; i < 10; i++) {
+			const ctl = new AbortController();
+			const p = send('axis.files/1', 'list', { target, path: '' }, ctl.signal);
+			await Promise.resolve();
+			releases.shift()?.();
+			await p;
+			ctl.abort();
+		}
+		let sent = 0;
+		for (let i = 0; i < 40; i++) {
+			const p = send('axis.files/1', 'list', { target, path: '' }, signal());
+			await Promise.resolve();
+			if (releases.length > 0) {
+				sent++;
+			}
+			releases.shift()?.();
+			await p;
+		}
+		assert.strictEqual(sent, 20, 'the module had 30, the 10 settled calls took 10 and no cancel: 20 left');
 		c.dispose();
 	});
 
@@ -195,7 +229,7 @@ suite('Axis module send (OS-14a)', () => {
 		}
 		await Promise.all(first);
 		let sent = 0;
-		for (let round = 0; round < 5; round++) {
+		for (let round = 0; round < 10; round++) {
 			const batch = Array.from({ length: 4 }, go);
 			await Promise.resolve();
 			sent += releases.length;
@@ -204,7 +238,7 @@ suite('Axis module send (OS-14a)', () => {
 			}
 			await Promise.all(batch);
 		}
-		assert.strictEqual(sent, 16, 'the 30 refused calls took no tokens: 40 - 8 leaves 16 calls');
+		assert.strictEqual(sent, 26, 'the 30 refused calls took no tokens: 30 - 4 leaves 26 calls');
 		c.dispose();
 	});
 

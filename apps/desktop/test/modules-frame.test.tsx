@@ -96,6 +96,22 @@ test("the ports: every module switched on (until OS-4), commands namespaced in t
   fake.dispose();
 });
 
+test("the ports: a window's modules share one message budget (20 a second, a burst of 40), besides each module's own 30", async () => {
+  const second = sampleModule();
+  const reg = registerModules([sampleModule(), { ...second, manifest: { ...(second.manifest as Record<string, unknown>), id: "axis.second" } }]);
+  const fake = new AxisFakeDaemonClient({ ...DEMO_SCENARIO, "axis.files/1 list": { entries: [] } }, { contracts: ["axis.projects", "axis.files"] });
+  const ports = modulePorts(reg, fake, new CommandRegistry("other"), () => {}, () => {});
+  const go = (id: string) => ports.send("axis.files/1", "list", { target: { workspaceId: "ws_1" }, path: "" }, new AbortController().signal, id).then((r) => (r.ok ? "ok" : r.code));
+  const first: string[] = [];
+  for (let i = 0; i < 25; i++) first.push(await go("axis.sample"));
+  assert.deepEqual(first, new Array(25).fill("ok"));
+  const then: string[] = [];
+  for (let i = 0; i < 20; i++) then.push(await go("axis.second"));
+  assert.equal(then.filter((x) => x === "ok").length, 15, "the second module had only the shared budget's 15 left, not its own 30");
+  assert.ok(then.slice(15).every((x) => x === "E_BACKPRESSURE"));
+  fake.dispose();
+});
+
 test("the error boundary turns a throwing view into the failure sentence, and the module screen always wraps its view in it", () => {
   assert.deepEqual(Boundary.getDerivedStateFromError(), { broken: true });
   const b = new Boundary({ children: "view" });

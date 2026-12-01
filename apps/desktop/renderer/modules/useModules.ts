@@ -4,7 +4,7 @@
 // daemon only through the core's table (@axis/shell-core createModuleSend), intersected with its own manifest's pairs.
 
 import { useEffect, useMemo } from "react";
-import { cleanDisplayText, createModuleSend, type IAxisDaemonClient } from "@axis/shell-core";
+import { cleanDisplayText, createModuleSend, createModulesBudget, type IAxisDaemonClient } from "@axis/shell-core";
 import { ModuleHost, registerModules, type HostPorts, type ModuleEntry, type NavIcon, type Registration, type SendResult } from "@axis/shell-sdk";
 import type { CommandRegistry } from "@axis/ui";
 import type { ModuleRouteId, ModuleRouteTable } from "../frame/routes.js";
@@ -44,10 +44,12 @@ export function moduleNavItems(registration: Registration): readonly IModuleNavI
 
 /** The core's ports for the host: the daemon through the core's table, commands in the window's registry, the hash, and the switch. */
 export function modulePorts(registration: Registration, client: IAxisDaemonClient | undefined, commands: CommandRegistry, navigate: (path: string) => void, report: (code: string, index: number) => void): HostPorts {
+  // One message budget all of this window's modules share, besides each module's own (axisRateBudget.ts).
+  const shared = createModulesBudget();
   const sends = new Map(
     registration.modules.map(({ manifest }) => [
       manifest.id,
-      client === undefined ? undefined : createModuleSend(client, new Set(Object.entries(manifest.requires.contracts).flatMap(([c, methods]) => methods.map((m) => `${c} ${m}`)))),
+      client === undefined ? undefined : createModuleSend(client, new Set(Object.entries(manifest.requires.contracts).flatMap(([c, methods]) => methods.map((m) => `${c} ${m}`))), { shared }),
     ]),
   );
   return {

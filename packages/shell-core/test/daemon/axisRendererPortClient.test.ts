@@ -6,7 +6,6 @@
 import assert from 'node:assert';
 import { suite, test } from 'node:test';
 import { MAX_DEPTH, MAX_MESSAGE_BYTES, MAX_MESSAGE_NODES, MAX_STRING_BYTES, MAX_TIMEOUT_MS } from '@axis/protocol';
-import { AXIS_MESSAGES_PER_CALL, AXIS_PORT_MESSAGE_BURST, AXIS_PORT_MESSAGES_PER_SECOND } from '../../src/daemon/axisRateBudget.js';
 import { AXIS_FRAME_MAX_BYTES, AXIS_FRAME_MAX_DEPTH, AXIS_FRAME_MAX_NODES, AXIS_FRAME_MAX_STRING, AXIS_PORT_ANSWER_MARGIN_MS, AXIS_PORT_MAX_DROPPED, AXIS_PORT_MAX_PENDING, AxisPortError, AxisRendererPortClient, isFrame, parseAnswerFrame, parseWelcomeFrame, type IAxisRendererPort } from '../../src/daemon/axisRendererPortClient.js';
 
 const WELCOME = { type: 'welcome', protocolVersion: 1, contracts: [{ id: 'axis.projects', version: 1 }, { id: 'axis.files', version: 1 }], limits: { maxMessageBytes: 1_048_576, maxInFlight: 64, maxTimeoutMs: 30_000 } };
@@ -42,7 +41,7 @@ async function opened() {
 	const p = scriptedPort();
 	const timers = manualTimers();
 	const clock = { t: 1_000_000 };
-	const opening = AxisRendererPortClient.open(p.port, { contracts: CONTRACTS, timers, now: () => clock.t });
+	const opening = AxisRendererPortClient.open(p.port, { contracts: CONTRACTS, timers });
 	p.deliver(structuredClone(WELCOME));
 	return { ...p, timers, clock, client: await opening };
 }
@@ -249,9 +248,8 @@ suite('Axis renderer port client (OS-3.2b)', () => {
 	});
 
 	test('the daemon\'s one answer to a cancelled or timed-out call is expected: 100 cancels leave the connection open; a second answer counts', async () => {
-		const { client, deliver, closes, timers, clock } = await opened();
+		const { client, deliver, closes, timers } = await opened();
 		for (let i = 0; i < 100; i++) {
-			clock.t += 1000; // within the message budget: this test is about the expected answers
 			const ac = new AbortController();
 			const call = client.call('axis.projects', 'list', {}, { signal: ac.signal });
 			ac.abort();
@@ -354,52 +352,14 @@ suite('Axis renderer port client (OS-3.2b)', () => {
 		assert.strictEqual(closes(), 0);
 	});
 
-	test('the connection\'s message budget: two per call, 80 a second with a burst of 150; past it a call is busy with nothing sent', async () => {
-		const { client, sent, clock, deliver, closes } = await opened();
-		assert.deepStrictEqual([AXIS_MESSAGES_PER_CALL, AXIS_PORT_MESSAGES_PER_SECOND, AXIS_PORT_MESSAGE_BURST], [2, 80, 150]);
-		const start = sent.length;
-		const outcomes: string[] = [];
-		for (let i = 0; i < 80; i++) {
-			const ac = new AbortController();
-			const call = client.call('axis.projects', 'list', {}, { signal: ac.signal });
-			ac.abort();
-			const o = await code(call);
-			outcomes.push(o);
-			if (o === 'E_CANCELLED') {
-				deliver({ v: 1, id: `c${outcomes.length}`, ok: false, error: { code: 'E_CANCELLED' } }); // answered: only the budget binds
-			}
-		}
-		assert.strictEqual(outcomes.filter(o => o === 'E_CANCELLED').length, 75, 'the burst: 150 messages, 75 calls with their cancels');
-		assert.ok(outcomes.slice(75).every(o => o === 'E_BACKPRESSURE'));
-		assert.strictEqual(sent.length - start, 150, 'never more messages than the budget');
-		clock.t -= 60_000;
-		assert.strictEqual(await code(client.call('axis.projects', 'list', {})), 'E_BACKPRESSURE', 'a clock going back refills nothing');
-		clock.t += 60_000 + 25;
-		const one = client.call('axis.projects', 'list', {});
-		assert.strictEqual(sent.length - start, 151, '25 ms refill two tokens: one call');
-		assert.strictEqual(await code(client.call('axis.projects', 'list', {})), 'E_BACKPRESSURE');
-		deliver({ v: 1, id: 'c76', ok: true, result: {} });
-		await one;
-		clock.t += 10_000;
-		const many = Array.from({ length: 16 }, () => client.call('axis.projects', 'list', {}));
-		assert.strictEqual(sent.length - start, 167, 'refilled to the burst cap, not past it: 16 calls go');
-		for (let i = 77; i <= 92; i++) {
-			deliver({ v: 1, id: `c${i}`, ok: true, result: {} });
-		}
-		await Promise.all(many);
-		assert.strictEqual(closes(), 0);
-	});
-
 	test('cancelling the waiting calls takes the due answers past 64: none forgotten, none counted; each due id\'s timer is cleared by its answer or the close', async () => {
-		const { client, deliver, closes, timers, clock } = await opened();
+		const { client, deliver, closes, timers } = await opened();
 		for (let i = 0; i < 60; i++) {
-			clock.t += 1000;
 			const ac = new AbortController();
 			const call = client.call('axis.projects', 'list', {}, { signal: ac.signal });
 			ac.abort();
 			await call.catch(() => undefined);
 		}
-		clock.t += 10_000;
 		const acs = Array.from({ length: 16 }, () => new AbortController());
 		const calls = acs.map(ac => client.call('axis.projects', 'list', {}, { signal: ac.signal }));
 		for (const ac of acs) {
