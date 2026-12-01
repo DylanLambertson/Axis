@@ -21,6 +21,17 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
+/** The mutants of one shard (`--shard i/n` in `args`: every n-th mutant from the i-th, so each shard takes a part of every
+ * group of the list), or all of them without the option. Anything else after the root, or a shard outside 1..n, throws: a
+ * mistyped option must not run a different set and look like a full one. */
+export function shardOf(mutants, args) {
+  if (args.length === 0) return mutants;
+  const m = args.length === 2 && args[0] === "--shard" ? /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(args[1]) : null;
+  if (m === null || Number(m[1]) > Number(m[2])) throw new Error(`expected no option or --shard i/n with 1 <= i <= n, got: ${args.join(" ")}`);
+  const [i, n] = [Number(m[1]), Number(m[2])];
+  return mutants.filter((_, k) => k % n === i - 1);
+}
+
 /** Runs `mutants` and exits 0 only when every plain mutant is killed and every equivalent survives. */
 export function runMutants({ root, files, tests, mutants, timeoutMs = 300_000, nodeArgs = [] }) {
   for (const [k, list] of Object.entries(tests)) {

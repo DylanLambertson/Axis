@@ -4,12 +4,14 @@
 // Program's fail-closed checks and the scan (y), the compiler options (o), the identification walk (k), the two exact types
 // in their five places (e), the React elements (r), the realm first line (m) and the page line (p).
 //
-//   node scripts/mutation/module-typed.mjs "$PWD"
+//   node scripts/mutation/module-typed.mjs "$PWD"                 (every mutant)
+//   node scripts/mutation/module-typed.mjs "$PWD" --shard 2/3     (every third mutant from the second; CI runs the 3 shards
+//                                                                   as 3 jobs, each under its time limit)
 //
 // Each mutant edits one lint file, runs the tests that must catch it, and restores the file (scripts/mutation/run.mjs). The
 // fixtures name each branch; the C mutants run the attack corpus (module-typed-attacks-*.test.mjs) alone, which pins each
 // case's exact violations. Not part of the gate.
-import { runMutants } from "./run.mjs";
+import { runMutants, shardOf } from "./run.mjs";
 const root = process.argv[2];
 const L = `${root}/scripts/lint`;
 const F = {
@@ -283,4 +285,4 @@ const M = [
   ["e", "E70 a function returning a holder allowed", "if (sig !== undefined && kinds.holds(checker.getReturnTypeOfSignature(sig)) && !routeCallback(n)) return", "if (false) return"],
   ["e", "E70b a route callback's return refused", "kinds.holds(checker.getReturnTypeOfSignature(sig)) && !routeCallback(n)) return", "kinds.holds(checker.getReturnTypeOfSignature(sig))) return"],
 ];
-runMutants({ root, files: F, tests: T, mutants: M });
+runMutants({ root, files: F, tests: T, mutants: shardOf(M, process.argv.slice(3)) });
