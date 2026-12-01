@@ -7,7 +7,7 @@ export const TEXT = Object.freeze({
   notAvailable: "Files are not available on this system.",
   notConnected: "Not connected to the service.",
   unavailableNow: "Files are not available right now. Try again in a moment.",
-  busy: "Busy: another list or file is still loading. Try again in a moment.",
+  busy: "Busy right now. Try again in a moment.",
   gone: "That is not here any more.",
   unreadable: "This could not be read from the service.",
   sensitive: "Sensitive file: not shown.",

@@ -5,7 +5,7 @@
 // repository's own checkout) is not listed: the tree route opens a workspace by its id. A refused workspace list fails only
 // its project's row; a refused page or row offers "Try again".
 import { useEffect, useState } from "react";
-import type { ModuleContext } from "@axis/shell-sdk";
+import { DaemonError, type ModuleContext } from "@axis/shell-sdk";
 import { TEXT, failureText } from "./text.js";
 
 interface Project {
@@ -23,14 +23,33 @@ export interface PickRow {
 }
 export type PickState = { readonly kind: "loading" } | { readonly kind: "failed"; readonly text: string } | { readonly kind: "ready"; readonly rows: readonly PickRow[] };
 
+/** How many times, and how far apart, the start page asks again when it is told to slow down (Busy). */
+export const PICK_RETRIES = 10;
+export const PICK_RETRY_MS = 300;
+const realWait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** One call, asked again on Busy (the core's or the daemon's request to slow down) while the page still wants it. */
+async function paced<T>(ask: () => Promise<T>, live: () => boolean, wait: (ms: number) => Promise<void>): Promise<T> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await ask();
+    } catch (error) {
+      if (!(error instanceof DaemonError) || error.code !== "E_BACKPRESSURE" || tries >= PICK_RETRIES || !live()) throw error;
+      await wait(PICK_RETRY_MS);
+    }
+  }
+}
+
 /**
- * The start page's data: the projects, then each project's workspaces, one list at a time (the core lets a module have four
- * calls in flight). `live` says whether the page still wants the answer; a page that closed takes nothing.
+ * The start page's data: the projects, then each project's workspaces, one list at a time. A call told to slow down (Busy:
+ * the module's message budget, or the daemon at its limit) is asked again, PICK_RETRIES times PICK_RETRY_MS apart, so a long
+ * list of projects loads every row instead of a run of Busy rows. `live` says whether the page still wants the answer; a page
+ * that closed takes nothing.
  */
-export async function loadPick(ctx: Pick<ModuleContext, "daemon">, live: () => boolean = () => true): Promise<PickState | undefined> {
+export async function loadPick(ctx: Pick<ModuleContext, "daemon">, live: () => boolean = () => true, wait: (ms: number) => Promise<void> = realWait): Promise<PickState | undefined> {
   let projects: readonly Project[];
   try {
-    projects = (await ctx.daemon.request("axis.projects/1", "list", {})) as readonly Project[];
+    projects = (await paced(() => ctx.daemon.request("axis.projects/1", "list", {}), live, wait)) as readonly Project[];
   } catch (error) {
     return live() ? { kind: "failed", text: failureText(error) } : undefined;
   }
@@ -38,7 +57,7 @@ export async function loadPick(ctx: Pick<ModuleContext, "daemon">, live: () => b
   for (const project of projects) {
     if (!live()) return undefined;
     try {
-      const all = (await ctx.daemon.request("axis.worktrees/1", "list", { projectId: project.id })) as readonly Workspace[];
+      const all = (await paced(() => ctx.daemon.request("axis.worktrees/1", "list", { projectId: project.id }), live, wait)) as readonly Workspace[];
       rows.push({ project, workspaces: all.flatMap((w) => (typeof w.id === "string" ? [{ id: w.id, branch: w.branch }] : [])) });
     } catch (error) {
       rows.push({ project, workspaces: { failed: failureText(error) } });

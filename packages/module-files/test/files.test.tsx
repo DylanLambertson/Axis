@@ -9,7 +9,7 @@ import { DaemonError, ModuleError, readManifest } from "@axis/shell-sdk";
 import { manifest } from "../src/manifest.js";
 import { TEXT, failureText, sizeText } from "../src/text.js";
 import { TreeBody, actionOf, announcementOf, childPath, shownOf, type Entry, type Listing, type Shown } from "../src/tree.js";
-import { PickBody, loadPick } from "../src/pick.js";
+import { PICK_RETRIES, PICK_RETRY_MS, PickBody, loadPick } from "../src/pick.js";
 import type { TreeState } from "../src/treeState.js";
 import { activate } from "../src/module-files.js";
 import { propValues, render, text, walk } from "./render.js";
@@ -185,7 +185,8 @@ test("the start page's data: a workspace with no id is not listed; one refused l
       },
     },
   };
-  assert.deepEqual(await loadPick(ctx), {
+  const noWait = async () => undefined;
+  assert.deepEqual(await loadPick(ctx, () => true, noWait), {
     kind: "ready",
     rows: [
       { project: { id: "p1", name: "one" }, workspaces: [{ id: "w1", branch: "fix" }] },
@@ -193,11 +194,12 @@ test("the start page's data: a workspace with no id is not listed; one refused l
       { project: { id: "p3", name: "three" }, workspaces: [{ id: "w3", branch: null }] },
     ],
   });
-  assert.deepEqual(sent.slice(1), [["axis.worktrees/1", "list", { projectId: "p1" }], ["axis.worktrees/1", "list", { projectId: "p2" }], ["axis.worktrees/1", "list", { projectId: "p3" }]]);
+  const p2 = ["axis.worktrees/1", "list", { projectId: "p2" }];
+  assert.deepEqual(sent.slice(1), [["axis.worktrees/1", "list", { projectId: "p1" }], ...new Array(1 + PICK_RETRIES).fill(p2), ["axis.worktrees/1", "list", { projectId: "p3" }]], "a Busy row is asked again PICK_RETRIES times before it says Busy");
   replies["axis.projects/1 list"] = new DaemonError("E_UNAVAILABLE");
-  assert.deepEqual(await loadPick(ctx), { kind: "failed", text: TEXT.unavailableNow });
+  assert.deepEqual(await loadPick(ctx, () => true, noWait), { kind: "failed", text: TEXT.unavailableNow });
   replies["axis.projects/1 list"] = new DaemonError("unavailable");
-  assert.deepEqual(await loadPick(ctx), { kind: "failed", text: TEXT.notConnected });
+  assert.deepEqual(await loadPick(ctx, () => true, noWait), { kind: "failed", text: TEXT.notConnected });
   replies["axis.projects/1 list"] = [{ id: "p1", name: "one" }];
   assert.equal(await loadPick(ctx, () => false), undefined, "a page that closed takes nothing");
   replies["axis.projects/1 list"] = [];
@@ -262,4 +264,27 @@ test("the status line says one closed sentence for the page's state", () => {
   assert.equal(announcementOf(r, { kind: "notShown", size: 2048 }), "Not shown here (2 KB)");
   assert.equal(announcementOf(r, { kind: "failed", text: TEXT.gone }), TEXT.gone);
   assert.equal(failureText(new DaemonError("E_INVALID_ARGUMENT")), TEXT.notOpenable, "refused here: worded as what is true");
+});
+
+test("the start page asks a Busy call again, PICK_RETRY_MS apart, so a long list loads every row; a closed page stops asking", async () => {
+  let busyLeft = 2;
+  const waits: number[] = [];
+  const ctx = {
+    daemon: {
+      request: async (contract: string, _method: string, params: object) => {
+        if (contract === "axis.projects/1") return Array.from({ length: 50 }, (_, i) => ({ id: `p${i}`, name: `n${i}` }));
+        if ((params as { projectId: string }).projectId === "p20" && busyLeft-- > 0) throw new DaemonError("E_BACKPRESSURE");
+        return [{ id: `w-${(params as { projectId: string }).projectId}`, branch: "main" }];
+      },
+    },
+  };
+  const got = await loadPick(ctx, () => true, async (ms) => void waits.push(ms));
+  assert.equal(got?.kind, "ready");
+  assert.equal(got?.kind === "ready" ? got.rows.filter((r) => Array.isArray(r.workspaces)).length : 0, 50, "every row loaded");
+  assert.deepEqual(waits, [PICK_RETRY_MS, PICK_RETRY_MS]);
+  let open = true;
+  busyLeft = 5;
+  const closing = loadPick(ctx, () => open, async () => void (open = false));
+  assert.equal(await closing, undefined, "a page closed while waiting takes nothing and asks no more");
+  assert.equal(failureText(new DaemonError("E_CANCELLED")), TEXT.unreadable, "a cancelled call is never shown, and maps to the closed fallback");
 });
