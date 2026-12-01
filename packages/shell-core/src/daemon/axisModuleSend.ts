@@ -126,12 +126,11 @@ export function createModuleSend(client: IAxisDaemonClient, declared: ReadonlySe
 			}
 		};
 		const cancel = new CancellationTokenSource();
+		// The listener goes in the same `finally` that settles the call, so an abort here is always of a call still waiting:
+		// its cancel frame goes out now, charged to both budgets (never refused).
 		const onAbort = () => {
-			if (held) {
-				// Still waiting: its cancel frame goes out now, charged to both budgets (never refused).
-				budget.charge(1);
-				shared.charge(1);
-			}
+			budget.charge(1);
+			shared.charge(1);
 			cancel.cancel();
 			release();
 		};

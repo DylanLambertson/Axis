@@ -278,13 +278,22 @@ test("the start page asks a Busy call again, PICK_RETRY_MS apart, so a long list
       },
     },
   };
-  const got = await loadPick(ctx, () => true, async (ms) => void waits.push(ms));
+  let asked = 0;
+  const counted = { daemon: { request: (c: string, m: string, p: object) => (asked++, ctx.daemon.request(c, m, p)) } };
+  const got = await loadPick(counted, () => true, async (ms) => void waits.push(ms));
   assert.equal(got?.kind, "ready");
   assert.equal(got?.kind === "ready" ? got.rows.filter((r) => Array.isArray(r.workspaces)).length : 0, 50, "every row loaded");
   assert.deepEqual(waits, [PICK_RETRY_MS, PICK_RETRY_MS]);
+  assert.equal(asked, 1 + 50 + 2, "the two Busy answers were asked again, nothing else");
   let open = true;
   busyLeft = 5;
-  const closing = loadPick(ctx, () => open, async () => void (open = false));
-  assert.equal(await closing, undefined, "a page closed while waiting takes nothing and asks no more");
+  asked = 0;
+  const closing = loadPick(counted, () => open, async () => void (open = false));
+  assert.equal(await closing, undefined, "a page closed while waiting takes nothing");
+  assert.equal(asked, 1 + 21, "and asks nothing after it closed");
+  const refused = { daemon: { request: async () => ((asked++), Promise.reject(new DaemonError("E_NOT_FOUND"))) } };
+  asked = 0;
+  assert.deepEqual(await loadPick(refused, () => true, async () => undefined), { kind: "failed", text: TEXT.gone });
+  assert.equal(asked, 1, "a refusal that is not Busy is never asked again");
   assert.equal(failureText(new DaemonError("E_CANCELLED")), TEXT.unreadable, "a cancelled call is never shown, and maps to the closed fallback");
 });

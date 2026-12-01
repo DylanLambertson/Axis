@@ -36,6 +36,7 @@ async function paced<T>(ask: () => Promise<T>, live: () => boolean, wait: (ms: n
     } catch (error) {
       if (!(error instanceof DaemonError) || error.code !== "E_BACKPRESSURE" || tries >= PICK_RETRIES || !live()) throw error;
       await wait(PICK_RETRY_MS);
+      if (!live()) throw error; // closed while it waited: ask nothing more
     }
   }
 }

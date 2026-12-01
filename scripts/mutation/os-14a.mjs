@@ -14,7 +14,7 @@ const C = `${root}/packages/shell-core/dist`;
 const A = `${root}/apps/desktop/dist/tsc`;
 const F = {
   s: `${C}/src/daemon/axisModuleSend.js`,
-  q: `${C}/src/daemon/axisRateBudget.js`,
+  rb: `${C}/src/daemon/axisRateBudget.js`,
   w: `${C}/src/workspaces/axisSnapshotLoader.js`,
   f: `${C}/src/daemon/axisFilesReplies.js`,
   r: `${A}/renderer/frame/routes.js`,
@@ -32,7 +32,7 @@ F.sr = `${root}/packages/shell-sdk/dist/src/reader.js`;
 F.si = `${root}/packages/shell-sdk/dist/src/ids.js`;
 const SDK = ["bounds", "call-signal", "context", "failure", "intents", "limits", "lifecycle", "reader", "registry"].map((n) => `${root}/packages/shell-sdk/dist/test/${n}.test.js`);
 const T = {
-  q: [`${C}/test/daemon/axisModuleSend.test.js`],
+  rb: [`${C}/test/daemon/axisModuleSend.test.js`],
   w: [`${C}/test/workspaces/axisSnapshotLoader.test.js`],
   sd: SDK, sr: SDK, si: SDK,
   s: [`${C}/test/daemon/axisModuleSend.test.js`, `${A}/test/modules-frame.test.js`],
@@ -95,19 +95,18 @@ const M = [
   ["s", "S35 no shared message budget", "if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.has(1) || !shared.has(1)) {", "if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.has(1)) {"],
   ["s", "S36 a request spends nothing", "        budget.take(1);\n        shared.take(1);\n", ""],
   ["s", "S37 a cancel charges nothing", "                budget.charge(1);\n                shared.charge(1);\n", ""],
-  ["s", "S38 a settled call charged a cancel", "            if (held) {\n                // Still waiting", "            if (true) {\n                // Still waiting"],
   ["s", "S34 the budget spent on a call the cap refuses", "        if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.has(1) || !shared.has(1)) {\n            return { ok: false, code: 'E_BACKPRESSURE' };\n        }\n        budget.take(1);", "        budget.take(1);\n        if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.has(0) || !shared.has(1)) {\n            return { ok: false, code: 'E_BACKPRESSURE' };\n        }"],
   ["s", "S31 the slot held after an abort", "            cancel.cancel();\n            release();\n", "            cancel.cancel();\n"],
   ["s", "S32 the slot freed twice", "            if (held) {\n                held = false;", "            if (true) {\n                held = false;"],
   ["s", "S33 the slot freed before the cancel ran", "            cancel.cancel();\n            release();\n", "            release();\n            cancel.cancel();\n"],
   ["u", "U10 each module its own shared budget", "methods.map((m) => `${c} ${m}`))), { shared }),", "methods.map((m) => `${c} ${m}`))), {}),"],
-  ["q", "Q1 a step back credited", "        if (t > this.#last) {", "        if (t !== this.#last) {"],
-  ["q", "Q2 a step back freezes the budget", "        this.#last = t; // a step back re-anchors: no credit for it", "        if (t > this.#last) this.#last = t;"],
-  ["q", "Q3 a refill past the burst", "this.#tokens = Math.min(this.burst, this.#tokens + ((t - this.#last) * this.perSecond) / 1000);", "this.#tokens = this.#tokens + ((t - this.#last) * this.perSecond) / 1000;"],
-  ["q", "Q4 fits with too few tokens", "        return this.#tokens >= n;", "        return this.#tokens >= 0;"],
-  ["q", "Q5 a take spends nothing", "        this.#tokens -= n;\n", ""],
-  ["q", "Q6 unbounded debt", "this.#tokens = Math.max(-this.burst, this.#tokens - n);", "this.#tokens = this.#tokens - n;"],
-  ["q", "Q7 a cancel never charged", "this.#tokens = Math.max(-this.burst, this.#tokens - n);", "void n;"],
+  ["rb", "Q1 a step back credited", "        if (t > this.#last) {", "        if (t !== this.#last) {"],
+  ["rb", "Q2 a step back freezes the budget", "        this.#last = t; // a step back re-anchors: no credit for it", "        if (t > this.#last) this.#last = t;"],
+  ["rb", "Q3 a refill past the burst", "this.#tokens = Math.min(this.burst, this.#tokens + ((t - this.#last) * this.perSecond) / 1000);", "this.#tokens = this.#tokens + ((t - this.#last) * this.perSecond) / 1000;"],
+  ["rb", "Q4 fits with too few tokens", "        return this.#tokens >= n;", "        return this.#tokens >= 0;"],
+  ["rb", "Q5 a take spends nothing", "        this.#tokens -= n;\n", ""],
+  ["rb", "Q6 unbounded debt", "this.#tokens = Math.max(-this.burst, this.#tokens - n);", "this.#tokens = this.#tokens - n;"],
+  ["rb", "Q7 a cancel never charged", "this.#tokens = Math.max(-this.burst, this.#tokens - n);", "void n;"],
   ["w", "W1 the poll not paced", "            if (i > 0 && i % POLL_GROUP === 0) {\n                await this.pace(POLL_PAUSE_MS);\n            }\n            worktrees", "            worktrees"],
   ["u", "U9 no client is the daemon's unavailable", '{ ok: false, code: "unavailable" }) : send(contract, method, params, signal);', '{ ok: false, code: "E_UNAVAILABLE" }) : send(contract, method, params, signal);'],
 ];

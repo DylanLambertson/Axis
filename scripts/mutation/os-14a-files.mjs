@@ -101,6 +101,7 @@ const M = [
   ["pk", "P31 a retry on any error", 'if (!(error instanceof DaemonError) || error.code !== "E_BACKPRESSURE" || tries', 'if (!(error instanceof DaemonError) || tries'],
   ["pk", "P32 a closed page keeps asking", '|| tries >= PICK_RETRIES || !live())', '|| tries >= PICK_RETRIES)'],
   ["pk", "P33 no wait between retries", "            await wait(PICK_RETRY_MS);\n", ""],
+  ["pk", "P34 a page closed during the wait asks again", "            if (!live())\n                throw error; // closed while it waited: ask nothing more\n", ""],
   ["t", "T30 the daemon's unavailable as not connected", '    if (code === "E_UNAVAILABLE")\n        return TEXT.unavailableNow;\n', ""],
   ["t", "T31 this side's unavailable as the neutral sentence", '    if (code === "unavailable")\n        return TEXT.notConnected;\n', ""],
 ];

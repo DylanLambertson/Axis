@@ -142,7 +142,7 @@ const M = [
   ["h", "H33 the module's signal not linked", "callSignal(ctx.abort.signal, opts.signal)", "callSignal(ctx.abort.signal, undefined)"],
   ["cg", "G1 any prototype accepted", "        if (proto !== PLAIN && proto !== null)\n            return { ok: false };\n", ""],
   ["cg", "G2 keys besides signal accepted", '        if (keys.some((k) => k !== "signal"))\n            return { ok: false };\n', ""],
-  ["cg", "G3 no brand check", "return signalState(signal) === undefined ? { ok: false } : ", "return false ? { ok: false } : "],
+  ["cg", "G3 no brand check", "return signalState(signal) === undefined ? { ok: false } : ", "return false ? { ok: false } : ", "host.ts passes the signal to AbortSignal.any in a try that refuses E_INVALID_ARGUMENT, and AbortSignal.any refuses whatever the intrinsic getter's brand check refuses, so a look-alike ends E_INVALID_ARGUMENT, nothing sent, either way; the brand check stays so the options are refused before the call's own signal is made"],
   ["cg", "G4 the context's signal dropped", "ANY(own === undefined ? [context] : [context, own])", "ANY(own === undefined ? [context] : [own])"],
 ];
 runMutants({ root, files: F, tests: T, mutants: M });
