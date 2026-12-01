@@ -59,7 +59,7 @@ const M = [
   ["y", "remove's line cut at 80", "(WIDE_LINE.has(action) ? NATIVE_SUMMARY_MAX : undefined)", "undefined"],
   ["k", "a running discard refused only after the spend", "if (needs === \"FINALISED\" && deps.discardBusy?.(ws.id) === true)", "if (false)"],
   ["q", "a path that exists taken as removed", "if (!absent)\n        return false;", ""],
-  ["q", "a worktree git still lists taken as removed", "return !listed.some((w) => path.resolve(w.path) === target);", "return true;"],
+  ["q", "a worktree git still lists taken as removed", "return !listed.some((w) =>", "return true || !listed.some((w) =>"],
   ["v", "recovery erasing without the proof", "if (!(await deps.gitRemovalDone(now))) {", "if (false) {"],
   ["v", "one failing workspace stopping recovery", "failed.push(ws.id);", "throw new Error(\"recovery stopped\");"],
   ["v", "recovery not re-reading the state under the mutex", "if (now?.state !== \"REMOVING\")\n                    return;", ""],
