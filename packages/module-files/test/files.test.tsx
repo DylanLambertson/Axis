@@ -291,6 +291,17 @@ test("the start page asks a Busy call again, PICK_RETRY_MS apart, so a long list
   const closing = loadPick(counted, () => open, async () => void (open = false));
   assert.equal(await closing, undefined, "a page closed while waiting takes nothing");
   assert.equal(asked, 1 + 21, "and asks nothing after it closed");
+  const waitsBefore = waits.length;
+  open = true;
+  const closesFirst = { daemon: { request: async (c: string, m: string, p: object) => {
+    if ((p as { projectId?: string }).projectId === "p3") {
+      open = false;
+      throw new DaemonError("E_BACKPRESSURE");
+    }
+    return ctx.daemon.request(c, m, p);
+  } } };
+  assert.equal(await loadPick(closesFirst, () => open, async (ms) => void waits.push(ms)), undefined);
+  assert.equal(waits.length, waitsBefore, "a page that closed before its Busy answer does not even wait");
   const refused = { daemon: { request: async () => ((asked++), Promise.reject(new DaemonError("E_NOT_FOUND"))) } };
   asked = 0;
   assert.deepEqual(await loadPick(refused, () => true, async () => undefined), { kind: "failed", text: TEXT.gone });

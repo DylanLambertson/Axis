@@ -94,7 +94,7 @@ const M = [
   ["s", "S30 no module message budget", "if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.has(1) || !shared.has(1)) {", "if (inFlight >= AXIS_MODULE_IN_FLIGHT || !shared.has(1)) {"],
   ["s", "S35 no shared message budget", "if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.has(1) || !shared.has(1)) {", "if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.has(1)) {"],
   ["s", "S36 a request spends nothing", "        budget.take(1);\n        shared.take(1);\n", ""],
-  ["s", "S37 a cancel charges nothing", "                budget.charge(1);\n                shared.charge(1);\n", ""],
+  ["s", "S37 a cancel charges nothing", "            budget.charge(1);\n            shared.charge(1);\n", ""],
   ["s", "S34 the budget spent on a call the cap refuses", "        if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.has(1) || !shared.has(1)) {\n            return { ok: false, code: 'E_BACKPRESSURE' };\n        }\n        budget.take(1);", "        budget.take(1);\n        if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.has(0) || !shared.has(1)) {\n            return { ok: false, code: 'E_BACKPRESSURE' };\n        }"],
   ["s", "S31 the slot held after an abort", "            cancel.cancel();\n            release();\n", "            cancel.cancel();\n"],
   ["s", "S32 the slot freed twice", "            if (held) {\n                held = false;", "            if (true) {\n                held = false;"],

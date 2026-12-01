@@ -182,6 +182,8 @@ suite('Axis module send (OS-14a)', () => {
 		assert.strictEqual(b.has(1), false, 'debt is at most one burst: 20 owed, 20 refilled, none left');
 		clock.t += 100;
 		assert.ok(b.take(1));
+		clock.t += 60_000;
+		assert.ok(b.take(20) && !b.take(1), 'a long idle refills to the burst, not past it');
 		assert.strictEqual(typeof new AxisRateBudget(1, 1).has(1), 'boolean', 'the default clock is the monotonic performance.now');
 	});
 
