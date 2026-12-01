@@ -165,6 +165,13 @@ test("remove's dialog line: the backups' count first and whole, the line within 
     assert.ok(s.length <= NATIVE_SUMMARY_MAX, String(s.length));
     assert.ok(s.endsWith("…"), "the cut is at the end of the branch part");
   }
+  // The room is used to the last unit: a long rest fills the summary exactly (a room two short would show here).
+  const { REMOVE_LINE_MAX } = await import("../src/worktrees/hooks.js");
+  assert.equal(REMOVE_LINE_MAX, NATIVE_SUMMARY_MAX - `${action}: `.length);
+  assert.equal(removeLine(count, "x".repeat(500)).length, REMOVE_LINE_MAX);
+  assert.equal(nativeSummary(action, "workspace:x", removeLine(count, "x".repeat(500)), detailWidth(action)).length, NATIVE_SUMMARY_MAX);
+  const fits = "x".repeat(REMOVE_LINE_MAX - count.length - 1);
+  assert.equal(removeLine(count, fits), `${count} ${fits}`, "a rest that fits exactly is shown whole, uncut");
   // Every other method keeps the 80-unit detail.
   assert.equal(detailWidth("axis.worktrees/1.finalise"), undefined);
 });
@@ -178,6 +185,8 @@ test("remove's line keeps the count whatever the branch part holds: an unsafe ch
   for (const [name, rest] of [
     ["zero-width joiner", "axis/a\u200db"], ["right-to-left override", "axis/a\u202eb"], ["a control character", "axis/a\u0007b"],
     ["a lone surrogate", "axis/\ud800x"], ["a byte-order mark inside", "axis/a\ufeffb"],
+    ["a variation selector", "axis/a\ufe0fb"], ["a supplementary variation selector", "axis/a\u{e0100}b"], ["the combining grapheme joiner", "axis/a\u034fb"],
+    ["a Hangul filler", "axis/a\u3164b"], ["a noncharacter", "axis/a\ufdd0b"], ["a plane-end noncharacter", "axis/a\u{1fffe}b"],
   ] as const) {
     assert.equal(show(rest), `${action}: ${count}`, `${name}: the count kept, the branch part dropped`);
   }

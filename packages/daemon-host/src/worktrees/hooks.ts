@@ -42,8 +42,12 @@ export const backupsLine = (backups: number, bytes: number): string => `${backup
 /** The room the native summary leaves remove's line after its action prefix (`axis.worktrees/1.remove: `, 192 in all). */
 export const REMOVE_LINE_MAX = 192 - "axis.worktrees/1.remove: ".length;
 
-/** What the native summary refuses anywhere in its detail (and would then replace the WHOLE line with the bare target). */
-const UNSAFE_REST = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+/**
+ * What remove's line drops the branch part for: what the native summary refuses anywhere in its detail (and would then
+ * replace the WHOLE line with the bare target), and what it would show but no one can see or tell apart: a default
+ * ignorable code point (a variation selector, the combining grapheme joiner, a Hangul filler) or a noncharacter.
+ */
+const UNSAFE_REST = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029\p{Default_Ignorable_Code_Point}\p{Noncharacter_Code_Point}]/u;
 
 /**
  * remove's line: the count whole and first (daemon-made digits and fixed words), then the rest, judged ALONE: a rest with any
