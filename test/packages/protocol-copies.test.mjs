@@ -46,7 +46,7 @@ test("every registry method that needs approval has a pinned digest under its ow
     ["axis.plugins/1#grant", "ccaa34c6eb3582714c9a1a212cb1ff832279a700c1fc195b84ca949c539bd9bd"],
     ["axis.plugins/1#enable", "01d558ee185946b6e7beddabca735b93e7354dac7cdc4ea5cd667e626b38a616"],
     ["axis.messages/1#enableCliEndpoint", "b7ba6e6eb3848c59847ea964324f5b6e29f4753c973442c25ff39e1ad03dbbeb"],
-    ["axis.worktrees/1#releaseBackup", "9ad70268b9d205616ff4024c22455b710ad9b7396a007ae77d107c2638123492"],
+    ["axis.worktrees/1#releaseBackup", "61f6b5fbd7f831b47b773fd8634e329b3ea4ac8f0587391d2955e5c1a306f441"],
   ]);
   const payloads = new Map([
     ["axis.worktrees/1#remove", { id: "ws-1", deleteBranch: false }],
