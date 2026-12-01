@@ -3,7 +3,9 @@
 // may use fakes), in which the daemon is reachable only as `<x>.daemon.request(<literal>, <literal>, ...)`. The syntax rules
 // of module-rules.mjs stay the first line. The rule allows the SMALLEST CAPABILITY (module-typed-exact.mjs): a value that
 // holds the daemon is ModuleContext or Pick<ModuleContext, "daemon">, by symbol, in five places; any other place, and any
-// declaration whose type holds the daemon by structure (module-typed-kinds.mjs), is refused.
+// declaration whose type holds the daemon by structure (module-typed-kinds.mjs), is refused. A JSX element that carries the
+// context stays a returned value or a JSX child and is never read back (module-typed-react.mjs), and a module writes to,
+// aliases and reflects on only what it owns (module-typed-realm.mjs, a first line until the renderer freezes its intrinsics).
 //
 // Fail closed, before any rule runs, the package is refused on: any diagnostic (config, options, global, syntactic,
 // semantic); a ModuleContext in the SDK that is missing or has no daemon with a request; a source file missing from the
@@ -25,6 +27,8 @@ import ts from "typescript6";
 import { typeKinds } from "./module-typed-kinds.mjs";
 import { exactRule } from "./module-typed-exact.mjs";
 import { fixedOptions, packageOptionViolations } from "./module-typed-options.mjs";
+import { reactRule } from "./module-typed-react.mjs";
+import { realmRule } from "./module-typed-realm.mjs";
 
 const SDK_SRC = "packages/shell-sdk/src";
 const DIRECTIVE = /@ts-(ignore|expect-error|nocheck)\b/;
@@ -115,7 +119,9 @@ export function checkModuleTyped(base, pkg, overlay = new Map()) {
   const entry = files.find((sf) => sf.fileName === join(base, "packages", pkg, "src", `${pkg}.ts`));
   checkActivate(checker, kinds, entry, rel, out);
   const rule = exactRule(checker, program, kinds, ctxDecl, { srcDir, reactDir: join(base, "node_modules", "@types", "react") + sep });
-  for (const sf of files) out.push(...scanFile(sf, rel(sf.fileName), checker, kinds, rule));
+  const react = reactRule(checker, kinds, rule, files);
+  const realm = realmRule(checker, kinds, rule);
+  for (const sf of files) out.push(...scanFile(sf, rel(sf.fileName), checker, kinds, rule, react, realm));
   return [...new Set(out)];
 }
 
@@ -142,7 +148,7 @@ function isNameOnly(n) {
 /** The value expressions a holder is looked for in. */
 const isValue = (n) => (ts.isIdentifier(n) ? !isNameOnly(n) : ts.isExpression(n) && !ts.isOmittedExpression(n) && n.kind !== ts.SyntaxKind.SuperKeyword);
 
-function scanFile(sf, file, checker, kinds, rule) {
+function scanFile(sf, file, checker, kinds, rule, react, realm) {
   const out = [];
   const flag = (n, what) => out.push(`${file}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}: ${what}`);
   for (const m of sf.getFullText().matchAll(new RegExp(DIRECTIVE, "g"))) out.push(`${file}:${sf.getLineAndCharacterOfPosition(m.index).line + 1}: a @ts-${m[1]} directive`);
@@ -153,9 +159,10 @@ function scanFile(sf, file, checker, kinds, rule) {
   /** A cast's operand that says nothing of what it holds: unknown, any, object, {} or the Object interface. */
   const opaque = (t) => (t.flags & (ts.TypeFlags.Unknown | ts.TypeFlags.Any | ts.TypeFlags.NonPrimitive)) !== 0 || ((t.flags & ts.TypeFlags.Object) !== 0 && checker.getPropertiesOfType(t).length === 0 && t.getCallSignatures().length === 0 && t.getConstructSignatures().length === 0 && checker.getIndexInfosOfType(t).length === 0) || (t.getSymbol()?.name === "Object" && kinds.inLib(t.getSymbol().declarations[0]));
   const seen = new Set();
+  // Each check reports its own reason once per node (several checks may refuse the same node).
   const once = (n, why) => {
-    if (why === undefined || seen.has(n)) return;
-    seen.add(n);
+    if (why === undefined || seen.has(`${n.pos}:${n.end}:${why}`)) return;
+    seen.add(`${n.pos}:${n.end}:${why}`);
     flag(n, why);
   };
   const visit = (n) => {
@@ -171,6 +178,9 @@ function scanFile(sf, file, checker, kinds, rule) {
       else if (opaque(typeOf(n.expression)) && kinds.callable(typeOf(n))) flag(n, "a cast from unknown, any, object or {} to a type with a function or a request or daemon member");
     }
     once(n, rule.declaration(n));
+    once(n, react.readAt(n));
+    once(n, realm.realmAt(n));
+    if (react.isElement(n) && react.carries(n)) once(n, react.elementAt(n));
     if (isValue(n)) {
       const t = typeOf(n);
       if (rule.isDaemon(t)) once(n, rule.requestReceiver(n) ? undefined : "the daemon used other than as <x>.daemon.request(<literal>, <literal>, ...)");

@@ -37,7 +37,7 @@ test("the nearest refused form next to each: a third type, a library generic, a 
     "n-own-daemon-like.ts": [`1: ${TYPE}`],
     "n-closure-assign.ts": [`5: ${PLACE} (ExpressionStatement)`, `5: ${PLACE} (BinaryExpression)`],
     "n-closure-arg.ts": [`6: ${ARG}`],
-    "n-closure-return.ts": [`3: ${RET}`, `3: ${PLACE} (ArrowFunction)`],
+    "n-closure-return.ts": [`3: ${RET}`, `3: ${OTHER}`, `3: ${PLACE} (ArrowFunction)`],
     "n-closure-push.ts": [`3: ${ARG}`],
     "n-this-deps.ts": [`3: ${TYPE}`, `4: ${RET}`, `6: ${ELEMENT}`, `6: ${OTHER}`],
     "n-deps-member.ts": [`3: ${PARAM}`, `4: ${ELEMENT}`, `4: ${OTHER}`],
@@ -64,6 +64,7 @@ test("the nearest refused form next to each: a third type, a library generic, a 
     "n-react-props.ts": [`3: ${RET}`, `3: ${PARAM}`, `4: ${OTHER}`, `6: ${RET}`, `6: ${OTHER}`, `6: ${PROP}`],
     "n-own-create-typed.ts": [`6: ${OTHER}`, `6: ${PROP}`],
     "n-other-hooks.ts": [`3: ${OTHER}`, `3: ${ELEMENT}`],
+    "n-uncalled-member.ts": [`3: ${MEMBER}`],
     "n-reference.ts": ["1: a triple-slash reference directive"],
   });
 });
@@ -73,10 +74,12 @@ test("an SDK member call is allowed only when its result does not hold the daemo
   const index = join(REPO, "packages/shell-sdk/src/index.ts");
   const text = readFileSync(host, "utf8");
   assert.ok(text.includes(SDK_HOLDER.from));
-  const sdk = new Map([[host, text.replace(SDK_HOLDER.from, SDK_HOLDER.to)], [index, readFileSync(index, "utf8") + SDK_HOLDER.index]]);
+  assert.ok(text.includes(SDK_HOLDER.daemonFrom));
+  const sdk = new Map([[host, text.replace(SDK_HOLDER.from, SDK_HOLDER.to).replace(SDK_HOLDER.daemonFrom, SDK_HOLDER.daemonTo)], [index, readFileSync(index, "utf8") + SDK_HOLDER.index]]);
   assert.deepEqual(runSet(SDK_HOLDER.files, {}, sdk), {
     "s-self.ts": [`2: ${MEMBER}`],
     "s-id.ts": [],
+    "s-other.ts": [`2: ${DAEMON}`],
     "s-helper.ts": [`3: ${OTHER}`, `3: ${ARG}`],
   });
 });

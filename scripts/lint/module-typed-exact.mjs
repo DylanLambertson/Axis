@@ -65,7 +65,9 @@ export function exactRule(checker, program, kinds, ctxDecl, dirs) {
   const fileOf = (d) => (d === undefined ? undefined : d.getSourceFile?.());
   const ownDecl = (d) => fileOf(d)?.fileName.startsWith(srcDir) === true;
   const inCtx = (d) => d !== undefined && within(d, ctxDecl);
-  const reactDecl = (d) => fileOf(d)?.fileName.startsWith(reactDir) === true && program.isSourceFileFromExternalLibrary(fileOf(d));
+  // React's own declarations, by folder (TypeScript marks every file under node_modules as an external library, however it
+  // is imported, so the folder says all).
+  const reactDecl = (d) => fileOf(d)?.fileName.startsWith(reactDir) === true;
   const declOf = (e) => {
     const at = checker.getSymbolAtLocation(e);
     const s = at !== undefined && (at.flags & ts.SymbolFlags.Alias) !== 0 ? checker.getAliasedSymbol(at) : at;
@@ -103,7 +105,7 @@ export function exactRule(checker, program, kinds, ctxDecl, dirs) {
   };
   const requestReceiver = (o) => {
     const up = o.parent;
-    return ts.isPropertyAccessExpression(up) && up.expression === o && up.name.text === "request" && inCtx(declOf(up.name)) && ts.isCallExpression(up.parent) && up.parent.expression === up && lit(up.parent.arguments[0]) && lit(up.parent.arguments[1]);
+    return ts.isPropertyAccessExpression(up) && up.expression === o && up.name.text === "request" && ts.isCallExpression(up.parent) && up.parent.expression === up && lit(up.parent.arguments[0]) && lit(up.parent.arguments[1]);
   };
   const hookDeps = (arr) => ts.isArrayLiteralExpression(arr) && ts.isCallExpression(arr.parent) && arr.parent.arguments.includes(arr) && ts.isIdentifier(arr.parent.expression) && HOOKS.has(arr.parent.expression.text) && reactDecl(checker.getResolvedSignature(arr.parent)?.declaration);
 
@@ -194,5 +196,5 @@ export function exactRule(checker, program, kinds, ctxDecl, dirs) {
     return undefined;
   }
 
-  return { isHolder, isDaemon, holderAt, otherAt, declaration, requestReceiver, typeOf };
+  return { isHolder, isDaemon, holderAt, otherAt, declaration, requestReceiver, typeOf, reactDecl, declOf, ownDecl, ownCreate, routeCallback, constFn };
 }

@@ -11,9 +11,14 @@
 import { runMutants } from "./run.mjs";
 const root = process.argv[2];
 const L = `${root}/scripts/lint`;
-const F = { y: `${L}/module-typed.mjs`, k: `${L}/module-typed-kinds.mjs`, e: `${L}/module-typed-exact.mjs`, o: `${L}/module-typed-options.mjs` };
-const TESTS = ["test/packages/module-typed.test.mjs", "test/packages/module-typed-places.test.mjs", "test/packages/module-typed-limits.test.mjs"];
-const T = { y: TESTS, k: TESTS, e: TESTS, o: TESTS };
+const F = {
+  y: `${L}/module-typed.mjs`, k: `${L}/module-typed-kinds.mjs`, e: `${L}/module-typed-exact.mjs`, o: `${L}/module-typed-options.mjs`, r: `${L}/module-typed-react.mjs`, m: `${L}/module-typed-realm.mjs`,
+  // The same files, each mutant tested by the attack corpus ALONE: the corpus pins every place and check by itself.
+  cy: `${L}/module-typed.mjs`, ce: `${L}/module-typed-exact.mjs`, cr: `${L}/module-typed-react.mjs`, cm: `${L}/module-typed-realm.mjs`,
+};
+const TESTS = ["test/packages/module-typed.test.mjs", "test/packages/module-typed-places.test.mjs", "test/packages/module-typed-limits.test.mjs", "test/packages/module-typed-realm.test.mjs"];
+const CORPUS = ["test/packages/module-typed-attacks-1.test.mjs", "test/packages/module-typed-attacks-2.test.mjs", "test/packages/module-typed-attacks-3.test.mjs"];
+const T = { y: TESTS, k: TESTS, e: TESTS, o: TESTS, r: TESTS, m: TESTS, cy: CORPUS, ce: CORPUS, cr: CORPUS, cm: CORPUS };
 const M = [
   // The Program and its fail-closed checks.
   ["y", "Y6 a symbolic link in src taken", "      if (st.isSymbolicLink()) refused.push(p);\n      else if", "      if"],
@@ -72,6 +77,60 @@ const M = [
   ["o", "O20 strictBindCallApply off in the scan", "    strictBindCallApply: true,\n    strictProperty", "    strictBindCallApply: false,\n    strictProperty"],
   ["o", "O21 the build's checking flag left out of the scan", "    noUncheckedIndexedAccess: true,\n    exactOptional", "    exactOptional"],
   ["o", "O22 an allowed value changed", '  moduleResolution: SAME(ts.ModuleResolutionKind.NodeNext),', '  moduleResolution: SAME(ts.ModuleResolutionKind.Bundler),'],
+  // The package's tsconfig chain.
+  ["o", "O23 another base extended", "  if (parsed?.raw !== undefined && parsed.raw.extends !== BASE) out.push(", "  if (false) out.push("],
+  ["y", "O24 one reason per node", "    if (why === undefined || seen.has(`${n.pos}:${n.end}:${why}`)) return;", "    if (why === undefined || seen.has(`${n.pos}:${n.end}`)) return;\n    seen.add(`${n.pos}:${n.end}`);"],
+  // React elements: a carrying element's places, and no read into an element.
+  ["r", "R1 no element carries the context", "    let r = o !== undefined && o.attributes.properties.some(", "    let r = false && o.attributes.properties.some("],
+  ["r", "R2 a spread attribute does not carry", "(ts.isJsxSpreadAttribute(a) ? holds(a.expression) :", "(ts.isJsxSpreadAttribute(a) ? false :"],
+  ["r", "R3 a carrying child does not carry its parent", "    if (!r && (ts.isJsxElement(n) || ts.isJsxFragment(n))) r = n.children.some(", "    if (false) r = n.children.some("],
+  ["r", "R4 a child in braces does not carry its parent", "(c) => (isElement(c) ? carries(c) : kids(c))", "(c) => (isElement(c) ? carries(c) : false)"],
+  ["r", "R5 a component called by the module taken as rendered", "    return sym !== undefined && refsOf(sym).every(asTag);", "    return sym !== undefined;"],
+  ["r", "R6 a tag of the module's own component takes a carrying child", '      return own ? "a JSX element carrying the context as a child of the module\'s own component" : undefined;', "      return undefined;"],
+  ["r", "R7 an intrinsic tag taken as the module's own", "!(ts.isIdentifier(tag) && /^[a-z]/.test(tag.text)) && ownDecl(declOf(tag))", "ownDecl(declOf(tag))"],
+  ["r", "R8 a carrying element anywhere", '    return "a JSX element carrying the context outside a returned value or a JSX child";', "    return undefined;"],
+  ["r", "R9 a function the module calls returns a carrying element", "    if (ts.isArrowFunction(p) && p.body === o) return routeCallback(p) || renderedOnly(p) ? undefined", "    if (ts.isArrowFunction(p) && p.body === o) return true ? undefined"],
+  ["r", "R10 a return of a function the module calls", "      return f !== undefined && (routeCallback(f) || renderedOnly(f)) ? undefined", "      return f !== undefined ? undefined"],
+  ["r", "R11 no ?: or && on the way to the place", "      if (ts.isParenthesizedExpression(p) || (ts.isConditionalExpression(p) && p.condition !== o) || (ts.isBinaryExpression(p)", "      if (ts.isParenthesizedExpression(p) || (ts.isBinaryExpression(p)"],
+  ["r", "R12 an element's member read", '    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && elementType(typeOf(n.expression))) return', "    if (false) return"],
+  ["r", "R13 an element destructured", "    if (ts.isVariableDeclaration(n) && !ts.isIdentifier(n.name) && n.initializer !== undefined && elementType(", "    if (false && elementType("],
+  ["r", "R14 React's element APIs", "      if (d !== undefined && reactDecl(d)) return `React's", "      if (false) return `React's"],
+  ["r", "R15 an own isValidElement taken as React's", "      if (d !== undefined && reactDecl(d)) return `React's", "      if (d !== undefined) return `React's"],
+  ["r", "R16 an element type not React's", "(s.declarations ?? []).some(reactDecl)", "true"],
+  ["y", "R17 a carrying element not checked", "    if (react.isElement(n) && react.carries(n)) once(n, react.elementAt(n));", "    void 0;"],
+  // The realm: writes, aliases and reflection on what the module does not own.
+  ["m", "M1 a write to anything", '!ts.isArrayLiteralExpression(strip(n.left)) && !own(n.left)) return "a write', '!ts.isArrayLiteralExpression(strip(n.left)) && false) return "a write'],
+  ["m", "M2 an increment of anything", '!ts.isIdentifier(strip(n.operand)) && !own(n.operand)) return "a write', '!ts.isIdentifier(strip(n.operand)) && false) return "a write'],
+  ["m", "M3 a delete of anything", '    if (ts.isDeleteExpression(n) && !own(n.expression)) return "a write', '    if (false) return "a write'],
+  ["m", "M4 prototype reads", '    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && PROTO.has(keyName(n) ?? "")) return', '    if (false) return'],
+  ["m", "M5 constructor read", 'const PROTO = new Set(["prototype", "__proto__", "constructor", ', 'const PROTO = new Set(["prototype", "__proto__", '],
+  ["m", "M6 a computed key anywhere", '!ts.isNumericLiteral(n.argumentExpression) && !own(n.expression)) return "a computed key', '!ts.isNumericLiteral(n.argumentExpression) && false) return "a computed key'],
+  ["m", "M7 reflection on anything", '      if (name === "getPrototypeOf" || n.arguments.length === 0 || !own(n.arguments[0])) return', "      if (false) return"],
+  ["m", "M8 getPrototypeOf on the module's own", '      if (name === "getPrototypeOf" || n.arguments.length === 0 || !own(n.arguments[0])) return', '      if (n.arguments.length === 0 || !own(n.arguments[0])) return'],
+  ["m", "M9 an own reflective call taken as Object's", "REFLECT.has(c.name.text) && (() => { const d = declOf(c.name); return d !== undefined && kinds.inLib(d); })()", "REFLECT.has(c.name.text)"],
+  ["m", "M10 a library constructor as a value", '      if (!allowed) return "a library constructor', '      if (false) return "a library constructor'],
+  ["m", "M11 a constructor handed to a reflective call", " && !reflective(p) && (() => { const d = checker.getResolvedSignature(p)?.declaration;", " && (() => { const d = checker.getResolvedSignature(p)?.declaration;"],
+  ["m", "M12 a constructor handed to the module's own function", "return d !== undefined && !ownDecl(d) && kinds.inLib(d); })());", "return d !== undefined; })());"],
+  ["m", "M13 any construct signature a library's", "    return t.getConstructSignatures().length > 0 && p !== undefined && d !== undefined && kinds.inLib(d) && !own(n);", "    return t.getConstructSignatures().length > 0 && p !== undefined && d !== undefined && !own(n);"],
+  ["m", "M14 this not the module's own", "    if (b.kind === ts.SyntaxKind.ThisKeyword) return true;\n", ""],
+  ["y", "M15 the realm not checked", "    once(n, realm.realmAt(n));\n", ""],
+  // The attack corpus alone kills each place and check removed.
+  ["ce", "C1 place 2: any argument of an own function", "return param !== undefined && exactish(typeOf(param.name)) ? undefined", "return param !== undefined ? undefined"],
+  ["ce", "C2 place 3: any member call", " && !kinds.holds(typeOf(method.parent));\n      return ok", ";\n      return true"],
+  ["ce", "C3 place 2: any JSX attribute", "return ownImpl(checker.getResolvedSignature(tag)?.declaration) && ct !== undefined && exactish(ct)", "return true"],
+  ["ce", "C4 place 2: any props property", "return prop !== undefined && exactish(checker.getTypeOfSymbol(prop)) ? undefined", "return true ? undefined"],
+  ["ce", "C5 place 4: any array element", "return hookDeps(p) && ts.isIdentifier(o) ? undefined", "return true ? undefined"],
+  ["ce", "C6 the second layer: a holding variable", 'return kinds.holds(typeOf(n.name)) ? "a variable, field or accessor whose type holds the daemon" : undefined;', "return undefined;"],
+  ["ce", "C7 the second layer: a wider parameter", "if (ts.isIdentifier(n.name)) return exactish(typeOf(n.name)) || !kinds.holds(typeOf(n.name))", "if (ts.isIdentifier(n.name)) return true"],
+  ["ce", "C8 the second layer: a function returning a holder", "if (sig !== undefined && kinds.holds(checker.getReturnTypeOfSignature(sig)) && !routeCallback(n)) return", "if (false) return"],
+  ["ce", "C9 any other holding value", '    return "a value whose type holds the daemon other than as ModuleContext or Pick<ModuleContext, \\"daemon\\">";\n  }', "    return undefined;\n  }"],
+  ["cy", "C10 the daemon used anyhow", '      if (rule.isDaemon(t)) once(n, rule.requestReceiver(n) ? undefined : ', '      if (rule.isDaemon(t)) once(n, true ? undefined : '],
+  ["cy", "C11 the casts", "opaque(typeOf(n.expression)) && kinds.callable(typeOf(n))) flag(", "opaque(typeOf(n.expression)) && false) flag("],
+  ["cy", "C12 the package's options", "  const out = [...optionErrors, ...refused.map(", "  const out = [...refused.map("],
+  ["cr", "C13 a carrying element anywhere", '    return "a JSX element carrying the context outside a returned value or a JSX child";', "    return undefined;"],
+  ["cr", "C14 an element read back", '    if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && elementType(typeOf(n.expression))) return', "    if (false) return"],
+  ["cm", "C15 a write to an intrinsic", '!ts.isArrayLiteralExpression(strip(n.left)) && !own(n.left)) return "a write', '!ts.isArrayLiteralExpression(strip(n.left)) && false) return "a write'],
+  ["cm", "C16 reflection on an intrinsic", '      if (name === "getPrototypeOf" || n.arguments.length === 0 || !own(n.arguments[0])) return', "      if (false) return"],
   // The identification walk.
   ["k", "K1 nothing is daemon-like", 'parts(t).some((p) => prop(p, "request") !== undefined)', "false"],
   ["k", "K2 nothing is context-like", "return d !== undefined && daemonLike(typeOf(d));", "return false;"],
@@ -88,6 +147,7 @@ const M = [
   ["k", "K12 a depth past the cap counts as not holding", "      if (depth > MAX_DEPTH) return true;", "      if (depth > MAX_DEPTH) return false;"],
   ["k", "K13 a cycle walked again", "      memo.set(t.id, false); // a cycle back to a type in progress adds nothing\n", ""],
   ["k", "K14 signatures are not callable", "r = (stop === callableStop && sigs) || ", "r = "],
+  ["k", "K17 a library by its path", "    return program.isSourceFileDefaultLibrary(sf) || program.isSourceFileFromExternalLibrary(sf);", "    return program.isSourceFileDefaultLibrary(sf) || /[\\\\/]node_modules[\\\\/]/.test(sf.fileName);", "TypeScript marks every file under node_modules as an external library, however it is imported (a relative import of one included), so the path and the API agree"],
   ["k", "K15 a daemon member is not callable", 'const callableStop = (t) => prop(t, "request") !== undefined || hasDaemon(t);', 'const callableStop = (t) => prop(t, "request") !== undefined;'],
   // The two exact types in their five places.
   ["e", "E1 any default-lib alias over the context is exact", 'return s?.name === "Pick" && d !== undefined', 'return d !== undefined'],
@@ -100,7 +160,7 @@ const M = [
   ["e", "E8 an optional holder not a holder", "const isHolder = (t) => parts(t).some(isExact);", "const isHolder = (t) => isExact(t);"],
   ["e", "E9 the daemon value never recognised", "const isDaemon = (t) => parts(t).some((x) => x === daemonType);", "const isDaemon = (t) => false;"],
   ["e", "E10 every declaration is the module's own", "const ownDecl = (d) => fileOf(d)?.fileName.startsWith(srcDir) === true;", "const ownDecl = (d) => true;"],
-  ["e", "E12 a hook of the module's own is React's", "fileOf(d)?.fileName.startsWith(reactDir) === true && program", "program"],
+  ["e", "E12 any declaration taken as React's", "  const reactDecl = (d) => fileOf(d)?.fileName.startsWith(reactDir) === true;", "  const reactDecl = (d) => d !== undefined;"],
   ["e", "E13 a signature without a body taken", 'ts.isFunctionLike(d) && "body" in d && d.body !== undefined', "ts.isFunctionLike(d)"],
   ["e", "E14 a let function taken as the function", "(ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const) !== 0 && ", ""],
   ["e", "E15 any const value taken as a function", "d.initializer !== undefined && (ts.isArrowFunction(ts.skipParentheses(d.initializer)) || ts.isFunctionExpression(ts.skipParentheses(d.initializer)))", "d.initializer !== undefined"],

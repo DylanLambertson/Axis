@@ -71,7 +71,7 @@ test("a holder under each refused syntax kind is refused (or a diagnostic refuse
     "kind-ElementAccessExpression.ts": [`2: ${PLACE} (ElementAccessExpression)`],
     "kind-VariableDeclaration.ts": [`3: ${VAR}`, `3: ${PLACE} (VariableDeclaration)`],
     "kind-Parameter.ts": [`2: ${PLACE} (Parameter)`],
-    "kind-PropertyDeclaration.ts": [`2: ${RET}`, `2: ${TYPE}`, `3: ${VAR}`, `3: ${PLACE} (PropertyDeclaration)`],
+    "kind-PropertyDeclaration.ts": [`2: ${RET}`, `2: ${TYPE}`, `2: ${OTHER}`, `3: ${VAR}`, `3: ${PLACE} (PropertyDeclaration)`],
     "kind-BindingElement.ts": [`3: ${PLACE} (BindingElement)`],
     "kind-ReturnStatement.ts": [`2: ${RET}`, `3: ${PLACE} (ReturnStatement)`],
     "kind-ArrowFunction.ts": [`2: ${RET}`, `3: ${OTHER}`, `3: ${RET}`, `3: ${PLACE} (ArrowFunction)`],
@@ -132,7 +132,7 @@ test("the ways a holder could become a non-holder type: library members, opaque 
   assert.deepEqual(run(WIDENING), {
     "c1-value-of.ts": [`2: ${MEMBER}`],
     "c1-then.ts": [`2: ${RET}`, `2: ${PARAM}`, `2: ${OTHER}`],
-    "c1-poc.ts": [`3: ${MEMBER}`],
+    "c1-poc.ts": [`3: ${MEMBER}`, "4: a computed key on a value the module does not own"],
     "c1-cast-object.ts": [`2: ${CAST}`],
     "c1-cast-empty.ts": [`2: ${CAST}`],
     "c2-widen.ts": [`3: ${ELEMENT}`],
@@ -218,6 +218,11 @@ test("a package tsconfig that sets any option the build does not, or another val
     [{ outDir: "out" }, null, null],
     [{ resolveJsonModule: true }, null, null],
     [{ isolatedModules: false, verbatimModuleSyntax: false }, null, null],
+    // Emit: a lower target with no helpers makes a props parameter call a global `__rest` the module could define.
+    [{ noEmitHelpers: true }, null, null],
+    [{ importHelpers: true }, null, null],
+    [{ target: "ES2017", noEmitHelpers: true }, null, null],
+    [{ jsx: "react-jsxdev" }, null, null],
   ];
   for (const [o, files, re] of CASES) {
     const got = scan(with_(o), files ?? {});
@@ -228,7 +233,7 @@ test("a package tsconfig that sets any option the build does not, or another val
   }
   assert.deepEqual(scan(with_({}, { watchOptions: { watchFile: "useFsEvents" } })), [SETS("watchOptions")], "a top-level key past the file set");
   assert.deepEqual(scan(with_({}, { exclude: ["test"], files: [] })), [], "the file set keys");
-  assert.deepEqual(scan(JSON.stringify({ ...base, extends: undefined })).filter((x) => x.includes("module tsconfig")), [], "an option the build does not set may also be left out");
+  for (const ext of [undefined, "../../tsconfig.json", "./other.json"]) assert.ok(scan(JSON.stringify({ ...base, extends: ext })).includes("packages/module-files/tsconfig.json: module tsconfig extends ../../tsconfig.base.json only"), String(ext));
 });
 
 test("the scan's fixed options equal what the build's tsconfig sets (types and the emit options apart)", () => {

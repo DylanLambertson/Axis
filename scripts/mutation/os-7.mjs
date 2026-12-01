@@ -33,6 +33,12 @@ const T = {
   p: ["test/packages/module-boundary.test.mjs"],
 };
 const M = [
+  // The module package's tsconfig, pinned (the build and the bundler read it).
+  ["l", "L40 no tsconfig needed", '  if (cfg === undefined) out.push(`${root}/tsconfig.json: missing or not JSON`);\n  else {', "  if (cfg !== undefined) {"],
+  ["l", "L41 any top-level key", "    for (const k of Object.keys(cfg)) if (!TSCONFIG_KEYS.has(k)) out.push(", "    for (const k of []) if (!TSCONFIG_KEYS.has(k)) out.push("],
+  ["l", "L42 any base", '    if (cfg.extends !== "../../tsconfig.base.json") out.push(', "    if (false) out.push("],
+  ["l", "L43 any compiler option", "if (!Object.hasOwn(TSCONFIG_OPTIONS, k) || JSON.stringify(TSCONFIG_OPTIONS[k]) !== JSON.stringify(v)) out.push(", "if (Object.hasOwn(TSCONFIG_OPTIONS, k) && JSON.stringify(TSCONFIG_OPTIONS[k]) !== JSON.stringify(v)) out.push("],
+  ["l", "L44 any value of a pinned option", "if (!Object.hasOwn(TSCONFIG_OPTIONS, k) || JSON.stringify(TSCONFIG_OPTIONS[k]) !== JSON.stringify(v)) out.push(", "if (!Object.hasOwn(TSCONFIG_OPTIONS, k)) out.push("],
   // The snapshot reader (section 4).
   ["s", "S1 an ordinary read instead of the descriptor", '    if (d === undefined || !("value" in d))\n        refuse("manifest_unreadable");\n    return d.value;', "    return value[key];"],
   ["s", "S2 no prototype check", "    if (proto !== Object.prototype && proto !== null)", "    if (false)"],

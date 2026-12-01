@@ -68,6 +68,8 @@ export const PACKAGE_ALLOWED = Object.freeze({
 });
 /** TypeScript's own bookkeeping in parsed options, not set by the package. */
 const INTERNAL = new Set(["configFilePath", "pathsBasePath"]);
+/** The one tsconfig a module package's extends: the repository's base. */
+export const BASE = "../../tsconfig.base.json";
 /** The top-level keys a module package's tsconfig may have. */
 const TOP = new Set(["extends", "compilerOptions", "include", "exclude", "files", "references"]);
 
@@ -75,6 +77,8 @@ const TOP = new Set(["extends", "compilerOptions", "include", "exclude", "files"
 export function packageOptionViolations(parsed, dir, at) {
   const out = [];
   for (const k of Object.keys(parsed?.raw ?? {})) if (!TOP.has(k)) out.push(`${at}: module tsconfig sets ${k}`);
+  // Its options come from the repository's base and nowhere else (the build reads the chain too).
+  if (parsed?.raw !== undefined && parsed.raw.extends !== BASE) out.push(`${at}: module tsconfig extends ${BASE} only`);
   for (const [k, v] of Object.entries(parsed?.options ?? {})) {
     if (INTERNAL.has(k)) continue;
     const ok = Object.hasOwn(PACKAGE_ALLOWED, k) ? PACKAGE_ALLOWED[k] : undefined;

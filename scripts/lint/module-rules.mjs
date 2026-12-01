@@ -278,6 +278,10 @@ export function moduleEdges(metafile, isModule, table, isManifest = isManifestIn
  * manifest file `src/manifest.ts` (data only, read by `readManifest`), and the daemon pairs of its `src/` equal to the
  * manifest's. Returns the violations.
  */
+/** A module package's tsconfig: its top-level keys, and the only compiler options it sets, with their values. */
+const TSCONFIG_KEYS = new Set(["extends", "compilerOptions", "include", "exclude", "files", "references"]);
+const TSCONFIG_OPTIONS = Object.freeze({ rootDir: ".", outDir: "dist", lib: ["ES2023", "DOM", "DOM.Iterable"], jsx: "react-jsx" });
+
 export function checkModulePackage(base, pkg, readManifest) {
   const root = `packages/${pkg}`;
   const files = [];
@@ -309,6 +313,21 @@ export function checkModulePackage(base, pkg, readManifest) {
     if (exp === null || typeof exp !== "object" || JSON.stringify(Object.keys(exp)) !== JSON.stringify([".", "./manifest"])) out.push(`${root}/package.json: exports are exactly "." and "./manifest"`);
     else if (target(exp["./manifest"]).length === 0 || !target(exp["./manifest"]).every((t) => /^\.\/(dist\/)?src\/manifest\.(js|d\.ts|ts)$/.test(t))) out.push(`${root}/package.json: "./manifest" names the manifest file only`);
     for (const field of ["main", "module", "browser", "imports"]) if (Object.hasOwn(pkgJson, field)) out.push(`${root}/package.json: no ${field}`);
+  }
+  // The package's tsconfig: the build (tsc -b, then the bundler, which reads paths and baseUrl) takes it, so it extends the
+  // repository's base and sets the build's own values only (module-typed.mjs checks the parsed chain the same way).
+  let cfg;
+  try {
+    const r = ts.parseConfigFileTextToJson("tsconfig.json", readFileSync(join(base, root, "tsconfig.json"), "utf8"));
+    cfg = r.error === undefined && r.config !== null && typeof r.config === "object" ? r.config : undefined;
+  } catch {
+    cfg = undefined;
+  }
+  if (cfg === undefined) out.push(`${root}/tsconfig.json: missing or not JSON`);
+  else {
+    for (const k of Object.keys(cfg)) if (!TSCONFIG_KEYS.has(k)) out.push(`${root}/tsconfig.json: no ${k}`);
+    if (cfg.extends !== "../../tsconfig.base.json") out.push(`${root}/tsconfig.json: extends ../../tsconfig.base.json`);
+    for (const [k, v] of Object.entries(cfg.compilerOptions ?? {})) if (!Object.hasOwn(TSCONFIG_OPTIONS, k) || JSON.stringify(TSCONFIG_OPTIONS[k]) !== JSON.stringify(v)) out.push(`${root}/tsconfig.json: compilerOptions.${k} is not the build's`);
   }
   const manifestFile = `${root}/src/manifest.ts`;
   if (!files.includes(manifestFile)) return [...out, `${manifestFile}: missing`];
