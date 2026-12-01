@@ -15,6 +15,7 @@ const F = {
   r: `${D}/src/reader.js`,
   g: `${D}/src/registry.js`,
   h: `${D}/src/host.js`,
+  cg: `${D}/src/call-signal.js`,
   i: `${D}/src/intents.js`,
   d: `${D}/src/ids.js`,
   c: `${D}/src/contracts.js`,
@@ -22,9 +23,9 @@ const F = {
   t: `${root}/test/packages/renderer-boundary-tree.mjs`,
   p: `${root}/test/packages/imports-rules.mjs`,
 };
-const SDK = ["bounds", "context", "failure", "intents", "limits", "lifecycle", "reader", "registry"].map((n) => `${D}/test/${n}.test.js`);
+const SDK = ["bounds", "call-signal", "context", "failure", "intents", "limits", "lifecycle", "reader", "registry"].map((n) => `${D}/test/${n}.test.js`);
 const T = {
-  s: SDK, r: SDK, g: SDK, h: SDK, i: SDK,
+  s: SDK, r: SDK, g: SDK, h: SDK, i: SDK, cg: SDK,
   d: [...SDK, `${root}/apps/desktop/dist/tsc/test/module-ids.test.js`],
   c: [...SDK, "test/packages/shell-sdk-copies.test.mjs"],
   l: ["test/packages/module-boundary.test.mjs", "apps/desktop/test/bundle.test.mjs"],
@@ -133,5 +134,14 @@ const M = [
   ["l", "L21 a non-exported or let table", "    if (exportedConst && decl", "    if (decl"],
   ["p", "L14 module packages under the renderer rules only", "  if (MODULE_PACKAGE.test(pkg)) {", "  if (false) {"],
   ["t", "L15 module packages left out of the walk", "[...RENDERER_PACKAGES, ...MODULE_PACKAGES]", "[...RENDERER_PACKAGES]", "MODULE_PACKAGES is empty until the first module, so the walk's roots are the same; modulePackageDrift (L10) is what fails when a module directory exists but is not listed"],
+  // OS-3.2b PR B: the per-call cancel's options and signal.
+  ["h", "H30 options not checked", '                    if (!opts.ok)\n                        return Promise.reject(new DaemonError("E_INVALID_ARGUMENT"));\n', ""],
+  ["h", "H31 an aborted signal sent", '                    if (signalState(opts.signal) === "aborted")\n                        return Promise.reject(new DaemonError("E_CANCELLED"));\n', ""],
+  ["h", "H32 the late value after an abort", '                        if (callAbort.aborted)\n                            throw new DaemonError("E_CANCELLED");\n', ""],
+  ["h", "H33 the module's signal not linked", "callSignal(ctx.abort.signal, opts.signal)", "callSignal(ctx.abort.signal, undefined)"],
+  ["cg", "G1 any prototype accepted", "        if (proto !== PLAIN && proto !== null)\n            return { ok: false };\n", ""],
+  ["cg", "G2 keys besides signal accepted", '        if (keys.some((k) => k !== "signal"))\n            return { ok: false };\n', ""],
+  ["cg", "G3 no brand check", "return signalState(signal) === undefined ? { ok: false } : ", "return false ? { ok: false } : "],
+  ["cg", "G4 the context's signal dropped", "ANY(own === undefined ? [context] : [context, own])", "ANY(own === undefined ? [context] : [own])"],
 ];
 runMutants({ root, files: F, tests: T, mutants: M });

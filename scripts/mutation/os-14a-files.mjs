@@ -75,7 +75,7 @@ const M = [
   ["c", "O8 retry asks nothing", "        this.go(this.current.path, this.current.trail);", ""],
   ["c", "O9 a sensitive file keeps the read in flight", "const seq = ++this.lastRead;", "const seq = this.lastRead;"],
   // Source pins.
-  ["cs", "S1 the reveal parameter sent (source)", "path: action.path })", "path: action.path, reveal: true })"],
+  ["cs", "S1 the reveal parameter sent (source)", "path: action.path }, {", "path: action.path, reveal: true }, {"],
   ["ws", "S2 the name shown (source)", 'onClick={() => onOpen(entry)}>\n      {entry.displayName}', 'onClick={() => onOpen(entry)}>\n      {entry.name}'],
   ["ws", "S3 a second <pre> (source)", '<p className="axis-files__state">{TEXT.loading}</p>;\n    case "sensitive"', '<pre className="axis-files__state">{TEXT.loading}</pre>;\n    case "sensitive"'],
   // The module import rule: react exactly.
@@ -91,6 +91,14 @@ const M = [
   // Staging.
   ["st", "G1 module packages staged", "    if (isModulePackageDir(e.name)) continue;\n", ""],
   ["st", "G2 more than module packages left out", "/^module-[a-z][a-z0-9-]{0,30}$/.test(name)", "/^(module-[a-z][a-z0-9-]{0,30}|ui)$/.test(name)"],
+  // OS-3.2b PR B: the calls no longer wanted are cancelled; the daemon's unavailable answer is the neutral sentence.
+  ["c", "C30 a new folder keeps the old listing", "        this.folder.abort();\n        this.reading.abort();\n        this.folder = new AbortController();\n", "        this.reading.abort();\n        this.folder = new AbortController();\n"],
+  ["c", "C31 a new folder keeps the read", "        this.folder.abort();\n        this.reading.abort();\n        this.folder = new AbortController();\n", "        this.folder.abort();\n        this.folder = new AbortController();\n"],
+  ["c", "C32 a page without the folder's signal", "cursor: l.nextCursor }, { signal: this.folder.signal })", "cursor: l.nextCursor })"],
+  ["c", "C33 a new file keeps the earlier read", "        this.reading.abort();\n        this.reading = new AbortController();\n", "        this.reading = new AbortController();\n"],
+  ["c", "C34 dispose cancels nothing", "        this.disposed = true;\n        this.folder.abort();\n        this.reading.abort();\n", "        this.disposed = true;\n"],
+  ["t", "T30 the daemon's unavailable as not connected", '    if (code === "E_UNAVAILABLE")\n        return TEXT.unavailableNow;\n', ""],
+  ["t", "T31 this side's unavailable as the neutral sentence", '    if (code === "unavailable")\n        return TEXT.notConnected;\n', ""],
 ];
 M.push(
   ["st", "G3 any module-* directory left out, malformed included", "/^module-[a-z][a-z0-9-]{0,30}$/.test(name)", 'name.startsWith("module-")'],

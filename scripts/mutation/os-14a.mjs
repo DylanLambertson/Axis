@@ -28,7 +28,7 @@ const F = {
 F.sd = `${root}/packages/shell-sdk/dist/src/host.js`;
 F.sr = `${root}/packages/shell-sdk/dist/src/reader.js`;
 F.si = `${root}/packages/shell-sdk/dist/src/ids.js`;
-const SDK = ["bounds", "context", "failure", "intents", "limits", "lifecycle", "reader", "registry"].map((n) => `${root}/packages/shell-sdk/dist/test/${n}.test.js`);
+const SDK = ["bounds", "call-signal", "context", "failure", "intents", "limits", "lifecycle", "reader", "registry"].map((n) => `${root}/packages/shell-sdk/dist/test/${n}.test.js`);
 const T = {
   sd: SDK, sr: SDK, si: SDK,
   s: [`${C}/test/daemon/axisModuleSend.test.js`, `${A}/test/modules-frame.test.js`],
@@ -86,5 +86,11 @@ const M = [
   ["sd", "P12 no change signal when a module turns active", "        e.activeGen = gen;\n        this.changed();", "        e.activeGen = gen;"],
   ["d", "D1 a files write pair allowed", '  "axis.files list",\n', '  "axis.files list",\n  "axis.files write",\n'],
   ["x", "X1 any field passes text", 'export const READER_TEXT_FIELDS = Object.freeze(["baseRef", "branch", "createdAt", "displayName", "endedAt", "name", "path", "startedAt", "targetSummary", "text"]);', 'export const READER_TEXT_FIELDS = Object.freeze(["baseRef", "branch", "createdAt", "displayName", "endedAt", "name", "path", "startedAt", "targetSummary", "text", "version"]);'],
+  // OS-3.2b PR B: a module's message budget, and its slot freed once on an abort.
+  ["s", "S30 no module message budget", "if (inFlight >= AXIS_MODULE_IN_FLIGHT || !budget.take(AXIS_MESSAGES_PER_CALL)) {", "if (inFlight >= AXIS_MODULE_IN_FLIGHT) {"],
+  ["s", "S31 the slot held after an abort", "            cancel.cancel();\n            release();\n", "            cancel.cancel();\n"],
+  ["s", "S32 the slot freed twice", "            if (held) {", "            if (true) {"],
+  ["s", "S33 the slot freed before the cancel ran", "            cancel.cancel();\n            release();\n", "            release();\n            cancel.cancel();\n"],
+  ["u", "U9 no client is the daemon's unavailable", '{ ok: false, code: "unavailable" }) : send(contract, method, params, signal);', '{ ok: false, code: "E_UNAVAILABLE" }) : send(contract, method, params, signal);'],
 ];
 runMutants({ root, files: F, tests: T, mutants: M });
