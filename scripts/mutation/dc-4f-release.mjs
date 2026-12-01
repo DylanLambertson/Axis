@@ -22,7 +22,7 @@ const F = {
 };
 const CHALLENGE = ["hardening", "lifecycle", "manager", "plugin-requester", "prepare"].map((n) => `${P}/challenge/dist/test/${n}.test.js`);
 const DEFERRED = `${P}/daemon-host/dist/test/approvals-deferred.test.js`;
-const RELEASE = `${P}/daemon-host/dist/test/discard-release.test.js`;
+const RELEASE = `${P}/daemon-host/dist/test/discard-release-handler.test.js`;
 const PIPELINE = [DEFERRED, ...["approval", "approval2", "effect-possible", "shutdown"].map((n) => `${P}/daemon/dist/test/${n}.test.js`)];
 const T = {
   s: [...CHALLENGE, DEFERRED, RELEASE],

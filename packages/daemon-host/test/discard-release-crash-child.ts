@@ -1,19 +1,20 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-// A child that releases a discard's backup and is killed (SIGKILL) right after the approval is spent, inside the
-// release's intent transaction, before its commit (discard-release.test.ts).
-import { openHandlerRig, type RigSpec } from "./discard-handler-rig.js";
-import { releaseRig } from "./discard-release-rig.js";
+// A child for test/discard-release-crash.test.ts: releases <operation> in <dataDir> and is killed (SIGKILL, no cleanup)
+// at the named step: before the first blob's removal, or after it.
+import { acquireInstanceLock } from "@axis/audit";
+import { openBackupStore } from "../src/bindings/backup-store.js";
+import { createDiscardRelease, journalTx } from "../src/discard/release.js";
+import { coreRig } from "./discard-core-rig.js";
 
-const [specText, op] = process.argv.slice(2) as [string, string];
-const r = await openHandlerRig(JSON.parse(specText) as RigSpec);
-await r.settlement.start();
-const rel = releaseRig(r);
-const id = rel.approve(op);
-process.stdout.write(`ready ${String(r.db.isTransaction)}\n`);
-await rel.call(op, id, {
-  afterSpend: () => {
-    process.stdout.write(`spent ${String(r.db.isTransaction)}\n`);
-    process.kill(process.pid, "SIGKILL");
-  },
-});
-process.stdout.write("finished\n");
+const [dir, workspace, operation, step] = process.argv.slice(2) as [string, string, string, string];
+const real = await openBackupStore(dir, { lock: acquireInstanceLock(dir), uid: process.getuid?.(), platform: "linux" });
+let removals = 0;
+const store = { remove: async (op: string, f: string) => {
+  if (step === "before-removal") process.kill(process.pid, "SIGKILL");
+  await real.remove(op, f);
+  if (step === "after-one-removal" && ++removals === 1) process.kill(process.pid, "SIGKILL");
+} };
+const r = await coreRig(dir, { workspace, store: real });
+const release = createDiscardRelease({ journal: r.journal, audit: { append: (e) => r.log.append(e) }, tx: journalTx(r.db), store });
+await release.releaseBackup(operation, { consume: () => true });
+process.kill(process.pid, "SIGKILL");
