@@ -175,17 +175,15 @@ export function exactRule(checker, program, kinds, ctxDecl, dirs) {
       // A parameter's own pattern was checked with the parameter; a binding anywhere else may not hold the daemon.
       return ts.isParameter(n.parent.parent) || !kinds.holds(typeOf(n.name)) ? undefined : "a destructured binding that holds the daemon";
     }
-    if (ts.isPropertySignature(n)) {
-      const lit = n.parent;
-      const inProps = ts.isTypeLiteralNode(lit) && ts.isParameter(lit.parent) && lit.parent.type === lit;
-      return !kinds.holds(typeOf(n)) || (inProps && exactish(typeOf(n.type))) ? undefined : "a property type that holds the daemon outside a props parameter";
-    }
+    // A member of an interface the module declares (a type literal is a type position: the scan never walks into it, and a
+    // props parameter's type is decided with the parameter).
+    if (ts.isPropertySignature(n)) return kinds.holds(typeOf(n)) ? "a property type that holds the daemon" : undefined;
     if (constFn(n)) return undefined; // the function itself: its parameters and its return are checked as a function's
     if (ts.isVariableDeclaration(n) || ts.isPropertyDeclaration(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n)) {
       return kinds.holds(typeOf(n.name)) ? "a variable, field or accessor whose type holds the daemon" : undefined;
     }
     if (ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n) || ts.isClassDeclaration(n) || ts.isClassExpression(n) || ts.isTypeParameterDeclaration(n)) {
-      const t = ts.isTypeParameterDeclaration(n) ? checker.getBaseConstraintOfType(typeOf(n.name)) : checker.getDeclaredTypeOfSymbol(checker.getSymbolAtLocation(n.name ?? n) ?? checker.getTypeAtLocation(n).symbol);
+      const t = checker.getDeclaredTypeOfSymbol(checker.getSymbolAtLocation(n.name ?? n) ?? checker.getTypeAtLocation(n).symbol);
       return t !== undefined && kinds.holds(t) ? "a type, interface, class or type parameter in the module that holds the daemon" : undefined;
     }
     if (ts.isFunctionLike(n) && !ts.isFunctionTypeNode(n) && !ts.isConstructorTypeNode(n) && !ts.isCallSignatureDeclaration(n) && !ts.isConstructSignatureDeclaration(n) && !ts.isIndexSignatureDeclaration(n)) {

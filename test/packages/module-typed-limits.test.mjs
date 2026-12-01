@@ -9,7 +9,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript6";
 import { checkModuleTyped } from "../../scripts/lint/module-typed.mjs";
-import { EXACT, NEAR, SDK_HOLDER, SUPPORT } from "./module-typed-limits-cases.mjs";
+import { EXACT, NEAR, OTHER_LIB, SDK_HOLDER, SUPPORT } from "./module-typed-limits-cases.mjs";
 import { ARG, AT, BINDING, DAEMON, ELEMENT, MEMBER, none, OTHER, PARAM, PLACE, PROP, REPO, RET, runSet, SRC, TYPE, VAR } from "./module-typed-messages.mjs";
 
 test("the two exact types in each of the five places: a parameter, an own function's or component's argument, x.daemon.request and SDK calls, a hook dependency, inspection", () => {
@@ -17,7 +17,8 @@ test("the two exact types in each of the five places: a parameter, an own functi
 });
 
 test("the nearest refused form next to each: a third type, a library generic, a declared type, a closure letting it out, this.ctx as a dependency, an intent or a command callback, a reassignable function", () => {
-  assert.deepEqual(runSet(NEAR, SUPPORT), {
+  const lib = new Map(Object.entries(OTHER_LIB).map(([k, t]) => [join(REPO, k.slice("<repo>/".length)), t]));
+  assert.deepEqual(runSet(NEAR, SUPPORT, lib), {
     "n-pick-two.ts": [`2: ${PARAM}`, `3: ${OTHER}`],
     "n-pick-generic.ts": [`2: ${RET}`, `2: ${PARAM}`, `3: ${OTHER}`],
     "n-local-pick.ts": [`3: ${PARAM}`, `4: ${OTHER}`],
@@ -32,7 +33,7 @@ test("the nearest refused form next to each: a third type, a library generic, a 
     "n-lib-generic.ts": [`2: ${RET}`, `2: ${PARAM}`, `4: ${OTHER}`],
     "n-lib-generic-var.ts": [`3: ${VAR}`, `3: ${OTHER}`, `4: ${VAR}`, `5: ${OTHER}`],
     "n-structural.ts": [`2: ${PARAM}`, `3: ${OTHER}`],
-    "n-interface.ts": [`2: ${TYPE}`, "3: a property type that holds the daemon outside a props parameter", `5: ${TYPE}`],
+    "n-interface.ts": [`2: ${TYPE}`, "3: a property type that holds the daemon", `5: ${TYPE}`],
     "n-own-daemon-like.ts": [`1: ${TYPE}`],
     "n-closure-assign.ts": [`5: ${PLACE} (ExpressionStatement)`, `5: ${PLACE} (BinaryExpression)`],
     "n-closure-arg.ts": [`6: ${ARG}`],
@@ -59,17 +60,24 @@ test("the nearest refused form next to each: a third type, a library generic, a 
     "n-array-param.ts": ["2: a destructured parameter that holds the daemon other than as props"],
     "n-overload-props.ts": ["2: an overload or bodiless signature that takes the daemon", "2: a destructured parameter that holds the daemon other than as props", `6: ${OTHER}`, `6: ${PROP}`],
     "n-nested-props.ts": ["2: a props parameter whose holding property is not exactly ModuleContext or Pick<ModuleContext, \"daemon\">", `2: ${BINDING}`],
+    "n-route-condition.tsx": [`4: ${OTHER}`],
+    "n-react-props.ts": [`3: ${RET}`, `3: ${PARAM}`, `4: ${OTHER}`, `6: ${RET}`, `6: ${OTHER}`, `6: ${PROP}`],
+    "n-own-create-typed.ts": [`6: ${OTHER}`, `6: ${PROP}`],
+    "n-other-hooks.ts": [`3: ${OTHER}`, `3: ${ELEMENT}`],
     "n-reference.ts": ["1: a triple-slash reference directive"],
   });
 });
 
-test("an SDK member call is allowed only when its result does not hold the daemon", () => {
+test("an SDK member call is allowed only when its result does not hold the daemon, and an SDK function is not the module's own", () => {
   const host = join(REPO, "packages/shell-sdk/src/host.ts");
+  const index = join(REPO, "packages/shell-sdk/src/index.ts");
   const text = readFileSync(host, "utf8");
   assert.ok(text.includes(SDK_HOLDER.from));
-  assert.deepEqual(runSet(SDK_HOLDER.files, {}, new Map([[host, text.replace(SDK_HOLDER.from, SDK_HOLDER.to)]])), {
+  const sdk = new Map([[host, text.replace(SDK_HOLDER.from, SDK_HOLDER.to)], [index, readFileSync(index, "utf8") + SDK_HOLDER.index]]);
+  assert.deepEqual(runSet(SDK_HOLDER.files, {}, sdk), {
     "s-self.ts": [`2: ${MEMBER}`],
     "s-id.ts": [],
+    "s-helper.ts": [`3: ${OTHER}`, `3: ${ARG}`],
   });
 });
 

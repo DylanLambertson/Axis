@@ -10,8 +10,9 @@ const R = '"axis.files/1", "list", {}';
 const P = 'Pick<ModuleContext, "daemon">';
 const VIEW = `${H}export function View({ ctx }: { readonly ctx: ModuleContext }) {\n  ctx.router.open("tree");\n  return null;\n}\n`;
 
-/** The component the JSX and createElement fixtures name. */
+/** The component the JSX and createElement fixtures name, and a library (outside React) that declares a useEffect. */
 export const SUPPORT = { "e-view.tsx": VIEW };
+export const OTHER_LIB = { "<repo>/node_modules/csstype/hooks.d.ts": "export declare function useEffect(run: () => void, deps: readonly unknown[]): void;\n" };
 
 /** Each allowed form once: no violation. */
 export const EXACT = {
@@ -73,6 +74,10 @@ export const NEAR = {
   "n-array-param.ts": `${H}export const f = ([c]: readonly [ModuleContext]) => c.daemon.request(${R});\n`,
   "n-overload-props.ts": `${H}function g({ ctx }: { readonly ctx: ModuleContext }): void;\nfunction g({ ctx }: { readonly ctx: ModuleContext }) {\n  void ctx.daemon.request(${R});\n}\nexport const f = (ctx: ModuleContext) => g({ ctx });\n`,
   "n-nested-props.ts": `${H}export function f({ ctx: { daemon } }: { readonly ctx: ModuleContext }) {\n  return daemon.request(${R});\n}\n`,
+  "n-route-condition.tsx": `${H}import { createElement } from "react";\nimport { View } from "./e-view.js";\nexport const f = (ctx: ModuleContext) => ctx.bind.route("a", () => (createElement(View, { ctx }) ? 1 : 2));\n`,
+  "n-react-props.ts": `${H}import { useReducer } from "react";\nfunction R(s: { readonly ctx: ModuleContext }, _a: number) {\n  return s;\n}\nexport const useIt = (ctx: ModuleContext) => useReducer(R, { ctx });\n`,
+  "n-own-create-typed.ts": `${H}import { View } from "./e-view.js";\nfunction createElement<P>(c: (p: P) => unknown, p: P): void {\n  void [c === undefined, p === undefined];\n}\nexport const f = (ctx: ModuleContext) => createElement(View, { ctx });\n`,
+  "n-other-hooks.ts": `${H}import { useEffect } from "csstype/hooks.js";\nexport const useIt = (ctx: ModuleContext) => useEffect(() => undefined, [ctx]);\n`,
   "n-reference.ts": '/// <reference types="node" />\nexport const t = 1;\n',
 };
 
@@ -81,8 +86,11 @@ export const NEAR = {
 export const SDK_HOLDER = {
   from: "readonly disposables: { add(d: Disposable): void };",
   to: "readonly disposables: { add(d: Disposable): void };\n  readonly self: { get<T>(): T; id(): string };",
+  // A function with a body outside the module's src (here the SDK's) is not the module's own: a holder is not its argument.
+  index: '\nimport type { ModuleContext as Held } from "./host.js";\nexport function keep(c: Held): string {\n  return typeof c;\n}\n',
   files: {
     "s-self.ts": `${H}export const f = (ctx: ModuleContext) => ctx.self.get<ModuleContext>().daemon.request(${R});\n`,
     "s-id.ts": `${H}export const f = (ctx: ModuleContext) => ctx.self.id();\n`,
+    "s-helper.ts": `${H}import { keep } from "@axis/shell-sdk";\nexport const f = (ctx: ModuleContext) => keep(ctx);\n`,
   },
 };

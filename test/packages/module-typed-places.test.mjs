@@ -106,7 +106,7 @@ test("throw, callbacks, overloads, implements, for-of targets, ambient declarati
     "r-overload.ts": ["2: an overload or bodiless signature that takes the daemon", `6: ${OTHER}`, `6: ${ARG}`],
     "r-implements.ts": [`2: ${TYPE}`, "3: an overload or bodiless signature that takes the daemon"],
     "r-for-of-target.ts": [`4: ${OTHER}`, `4: ${ELEMENT}`],
-    "r-declare-global.ts": [`2: ${AMBIENT}`, "4: a property type that holds the daemon outside a props parameter"],
+    "r-declare-global.ts": [`2: ${AMBIENT}`, "4: a property type that holds the daemon"],
     "r-namespace.ts": [`1: ${AMBIENT}`],
     "r-imperative-handle.tsx": [`3: ${PARAM}`, `4: ${OTHER}`, `4: ${RET}`, `4: ${PLACE} (ArrowFunction)`, `4: ${ELEMENT}`],
     "r-cast-function.ts": [`2: ${CAST}`],
