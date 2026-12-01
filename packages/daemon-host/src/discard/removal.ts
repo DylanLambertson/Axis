@@ -9,7 +9,7 @@
 //   R3. every history unit pruned.
 // Only this module imports `mintRemovalToken` and `RECOVERY` (a source pin): no request can mint either.
 import type { Journal } from "@axis/journal";
-import { discardError } from "./errors.js";
+import { worktreeFailure } from "../worktrees/errors.js";
 import { endRemovalToken, mintRemovalToken, RECOVERY } from "./removal-token.js";
 import type { DiscardRelease } from "./release.js";
 import type { RunningRegistry } from "./running.js";
@@ -34,7 +34,8 @@ export interface ErasedCounts {
 /** How long one call may erase before it stops with `done: false` (under `remove`'s own 30 s deadline). */
 export const REMOVAL_BUDGET_MS = 20_000;
 
-export function createDiscardRemoval(deps: DiscardRemovalDeps) {
+/** The erase itself, shared by a request's removal (with a token) and startup recovery (with `RECOVERY`). */
+function eraser(deps: DiscardRemovalDeps) {
   const { journal } = deps;
   const now = deps.now ?? (() => performance.now());
 
@@ -71,12 +72,23 @@ export function createDiscardRemoval(deps: DiscardRemovalDeps) {
       if (unit === undefined) break;
       pruned += unit.operations;
     }
-    // Done only when nothing is left: an operation that could not be pruned is reported, never hidden.
-    if (journal.discardReads.list(workspaceId, { limit: 1 }).items.length > 0) throw discardError("operation_busy");
+    // Done only when nothing is left: an operation that could not be pruned is reported (its own closed reason: not a
+    // busy workspace, so a retry is not offered as if it would pass), never hidden.
+    if (journal.discardReads.list(workspaceId, { limit: 1 }).items.length > 0) throw worktreeFailure("E_CONFLICT", "history_stuck");
     return out(true, released, pruned);
   };
 
-  return {
+  return run;
+}
+
+/**
+ * The capability a removal REQUEST gets (the worktrees service's `discardRemoval`): the busy check, the counts, and the
+ * erase with a token minted for, and ended after, one call. It carries no recovery: a request path cannot reach it.
+ */
+export function createDiscardRemoval(deps: DiscardRemovalDeps) {
+  const { journal } = deps;
+  const run = eraser(deps);
+  return Object.freeze({
     /** A call of this process still runs an operation of the workspace (checked before `REMOVING` is written). */
     busy: (workspaceId: string): boolean => deps.running.has(workspaceId),
     counts: (workspaceId: string): { readonly operations: number; readonly bytes: number } => journal.discardReads.retained(workspaceId),
@@ -89,8 +101,19 @@ export function createDiscardRemoval(deps: DiscardRemovalDeps) {
         endRemovalToken(token);
       }
     },
-    /** Startup recovery of a `REMOVING` workspace whose git removal is done: no token (its state is the consent). */
-    recover: (workspaceId: string, signal: AbortSignal, budgetMs = Number.MAX_SAFE_INTEGER): Promise<ErasedCounts> => run(workspaceId, RECOVERY, signal, budgetMs),
-  };
+  });
 }
 export type DiscardRemoval = ReturnType<typeof createDiscardRemoval>;
+
+/**
+ * Startup recovery's capability, a SEPARATE factory (only the composition's startup builds it, a pin): the erase under
+ * `RECOVERY`, no token, for a `REMOVING` workspace whose git removal is proven done (`removal-recovery.ts`).
+ */
+export function createRemovalRecovery(deps: DiscardRemovalDeps) {
+  const run = eraser(deps);
+  return Object.freeze({
+    recover: (workspaceId: string, signal: AbortSignal, budgetMs = Number.MAX_SAFE_INTEGER): Promise<ErasedCounts> => run(workspaceId, RECOVERY, signal, budgetMs),
+  });
+}
+export type RemovalRecovery = ReturnType<typeof createRemovalRecovery>;
+

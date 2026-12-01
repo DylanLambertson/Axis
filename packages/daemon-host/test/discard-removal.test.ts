@@ -24,7 +24,9 @@ async function reason(p: Promise<unknown>): Promise<string> {
   try {
     return String(await p);
   } catch (e) {
-    return e instanceof AxisError ? String(e.detail["reason"] ?? e.code) : String(e);
+    if (e instanceof AxisError) return String(e.detail["reason"] ?? e.code);
+    const d = (e as { details?: Record<string, unknown>; code?: unknown }).details;
+    return String(d?.["reason"] ?? (e as { code?: unknown }).code ?? e);
   }
 }
 
@@ -107,8 +109,8 @@ test("startup recovery erases only a workspace whose git removal is done, then r
   gone.removing();
   // The host's own allowlist for the remove row (the two counts are among its keys).
   const hostLog = new AuditLog(gone.db, { payloadAllowlist: WORKTREE_PAYLOAD_ALLOWLIST });
-  const report = await recoverRemovals({ journal: gone.journal, removal: gone.removal, locate: async () => Promise.reject(new Error("no worktree")), mutex: new ProjectMutex(), transact: gone.transact, audit: { append: (e) => hostLog.append(e) } }, new AbortController().signal);
-  assert.deepEqual(report, { recovered: [gone.workspace], left: [] });
+  const report = await recoverRemovals({ journal: gone.journal, removal: gone.recovery, gitRemovalDone: async () => true, mutex: new ProjectMutex(), transact: gone.transact, audit: { append: (e) => hostLog.append(e) } }, new AbortController().signal);
+  assert.deepEqual(report, { recovered: [gone.workspace], left: [], failed: [] });
   assert.equal(gone.journal.getWorkspace(gone.workspace)?.state, "REMOVED");
   assert.deepEqual(gone.rows("worktree.remove").map((p) => [p["releasedCount"], p["prunedCount"]]), [[1, 1]]);
   assert.deepEqual(gone.rows("worktree.release_backup").map((p) => p["phase"]), ["start", "done"]);
@@ -116,8 +118,8 @@ test("startup recovery erases only a workspace whose git removal is done, then r
   const intact = await removalRig();
   await intact.discard("held\n");
   intact.removing();
-  const kept = await recoverRemovals({ journal: intact.journal, removal: intact.removal, locate: async () => ({}), mutex: new ProjectMutex(), transact: intact.transact, audit: { append: (e) => intact.log.append(e) } }, new AbortController().signal);
-  assert.deepEqual(kept, { recovered: [], left: [intact.workspace] });
+  const kept = await recoverRemovals({ journal: intact.journal, removal: intact.recovery, gitRemovalDone: async () => false, mutex: new ProjectMutex(), transact: intact.transact, audit: { append: (e) => intact.log.append(e) } }, new AbortController().signal);
+  assert.deepEqual(kept, { recovered: [], left: [intact.workspace], failed: [] });
   assert.equal(intact.journal.getWorkspace(intact.workspace)?.state, "REMOVING");
   assert.equal(intact.journal.discardReads.list(intact.workspace).items.length, 1, "nothing erased");
 });
@@ -166,7 +168,7 @@ test("the erase's own guards: its token dies with it, a skipped operation is not
     journal: { discardReads: Object.assign(Object.create(Object.getPrototypeOf(reads) as object) as typeof reads, reads, { pruneOldestUnit: () => undefined, list: reads.list.bind(reads), retained: reads.retained.bind(reads) }) },
     settlement: stuck.settlement, running: stuck.running, release: stuck.release,
   });
-  assert.equal(await reason(noPrune.erase(stuck.workspace, new AbortController().signal)), "operation_busy");
+  assert.equal(await reason(noPrune.erase(stuck.workspace, new AbortController().signal)), "history_stuck", "its own reason: not a busy workspace");
 });
 
 test("recovery records REMOVED only for an erase that finished", { skip }, async () => {
@@ -174,8 +176,83 @@ test("recovery records REMOVED only for an erase that finished", { skip }, async
   await r.discard("held\n");
   r.removing();
   const unfinished = { recover: async () => ({ done: false, releasedCount: 0, prunedCount: 0 }) };
-  const report = await recoverRemovals({ journal: r.journal, removal: unfinished, locate: async () => Promise.reject(new Error("gone")), mutex: new ProjectMutex(), transact: r.transact, audit: { append: (e) => r.log.append(e) } }, new AbortController().signal);
-  assert.deepEqual(report, { recovered: [], left: [r.workspace] });
+  const report = await recoverRemovals({ journal: r.journal, removal: unfinished, gitRemovalDone: async () => true, mutex: new ProjectMutex(), transact: r.transact, audit: { append: (e) => r.log.append(e) } }, new AbortController().signal);
+  assert.deepEqual(report, { recovered: [], left: [r.workspace], failed: [] });
   assert.equal(r.journal.getWorkspace(r.workspace)?.state, "REMOVING");
   assert.equal(r.rows("worktree.remove").length, 0);
+});
+
+test("the token is refused for a workspace that is FINALISED (a fallback) or REMOVED, recording nothing", { skip }, async () => {
+  for (const to of ["FINALISED", "REMOVED"] as const) {
+    const r = await removalRig();
+    const op = await r.discard("held\n");
+    if (to === "FINALISED") r.journal.transitionWorkspace(r.workspace, "FINALISED", { outcome: "archived" } as never);
+    else {
+      r.removing();
+      r.journal.transitionWorkspace(r.workspace, "REMOVED");
+    }
+    const token = mintRemovalToken(r.workspace);
+    assert.equal(await reason(r.release.releaseForRemoval(op, token)), "workspace_not_ready", to);
+    assert.equal(await reason(r.release.releaseForRemoval(op, RECOVERY)), "workspace_not_ready", `${to}: recovery too`);
+    endRemovalToken(token);
+    assert.equal(r.journal.discardReads.detail(op)?.operation.release, "none", `${to}: nothing recorded`);
+  }
+});
+
+test("the counts are honest and unequal: a discard and its restore are one unit, so 1 released and 2 pruned", { skip }, async () => {
+  const r = await removalRig();
+  const op = await r.discard("held\n");
+  const fileId = r.journal.discardReads.detail(op)?.files[0]?.fileId as string;
+  const restore = r.core.beginRestore({ workspaceId: r.workspace, sourceOperationId: op, fileIds: [fileId] });
+  r.core.settle(restore.operationId, () => "neither"); // ended (reconciled): a terminal restore holding no bytes
+  r.removing();
+  assert.deepEqual(await r.removal.erase(r.workspace, new AbortController().signal), { done: true, releasedCount: 1, prunedCount: 2 });
+  // And recovery's row carries them the same way round.
+  const s = await removalRig();
+  const sop = await s.discard("held\n");
+  const sfile = s.journal.discardReads.detail(sop)?.files[0]?.fileId as string;
+  s.core.settle(s.core.beginRestore({ workspaceId: s.workspace, sourceOperationId: sop, fileIds: [sfile] }).operationId, () => "neither");
+  s.removing();
+  const hostLog = new AuditLog(s.db, { payloadAllowlist: WORKTREE_PAYLOAD_ALLOWLIST });
+  await recoverRemovals({ journal: s.journal, removal: s.recovery, gitRemovalDone: async () => true, mutex: new ProjectMutex(), transact: s.transact, audit: { append: (e) => hostLog.append(e) } }, new AbortController().signal);
+  assert.deepEqual(s.rows("worktree.remove").map((p) => [p["releasedCount"], p["prunedCount"]]), [[1, 2]]);
+});
+
+test("recovery: one workspace failing never stops the others; it takes the project mutex and re-reads the state under it", { skip }, async () => {
+  // Two REMOVING workspaces, the first one's erase throwing: it is reported and left, the second is recovered.
+  const r = await removalRig();
+  await r.discard("held\n");
+  r.removing();
+  // A second workspace of the same project, in the same journal, with its own discard.
+  const otherId = r.journal.createWorkspace({ projectId: "p1", branch: "axis/other", baseRef: "HEAD", baseSha: "c".repeat(40), createdBy: "user" }).value.id;
+  r.journal.transitionWorkspace(otherId, "READY");
+  const begun = await r.core.beginDiscard({ workspaceId: otherId, hunkCount: 1, secretFindingCount: 0, files: [{ path: "a.txt", before: Buffer.from("held too\n"), afterDigest: `sha256:${"0".repeat(64)}` }] });
+  for (const f of begun.fileIds) r.core.mark(begun.operationId, f, "replacing");
+  for (const f of begun.fileIds) r.core.mark(begun.operationId, f, "written");
+  r.core.finish(begun.operationId);
+  r.journal.transitionWorkspace(otherId, "REMOVING");
+  const other = { workspace: otherId };
+  const seen: string[] = [];
+  const flaky = { recover: async (ws: string, signal: AbortSignal) => (ws === r.workspace ? Promise.reject(new Error("EIO")) : r.recovery.recover(ws, signal)) };
+  const report = await recoverRemovals({ journal: r.journal, removal: flaky, gitRemovalDone: async () => true, mutex: new ProjectMutex(), transact: r.transact, audit: { append: (e) => r.log.append(e) }, onDiagnostic: (k) => void seen.push(k) }, new AbortController().signal);
+  assert.deepEqual(report.failed, [r.workspace]);
+  assert.deepEqual(report.recovered, [other.workspace]);
+  assert.deepEqual(seen, ["removal_recovery_failed"]);
+  assert.equal(r.journal.getWorkspace(r.workspace)?.state, "REMOVING");
+  // The mutex: recovery waits for a holder of the project, and re-reads: moved meanwhile, it erases nothing.
+  const m = await removalRig();
+  await m.discard("held\n");
+  m.removing();
+  const mutex = new ProjectMutex();
+  const project = m.journal.getWorkspace(m.workspace)?.projectId as string;
+  let release!: () => void;
+  const held = mutex.run(project, () => new Promise<void>((res) => (release = res)));
+  const recovering = recoverRemovals({ journal: m.journal, removal: m.recovery, gitRemovalDone: async () => true, mutex, transact: m.transact, audit: { append: (e) => m.log.append(e) } }, new AbortController().signal);
+  await new Promise((res) => setTimeout(res, 50));
+  assert.equal(m.journal.getWorkspace(m.workspace)?.state, "REMOVING", "not before the holder ends");
+  m.journal.transitionWorkspace(m.workspace, "REMOVED"); // moved by the holder
+  release();
+  await held;
+  assert.deepEqual(await recovering, { recovered: [], left: [], failed: [] }, "re-read under the mutex: nothing to do");
+  assert.equal(m.journal.discardReads.list(m.workspace).items.length, 1, "nothing erased");
 });

@@ -4,7 +4,7 @@
 // the native dialog and bound into the confirmation, stopping at its budget with a closed answer that a fresh confirmation
 // resumes. Linux only (the backup store).
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { removeDigest } from "../src/worktrees/hooks.js";
@@ -145,16 +145,143 @@ test("the confirmation binds the arguments, the workspace and the counts (bytes 
   const i = await challenge(r, user, { id: a.id, deleteBranch: false });
   await approve(r, user, i);
   const other = await retry(user, a.id, i.c.challengeId, newKey(), { deleteBranch: true });
-  assert.equal(other.ok, false);
+  assert.equal(other.error?.code, "E_POLICY_DENIED", "request_mismatch: the arguments are bound");
   assert.equal(r.journal.getWorkspace(a.id)?.state, "FINALISED");
   // (b) A challenge for workspace A never spends on workspace B.
   const j = await challenge(r, user, { id: a.id });
   await approve(r, user, j);
-  assert.equal((await retry(user, b.id, j.c.challengeId, newKey())).ok, false);
+  assert.equal((await retry(user, b.id, j.c.challengeId, newKey())).error?.code, "E_POLICY_DENIED", "another workspace's target and request");
   assert.equal(r.journal.getWorkspace(b.id)?.state, "FINALISED");
   // (d) The digest changes when only the bytes change, with the same count.
-  assert.notEqual(removeDigest(a.id, "f".repeat(64), 1, 5), removeDigest(a.id, "f".repeat(64), 1, 6));
-  assert.notEqual(removeDigest(a.id, "f".repeat(64), 1, 5), removeDigest(a.id, "f".repeat(64), 2, 5));
-  assert.notEqual(removeDigest(a.id, "removing", 1, 5), removeDigest(a.id, "f".repeat(64), 1, 5));
-  assert.notEqual(removeDigest(a.id, "removing", 1, 5), removeDigest(b.id, "removing", 1, 5));
+  const F = "FINALISED";
+  assert.notEqual(removeDigest(a.id, F, "f".repeat(64), 1, 5), removeDigest(a.id, F, "f".repeat(64), 1, 6));
+  assert.notEqual(removeDigest(a.id, F, "f".repeat(64), 1, 5), removeDigest(a.id, F, "f".repeat(64), 2, 5));
+  assert.notEqual(removeDigest(a.id, "REMOVING", "removing", 1, 5), removeDigest(a.id, "REMOVING", "f".repeat(64), 1, 5));
+  assert.notEqual(removeDigest(a.id, "REMOVING", "removing", 1, 5), removeDigest(b.id, "REMOVING", "removing", 1, 5));
+  assert.notEqual(removeDigest(a.id, F, "f".repeat(64), 1, 5), removeDigest(a.id, "REMOVING", "f".repeat(64), 1, 5), "the state");
+});
+
+/** The workspace's `.git` file made unreadable (its worktree still on disk), as a broken link or a half-mounted volume. */
+function breakGitFile(r: Rig, id: string): () => void {
+  const wt = String(r.journal.getWorkspace(id)?.worktreePath);
+  const file = path.join(wt, ".git");
+  const before = readFileSync(file, "utf8");
+  writeFileSync(file, "gitdir: /nonexistent\n");
+  return () => writeFileSync(file, before);
+}
+
+test("a REMOVING workspace whose worktree cannot be located but is still on disk is never taken as removed (remove and recovery)", { skip }, async (t) => {
+  const { r, user } = await setup(t);
+  const { id } = await withBackups(r, user, ["one\n", "two\n"]);
+  const wt = String(r.journal.getWorkspace(id)?.worktreePath);
+  r.journal.transitionWorkspace(id, "REMOVING"); // a crash between REMOVING and git's removal
+  const fix = breakGitFile(r, id);
+  // The resumed remove is refused (needs attention) before anything is issued: git's removal is never skipped.
+  const asked = await user.call(WT, "remove", { id }, newKey());
+  assert.equal(asked.error?.details?.["reason"], "needs_attention");
+  assert.equal(existsSync(wt), true);
+  assert.equal(blobs(r).length, 2, "nothing erased");
+  // Startup recovery with the real proof leaves it, erasing nothing.
+  const { recoverRemovals } = await import("../src/discard/removal-recovery.js");
+  const { gitRemovalDone } = await import("../src/worktrees/removal-proof.js");
+  const { createRemovalRecovery } = await import("../src/discard/removal.js");
+  const d = r.discard as NonNullable<Rig["discard"]>;
+  const recovery = createRemovalRecovery({ journal: r.journal, settlement: d.settlement, release: d.release, running: d.running });
+  const report = await recoverRemovals({ journal: r.journal, removal: recovery, gitRemovalDone: (ws) => gitRemovalDone({ journal: r.journal, manager: r.manager }, ws), mutex: r.binding.mutex, transact: (fn) => fn(), audit: { append: () => undefined } }, new AbortController().signal);
+  assert.deepEqual(report, { recovered: [], left: [id], failed: [] });
+  assert.equal(r.journal.getWorkspace(id)?.state, "REMOVING");
+  assert.equal(blobs(r).length, 2);
+  // Readable again: the next remove does git's removal itself, then erases.
+  fix();
+  const again = await challenge(r, user, { id });
+  await approve(r, user, again);
+  assert.deepEqual((await retry(user, id, again.c.challengeId, again.key)).result, { id, state: "CLEANED" });
+  assert.equal(existsSync(wt), false);
+  assert.deepEqual(blobs(r), []);
+});
+
+test("once the erase has started a failure never sends the workspace back to FINALISED; the next remove finishes it", { skip }, async (t) => {
+  const { r, user } = await setup(t);
+  const { id } = await withBackups(r, user, ["one\n"]);
+  const d = r.discard as NonNullable<Rig["discard"]>;
+  d.knobs.eraseThrowsAfter = true;
+  const i = await challenge(r, user, { id });
+  await approve(r, user, i);
+  assert.equal((await retry(user, id, i.c.challengeId, i.key)).ok, false);
+  assert.equal(r.journal.getWorkspace(id)?.state, "REMOVING", "never FINALISED with its backups erased");
+  d.knobs.eraseThrowsAfter = false;
+  const again = await challenge(r, user, { id });
+  await approve(r, user, again);
+  assert.deepEqual((await retry(user, id, again.c.challengeId, again.key)).result, { id, state: "CLEANED" });
+});
+
+test("git's removal refused: FINALISED, every backup and the history intact (the erase never ran first)", { skip }, async (t) => {
+  const { r, user } = await setup(t, { discard: {}, testSeams: { wrapManager: (m) => ({ ...m, remove: async () => Promise.reject(Object.assign(new Error("refused"), { code: "E_CONFLICT" })) }) } });
+  const { id, ops } = await withBackups(r, user, ["one\n", "two\n"]);
+  const i = await challenge(r, user, { id });
+  await approve(r, user, i);
+  assert.equal((await retry(user, id, i.c.challengeId, i.key)).ok, false);
+  assert.equal(r.journal.getWorkspace(id)?.state, "FINALISED");
+  assert.equal(blobs(r).length, 2, "every backup kept");
+  assert.deepEqual(r.journal.discardReads.list(id).items.map((o) => o.operationId).sort(), [...ops].sort(), "the history kept");
+});
+
+test("the confirmation is bound to the workspace's state: one given while FINALISED cannot spend once it is REMOVING", { skip }, async (t) => {
+  const { r, user } = await setup(t);
+  const { id } = await withBackups(r, user, ["one\n"]);
+  const i = await challenge(r, user, { id });
+  await approve(r, user, i);
+  r.journal.transitionWorkspace(id, "REMOVING"); // REMOVING with the worktree intact (a crash before git)
+  const res = await retry(user, id, i.c.challengeId, i.key);
+  assert.equal(res.error?.code, "E_CONFLICT", "content changed: the state is in the digest");
+  assert.equal(blobs(r).length, 1);
+});
+
+test("a stopped removal's confirmation covers its counts: a backup released meanwhile burns it", { skip }, async (t) => {
+  const { r, user } = await setup(t, { discard: { budgetMs: 0 } });
+  const { id, ops } = await withBackups(r, user, ["one\n", "two\n"]);
+  const i = await challenge(r, user, { id });
+  await approve(r, user, i);
+  assert.equal((await retry(user, id, i.c.challengeId, i.key)).result?.["state"], "REMOVING");
+  const again = await challenge(r, user, { id });
+  await approve(r, user, again);
+  await (r.discard as NonNullable<Rig["discard"]>).release.releaseBackup(ops[0] as string, { consume: () => true });
+  const res = await retry(user, id, again.c.challengeId, again.key);
+  assert.equal(res.error?.code, "E_CONFLICT", "the in-progress digest has the counts");
+});
+
+const svcCtx = { caller: { actor: "user", connectionId: "c", windowId: "w" }, signal: new AbortController().signal };
+
+test("the proof has two halves, each required: a path that still exists, or a worktree git still lists, is not removed", { skip }, async (t) => {
+  const { gitRemovalDone } = await import("../src/worktrees/removal-proof.js");
+  const { r } = await setup(t);
+  const here = r.tmp; // a path that exists
+  const gone = path.join(r.tmp, "never-there");
+  const journal = { getProject: () => ({ path: r.repo }) } as never;
+  const lists = (paths: string[]) => ({ list: async () => paths.map((p) => ({ path: p, head: null, branch: null, locked: false, prunable: true, isMain: false })) }) as never;
+  assert.equal(await gitRemovalDone({ journal, manager: lists([]) }, { projectId: "p", worktreePath: here }), false, "the path exists, git does not list it");
+  assert.equal(await gitRemovalDone({ journal, manager: lists([gone]) }, { projectId: "p", worktreePath: gone }), false, "the path is absent, git still lists it (prunable)");
+  assert.equal(await gitRemovalDone({ journal, manager: { list: async () => Promise.reject(new Error("git failed")) } as never }, { projectId: "p", worktreePath: gone }), false, "git cannot answer");
+  assert.equal(await gitRemovalDone({ journal, manager: lists([]) }, { projectId: "p", worktreePath: gone }), true, "both: done");
+});
+
+test("remove itself (not only its hook) never skips git's removal without the proof", { skip }, async (t) => {
+  const { r, user } = await setup(t);
+  const { id } = await withBackups(r, user, ["one\n"]);
+  r.journal.transitionWorkspace(id, "REMOVING");
+  const fix = breakGitFile(r, id);
+  await assert.rejects(r.binding.service.remove({ id }, svcCtx as never), (e: unknown) => (e as { details?: Record<string, unknown> }).details?.["reason"] === "needs_attention");
+  fix();
+  assert.equal(blobs(r).length, 1, "nothing erased");
+  assert.equal(r.journal.getWorkspace(id)?.state, "REMOVING");
+});
+
+test("a failure after the erase started never goes back to FINALISED, even with the worktree still in place", { skip }, async (t) => {
+  // A git removal that answers done but leaves the directory (so the catch finds it in place), then an erase that throws.
+  const { r, user } = await setup(t, { discard: {}, testSeams: { wrapManager: (m) => ({ ...m, remove: async () => ({ branchDeleted: false, backupRef: null, branchBackupRef: null, skippedLarge: [], ignored: [], skippedUnsupported: [] }) as never }) } });
+  const { id } = await withBackups(r, user, ["one\n"]);
+  (r.discard as NonNullable<Rig["discard"]>).knobs.eraseThrowsAfter = true;
+  await assert.rejects(r.binding.service.remove({ id }, svcCtx as never));
+  assert.equal(existsSync(String(r.journal.getWorkspace(id)?.worktreePath)), true, "the directory is still there");
+  assert.equal(r.journal.getWorkspace(id)?.state, "REMOVING", "never FINALISED once the erase started");
 });

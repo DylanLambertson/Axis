@@ -6,14 +6,15 @@ import type { RunsService } from "../ports/runs.js";
 import type { WorktreeLocator } from "../ports/worktree-locator.js";
 import { worktreeFailure } from "./errors.js";
 import { assertNoActiveRun, liveWorkspace } from "./guards.js";
+import { gitRemovalDone } from "./removal-proof.js";
 import type { ProjectMutex } from "./project-mutex.js";
 import type { ManagerShape } from "./shapes.js";
 
 export interface WorktreeHookDeps {
-  readonly journal: Pick<Journal, "getWorkspace" | "listRuns"> & { readonly discardReads?: Pick<Journal["discardReads"], "retained"> };
+  readonly journal: Pick<Journal, "getWorkspace" | "listRuns" | "getProject"> & { readonly discardReads?: Pick<Journal["discardReads"], "retained"> };
   readonly runs: Pick<RunsService, "hasActiveRun">;
   readonly locator: WorktreeLocator;
-  readonly manager: Pick<ManagerShape, "previewDiscard" | "assertNoDrift">;
+  readonly manager: Pick<ManagerShape, "previewDiscard" | "assertNoDrift" | "list">;
   readonly mutex: ProjectMutex;
   /** True for a workspace the last reconcile reported: no dialog is shown for a call that will be refused. */
   readonly needsAttention: (workspaceId: string, method?: string) => boolean;
@@ -38,23 +39,34 @@ export const backupsLine = (backups: number, bytes: number): string => `${backup
 /** The room the native summary leaves remove's line after its action prefix (`axis.worktrees/1.remove: `, 192 in all). */
 export const REMOVE_LINE_MAX = 192 - "axis.worktrees/1.remove: ".length;
 
+/** What the native summary refuses anywhere in its detail (and would then replace the WHOLE line with the bare target). */
+const UNSAFE_REST = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u;
+
 /**
- * remove's line: the count whole, then the rest cut at ITS end to fit, so the summary (which cuts in the middle) never has
- * to cut, and a cut can only ever take the branch part.
+ * remove's line: the count whole and first (daemon-made digits and fixed words), then the rest, judged ALONE: a rest with any
+ * character the summary refuses is dropped, never the count; a rest too long is cut at ITS end, by UTF-16 units but never
+ * inside a surrogate pair, so the summary (which cuts in the middle) never has to cut.
  */
 export function removeLine(count: string, rest: string): string {
   const room = REMOVE_LINE_MAX - count.length - 1;
-  if (room <= 1) return count;
-  return `${count} ${rest.length <= room ? rest : `${rest.slice(0, room - 1)}…`}`;
+  const clean = rest.replace(/\p{Z}+/gu, " ").trim();
+  if (room <= 1 || clean.length === 0 || UNSAFE_REST.test(clean)) return count;
+  if (clean.length <= room) return `${count} ${clean}`;
+  let kept = "";
+  for (const cp of clean) {
+    if (kept.length + cp.length > room - 1) break;
+    kept += cp;
+  }
+  return `${count} ${kept}…`;
 }
 
 /**
- * `remove`'s content digest (DC-4f): the dirty scan's fingerprint (or, with git's removal done, the removal in progress)
- * AND the workspace's discard backups by count and bytes, so the manager's own content check at execute refuses a
- * confirmation shown with other numbers.
+ * `remove`'s content digest (DC-4f): the workspace's state (FINALISED, or REMOVING), the dirty scan's fingerprint (or, with
+ * git's removal proven done, the removal in progress) AND the workspace's discard backups by count and bytes, so the
+ * manager's own content check at execute refuses a confirmation shown in another state or with other numbers.
  */
-export function removeDigest(workspaceId: string, scan: string | "removing", backups: number, bytes: number): string {
-  return createHash("sha256").update(JSON.stringify({ workspaceId, scan, backups, bytes })).digest("hex");
+export function removeDigest(workspaceId: string, state: string, scan: string | "removing", backups: number, bytes: number): string {
+  return createHash("sha256").update(JSON.stringify({ workspaceId, state, scan, backups, bytes })).digest("hex");
 }
 
 /** What a workspace discard call would lose, as one short line of counts (no file names, nothing an agent wrote). */
@@ -104,14 +116,16 @@ export function createWorktreeContentHooks(deps: WorktreeHookDeps): { readonly f
             assertNoActiveRun(deps.journal, deps.runs, ws.id);
             if (needs === "FINALISED" && deps.discardBusy?.(ws.id) === true) throw worktreeFailure("E_CONFLICT", "operation_busy");
             const kept = needs === "FINALISED" ? deps.journal.discardReads?.retained(ws.id) : undefined;
-            // A removal whose git step is done (REMOVING, no worktree): only the backups are left to erase.
-            const ref = await deps.locator.locate(ws.id).catch((e: unknown) => {
-              if (ws.state === "REMOVING") return undefined;
-              throw e;
+            // A removal whose git step is PROVEN done (REMOVING, the recorded path absent and git no longer listing it): only
+            // the backups are left to erase. A worktree that merely cannot be located needs attention.
+            const ref = await deps.locator.locate(ws.id).catch(async (e: unknown) => {
+              if (ws.state !== "REMOVING") throw e;
+              if (await gitRemovalDone(deps, ws)) return undefined;
+              throw worktreeFailure("E_UNAVAILABLE", "needs_attention");
             });
             if (kept !== undefined) deps.confirmCounts?.(ws.id, kept);
             if (ref === undefined) {
-              const digest = removeDigest(ws.id, "removing", kept?.operations ?? 0, kept?.bytes ?? 0);
+              const digest = removeDigest(ws.id, ws.state, "removing", kept?.operations ?? 0, kept?.bytes ?? 0);
               deps.onPreview?.(target, digest, `Removal in progress: ${backupsLine(kept?.operations ?? 0, kept?.bytes ?? 0)}`);
               return fn(digest);
             }
@@ -122,7 +136,7 @@ export function createWorktreeContentHooks(deps: WorktreeHookDeps): { readonly f
               deps.onPreview?.(target, scan.fingerprint, previewText(ws.branch, scan));
               return fn(scan.fingerprint);
             }
-            const digest = removeDigest(ws.id, scan.fingerprint, kept.operations, kept.bytes);
+            const digest = removeDigest(ws.id, ws.state, scan.fingerprint, kept.operations, kept.bytes);
             // The count first, and only when there are backups: a removal with none shows the line it always showed.
             const line = kept.operations > 0 ? removeLine(backupsLine(kept.operations, kept.bytes), previewText(ws.branch, scan)) : previewText(ws.branch, scan);
             deps.onPreview?.(target, digest, line, scan.fingerprint);

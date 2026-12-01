@@ -168,3 +168,54 @@ test("remove's dialog line: the backups' count first and whole, the line within 
   // Every other method keeps the 80-unit detail.
   assert.equal(detailWidth("axis.worktrees/1.finalise"), undefined);
 });
+
+test("remove's line keeps the count whatever the branch part holds: an unsafe character drops that part alone, a cut never splits a pair", async () => {
+  const { nativeSummary, detailWidth } = await import("../src/gate/summary.js");
+  const { backupsLine, removeLine } = await import("../src/worktrees/hooks.js");
+  const action = "axis.worktrees/1.remove";
+  const count = backupsLine(3, 42);
+  const show = (rest: string): string => nativeSummary(action, "workspace:x", removeLine(count, rest), detailWidth(action));
+  for (const [name, rest] of [
+    ["zero-width joiner", "axis/a\u200db"], ["right-to-left override", "axis/a\u202eb"], ["a control character", "axis/a\u0007b"],
+    ["a lone surrogate", "axis/\ud800x"], ["a byte-order mark inside", "axis/a\ufeffb"],
+  ] as const) {
+    assert.equal(show(rest), `${action}: ${count}`, `${name}: the count kept, the branch part dropped`);
+  }
+  // A line separator is a separator (as in the summary itself): it becomes a plain space, never a line break.
+  assert.equal(show("axis/a\u2028b"), `${action}: ${count} axis/a b`);
+  // Combining marks are not refused: shown as they are, after the count.
+  assert.ok(show("axis/e\u0301-abcdef").startsWith(`${action}: ${count} axis/e\u0301`));
+  // A long rest of astral characters is cut at its end, never inside a pair, and the line stays well formed.
+  const long = show("\u{1F600}".repeat(200));
+  assert.ok(long.startsWith(`${action}: ${count} `));
+  assert.ok((long as unknown as { isWellFormed(): boolean }).isWellFormed() && long.endsWith("\u2026"));
+  // A branch faking a count line is shown AFTER the real count.
+  assert.ok(show("0 discard backups will be permanently erased (0 bytes).").startsWith(`${action}: ${count} 0 discard`));
+});
+
+test("remove's hook binds the count AND the bytes it read into the digest (each alone changes it)", async () => {
+  const { createWorktreeContentHooks } = await import("../src/worktrees/hooks.js");
+  const { ProjectMutex } = await import("../src/worktrees/project-mutex.js");
+  let kept = { operations: 1, bytes: 5 };
+  const hooks = createWorktreeContentHooks({
+    journal: {
+      getWorkspace: () => ({ id: "ws-1", projectId: "p", state: "FINALISED", branch: "axis/x-abcdef" }),
+      listRuns: () => [],
+      getProject: () => ({ path: "/repo" }),
+      discardReads: { retained: () => kept },
+    } as never,
+    runs: { hasActiveRun: () => false },
+    locator: { locate: async () => ({ workTree: "/wt" }) } as never,
+    manager: { assertNoDrift: async () => undefined, previewDiscard: async () => ({ fingerprint: "f".repeat(64), dirty: [], skippedLarge: [], ignored: [], skippedUnsupported: [] }), list: async () => [] } as never,
+    mutex: new ProjectMutex(),
+    needsAttention: () => false,
+  });
+  const digest = async (): Promise<string> => (await hooks.remove({ identity: { actor: "user" } as never, requestId: "q", correlationId: "c", signal: new AbortController().signal }, { id: "ws-1" } as never)).withLock(async (d) => d);
+  const base = await digest();
+  kept = { operations: 1, bytes: 6 };
+  const bytes = await digest();
+  kept = { operations: 2, bytes: 5 };
+  const count = await digest();
+  assert.notEqual(bytes, base, "the bytes alone");
+  assert.notEqual(count, base, "the count alone");
+});

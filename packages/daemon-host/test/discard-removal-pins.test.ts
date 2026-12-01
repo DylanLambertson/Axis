@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Dylan Lambertson. All rights reserved.
-// Source pins of the removal's authority (DC-4f): only the removal mints a token or names recovery, only the removal calls
-// the release's removal path, and only startup recovery calls `recover`. No request handler can reach any of them.
+// Pins of the removal's authority (DC-4f). The capabilities are made unreachable by STRUCTURE, and the pins keep it so:
+// - the object a removal request gets (`createDiscardRemoval`) carries exactly busy, counts and erase: no recovery (runtime);
+// - recovery comes from a separate factory (`createRemovalRecovery`), and the token and `RECOVERY` from their own module;
+// - each of those unique names, in ANY syntactic form (a call, a property, a bracket string, destructuring), appears in the
+//   code of exactly the files listed here; a new user is a reviewed change to this list.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -13,14 +16,42 @@ const files = (dir: string): string[] => readdirSync(dir).flatMap((n) => {
   return statSync(p).isDirectory() ? files(p) : p.endsWith(".ts") ? [p] : [];
 });
 /** The file's code without its comments (a doc comment may name what the code must not use). */
-const code = (f: string): string => readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-const using = (pattern: RegExp): string[] => files(SRC).filter((f) => pattern.test(code(f))).map((f) => relative(SRC, f)).sort();
+const code = (f: string): string => readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+const users = (word: string): string[] => files(SRC).filter((f) => new RegExp(`\\b${word}\\b`).test(code(f))).map((f) => relative(SRC, f)).sort();
 
-test("only the removal mints a token or names RECOVERY; only it calls releaseForRemoval; only recovery calls recover", () => {
-  assert.deepEqual(using(/\bmintRemovalToken\b|\bendRemovalToken\b|\bRECOVERY\b/), ["discard/removal-token.ts", "discard/removal.ts"]);
-  assert.deepEqual(using(/from "\.\/removal-token\.js"|from "\.\.\/discard\/removal-token\.js"/), ["discard/release.ts", "discard/removal.ts"]);
-  assert.deepEqual(using(/\.releaseForRemoval\(/), ["discard/removal.ts"]);
-  assert.deepEqual(using(/\bremoval\.recover\(|\brecover: \(?workspaceId/), ["discard/removal-recovery.ts", "discard/removal.ts"]);
-  // release.ts takes only the authority check from the token module, never the minting.
-  assert.match(readFileSync(join(SRC, "discard/release.ts"), "utf8"), /import \{ removalActor \} from "\.\/removal-token\.js";/);
+const PINS: Readonly<Record<string, readonly string[]>> = {
+  // The two capabilities' factories: only their module (the composition will be the one other user).
+  createDiscardRemoval: ["discard/removal.ts"],
+  createRemovalRecovery: ["discard/removal.ts"],
+  // The token and recovery's authority: minted, ended and named only by the removal.
+  mintRemovalToken: ["discard/removal-token.ts", "discard/removal.ts"],
+  endRemovalToken: ["discard/removal-token.ts", "discard/removal.ts"],
+  RECOVERY: ["discard/removal-token.ts", "discard/removal.ts"],
+  // The release's removal path: called only by the removal; its authority check read only by the release.
+  releaseForRemoval: ["discard/release.ts", "discard/removal.ts"],
+  removalActor: ["discard/release.ts", "discard/removal-token.ts"],
+  // The positive proof that git's removal is done: its module, remove, remove's hook, and recovery (which gets it injected).
+  gitRemovalDone: ["discard/removal-recovery.ts", "worktrees/hooks.ts", "worktrees/removal-proof.ts", "worktrees/service.ts"],
+};
+
+test("each authority name appears, in any form, in the code of exactly its listed files", () => {
+  for (const [word, expected] of Object.entries(PINS)) assert.deepEqual(users(word), [...expected].sort(), word);
+  // The module itself is imported only by the removal and the release (any spelling of its path).
+  assert.deepEqual(users("removal-token"), ["discard/release.ts", "discard/removal.ts"]);
+});
+
+test("the request's capability carries no recovery; recovery's carries nothing but recover", async () => {
+  const { createDiscardRemoval, createRemovalRecovery } = await import("../src/discard/removal.js");
+  const deps = { journal: { discardReads: {} }, settlement: {}, release: {}, running: { has: () => false } } as never;
+  const removal = createDiscardRemoval(deps);
+  assert.deepEqual(Object.keys(removal).sort(), ["busy", "counts", "erase"]);
+  assert.equal("recover" in removal, false);
+  assert.equal(Object.isFrozen(removal), true);
+  assert.deepEqual(Object.keys(createRemovalRecovery(deps)), ["recover"]);
+});
+
+test("the word pins see every syntactic form, not only a call", () => {
+  const probe = (snippet: string, word: string): boolean => new RegExp(`\\b${word}\\b`).test(snippet.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1"));
+  for (const s of ["x.releaseForRemoval(op, a)", "x[\"releaseForRemoval\"](op)", "const { releaseForRemoval } = x", "const f = x.releaseForRemoval"]) assert.equal(probe(s, "releaseForRemoval"), true, s);
+  assert.equal(probe("// releaseForRemoval in a comment", "releaseForRemoval"), false);
 });
